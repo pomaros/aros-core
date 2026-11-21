@@ -1076,7 +1076,8 @@ $(%(mmake)-MA_TARGETS) : $(%(mmake)-MA_WILDCARD).o : %%(suffix)
 
 #------------------------------------------------------------------------------
 # Link %(objs) to %(prog) using the libraries in %(uselibs)
-%define rule_link_dependencies targets=/A
+%define rule_link_dependencies targets=/A linker=target
+ifeq (%(linker),target)
 ifeq ($(AROS_LINK_DEPS),yes)
 -include $(wildcard $(addsuffix .ld.d,%(targets)))
 # Existing outputs predate dependency tracking; relink them once. An absent
@@ -1085,9 +1086,14 @@ ifeq ($(AROS_LINK_DEPS),yes)
 $(foreach target,%(targets),$(if $(wildcard $(target).ld.d),,$(target))) : aros-missing-link-dependencies
 %(targets) : $(COLLECT-AROS)
 endif
+else
+# Host and kernel toolchains link directly. A neighboring target may use
+# collect-aros, so keep this setting local to the output's own recipe.
+%(targets) : private override AROS_LINK_DEPS := no
+endif
 %end
 
-%define rule_link_prog mmake=TMP prog=/A objs=/A ldflags="$(LDFLAGS)" \
+%define rule_link_prog mmake=TMP linker=target prog=/A objs=/A ldflags="$(LDFLAGS)" \
     uselibs= usehostlibs= archlibs= usestartup=yes detach=no nix=no  \
     cmd="$(strip $(AROS_CC) $(TARGET_SYSROOT))" ldopts="$(TARGET_ISA_LDFLAGS)" \
     strip="$(TARGET_STRIP)" stripdebug="$(DEBUG)" objdir="$(GENDIR)/$(CURDIR)" \
@@ -1134,7 +1140,7 @@ endif
 %(prog) : ARCHLIBS := $(strip $(addprefix -l,%(usehostlibs)) %(archlibs))
 %(prog) : %(objs) $(%(mmake)-link_DEPLIBS)
 	%link_q cmd="%(cmd)" ldopts="$(strip %(ldopts) $(%(mmake)-link_LD_OPTS))" strip="%(strip)" stripdebug="%(stripdebug)" from="$(OBJS)" ldflags="$(LDFLAGS)" libs="$(LIBS)" archlibs="$(ARCHLIBS)" objdir="$(OBJDIR)" coverageinstr="%(coverageinstr)"
-%rule_link_dependencies targets="%(prog)"
+%rule_link_dependencies targets="%(prog)" linker="%(linker)"
 %end
 #------------------------------------------------------------------------------
 
@@ -1142,7 +1148,7 @@ endif
 #------------------------------------------------------------------------------
 # Link %(progs) from object in %(objdir) to executables in %(targetdir) using
 # the AROS libraries in %(uselibs) and the host libraries in %(usehostlibs)
-%define rule_link_progs mmake=TMP progs=/A targetdir="$(AROSDIR)/$(CURDIR)" nix="%(nix)" \
+%define rule_link_progs mmake=TMP linker=target progs=/A targetdir="$(AROSDIR)/$(CURDIR)" nix="%(nix)" \
     objdir="$(GENDIR)/$(CURDIR)" ldflags="$(LDFLAGS)" uselibs= usehostlibs= archlibs= \
     cmd="$(strip $(AROS_CC) $(TARGET_SYSROOT))" ldopts="$(strip $(TARGET_ISA_LDFLAGS))" \
     strip="$(TARGET_STRIP)" stripdebug="$(DEBUG)" coverageinstr="$(TARGET_COVERAGEINSTR)" \
@@ -1189,7 +1195,7 @@ $(%(mmake)-link_PROGS) : LIBS := $(strip $(addprefix -l,%(uselibs) $(%(mmake)-li
 $(%(mmake)-link_PROGS) : ARCHLIBS := $(strip $(addprefix -l,%(usehostlibs)) %(archlibs))
 $(%(mmake)-link_PROGS) : %(targetdir)/% : %(objdir)/%.o $(%(mmake)-link_DEPLIBS)
 	%link_q cmd="%(cmd)" ldopts="$(strip %(ldopts) $(%(mmake)-link_LD_OPTS))" strip="%(strip)" stripdebug="%(stripdebug)" from="$<" ldflags="$(LDFLAGS)" libs="$(LIBS)" archlibs="$(ARCHLIBS)" objdir="$(OBJDIR)" coverageinstr="%(coverageinstr)"
-%rule_link_dependencies targets="$(%(mmake)-link_PROGS)"
+%rule_link_dependencies targets="$(%(mmake)-link_PROGS)" linker="%(linker)"
 %end
 #------------------------------------------------------------------------------
 
@@ -1850,7 +1856,7 @@ ifneq ($(filter $(TARGET),%(mmake) %(mmake)-quick %(mmake)-compress-quick),)
     cmd="$(%(mmake)_ASSEMBLER)" basenames="$(%(mmake)_ASMFILES)" targetdir="$(%(mmake)_OBJDIR)" \
     cppflags="$(%(mmake)_CPPFLAGS)" aflags="$(%(mmake)_AFLAGS)"
 
-%rule_link_prog mmake=%(mmake) prog="$(%(mmake)_TARGETDIR)/$(%(mmake)_PROGNAME)" \
+%rule_link_prog mmake=%(mmake) linker="$(%(mmake)_LINKER)" prog="$(%(mmake)_TARGETDIR)/$(%(mmake)_PROGNAME)" \
     objs="$(%(mmake)_OBJS) $(%(mmake)_ARCHOBJS) $(USER_OBJS)" ldflags="$(%(mmake)_LDFLAGS)" \
     uselibs="$(%(mmake)_LIBS)" usehostlibs="%(usehostlibs)" archlibs="$(%(mmake)_ARCHLIBS)"\
     usestartup="%(usestartup)" detach="%(detach)" nix="%(nix)" \
@@ -1973,7 +1979,7 @@ ifneq ($(filter $(TARGET),%(mmake) %(mmake)-quick),)
     cflags="$(%(mmake)_CFLAGS)" cppflags="$(%(mmake)_CPPFLAGS)" dflags="$(%(mmake)_DFLAGS)" \
     compiler="%(compiler)" usetree=%(usetree) srcdir=%(srcdir)
 
-%rule_link_progs mmake=%(mmake) \
+%rule_link_progs mmake=%(mmake) linker="%(compiler)" \
     progs="$(notdir $(%(mmake)_FILES))" targetdir="$(%(mmake)_TARGETDIR)" \
     objdir="$(%(mmake)_OBJDIR)" ldflags="$(%(mmake)_LDFLAGS)" nix="%(nix)" \
     uselibs="$(%(mmake)_LIBS)" usehostlibs="%(usehostlibs)" archlibs="$(%(mmake)_ARCHLIBS)" \

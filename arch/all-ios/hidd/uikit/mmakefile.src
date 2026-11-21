@@ -37,7 +37,7 @@ $(OBJDIR)/%.d : %.m
 
 BD_STRIP := $(ECHO) >/dev/null
 
-%rule_link_prog prog=$(NATIVE_BINDIR)/$(NATIVE_LIBNAME) \
+%rule_link_prog linker=kernel prog=$(NATIVE_BINDIR)/$(NATIVE_LIBNAME) \
     objs="$(OBJS)" ldflags="$(LDFLAGS) $(NATIVE_LDFLAGS)" \
     cmd=$(KERNEL_CC) strip="$(BD_STRIP)"
 

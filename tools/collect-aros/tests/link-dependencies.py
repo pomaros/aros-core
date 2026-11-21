@@ -78,9 +78,14 @@ def main():
         str(clang), '--target=aarch64-unknown-aros', '-B' + str(bindir),
         '-nostdlib', '-nostartfiles', '-L' + str(lib), '-limplicit']) + ' "$@"\n')
     driver.chmod(0o755)
+    host_src = out / 'host.c'
+    host_src.write_text('int main(void) { return 0; }\n')
+    host_obj = out / 'host.o'
+    run(['cc', '-c', host_src, '-o', host_obj])
     (out / 'obj').mkdir()
     (out / 'dest').mkdir()
     shutil.copyfile(obj, out / 'obj/multi.o')
+    shutil.copyfile(host_obj, out / 'obj/hostmulti.o')
     template = (core / 'config/make.tmpl').read_text()
     # genmf normally appends the full build configuration. The fixture supplies
     # its own variables but expands the production link macros unchanged.
@@ -112,6 +117,10 @@ GENMAP = -Wl,-Map -Xlinker
 MODULE = module
 %rule_link_prog prog=dest/single objs=probe.o objdir=obj usestartup=no ldflags="-L{lib} -lflags" archlibs="-larch"
 %rule_link_progs progs=multi targetdir=dest objdir=obj usestartup=no ldflags="-L{lib} -lflags" archlibs="-larch"
+%rule_link_prog mmake=host-single linker=host prog=dest/host objs=host.o objdir=obj usestartup=no cmd=cc
+%rule_link_progs mmake=host-multi linker=host progs=hostmulti targetdir=dest objdir=obj usestartup=no cmd=cc
+%rule_link_prog mmake=kernel-helper linker=kernel prog=dest/kernelhelper objs=host.o objdir=obj usestartup=no cmd=cc
+%rule_link_prog mmake=misdirected prog=dest/misdirected objs=host.o objdir=obj usestartup=no cmd=cc
 %rule_linkmodule module=module objs=probe.o endobj= err=module.err objdir=obj ldflags="-L{lib} -lflags" archlibs="-larch"
 '''
     (out / 'input.make').write_text(rules)
@@ -127,6 +136,19 @@ MODULE = module
 
     def make(*options):
         return run([args.make, '--no-print-directory', *options, 'all'])
+
+    # The host tool and target live in the same makefile. A driver that
+    # bypasses the configured collector on a target must still be rejected.
+    helpers = ['dest/host', 'dest/hostmulti', 'dest/kernelhelper']
+    run([args.make, '--no-print-directory', 'AROS_LINK_DEPS=yes', *helpers])
+    stamps = [(out / name).stat().st_mtime_ns for name in helpers]
+    for name in helpers:
+        run([out / name])
+        assert not (out / (name + '.ld.d')).exists()
+    run([args.make, '--no-print-directory', *helpers])
+    assert stamps == [(out / name).stat().st_mtime_ns for name in helpers]
+    run([args.make, '--no-print-directory', 'dest/misdirected'], success=False)
+    assert (out / 'dest/misdirected').is_file() and not (out / 'dest/misdirected.ld.d').exists()
 
     # Compiling negative control: the former explicit-only prerequisites leave
     # all three output kinds stale after changing the implicit archive.
@@ -185,7 +207,8 @@ MODULE = module
     strange.touch()
     assert run([args.make, '-f', 'escaped.make', '-q', 'escaped'], success=False).returncode == 1
     result = {'result': 'PASS', 'scope': 'host AArch64 cross-linking and real generated make rules',
-              'cases': ['explicit-only stale-code negative control', 'missing-sidecar migration',
+              'cases': ['host linker and kernel helper without sidecars', 'wrong target linker rejected',
+                        'explicit-only stale-code negative control', 'missing-sidecar migration',
                         'implicit driver archive', 'archlibs archive', 'ldflags archive',
                         'no-change no relink', 'unrelated archive no relink',
                         'final-stage extra object', 'failed-link no publication',

@@ -31,9 +31,7 @@ KERNEL_LDFLAGS := $(filter-out -lstdc.static,$(KERNEL_LDFLAGS))
 -include $(SRCDIR)/arch/all-$(ARCH)/bootstrap/make.opts
 -include $(SRCDIR)/arch/all-$(AROS_TARGET_VARIANT)/bootstrap/make.opts
 
-# This loader is linked by the host compiler, outside collect-aros. Track its
-# local archive directly, since the host linker emits no AROS link sidecar.
-AROS_LINK_DEPS := no
+# Keep the locally built archive as an explicit dependency of the host loader.
 $(AROSARCHDIR)/$(PROG)$(EXE_SUFFIX): $(GENDIR)/lib/libbootstrap.a
 
 #MM kernel-bootstrap-hosted: linklibs-bootstrap linklibs-arossupport
