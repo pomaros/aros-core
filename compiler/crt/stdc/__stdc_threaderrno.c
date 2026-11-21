@@ -5,6 +5,7 @@
     A task can call a program through a borrowed stdc base without opening
     one of its own. Keep that task's error cell on its Exec memory list.
 */
+#include <exec/lists.h>
 #include <exec/memory.h>
 #include <proto/exec.h>
 #define __TASK_NOLIBBASE__
@@ -30,17 +31,26 @@ struct StdCErrnoState *__stdc_unbound_errno(BOOL create)
     struct MemList *ml;
     struct TaskErrorEntry *entry;
 
+    struct StdCErrnoState *state = NULL;
+
+    /* Other Exec MemLists may have an uninitialized ln_Name. Identify our
+       allocation before inspecting the tag stored inside it. */
     Forbid();
-    ml = (struct MemList *)FindName(&task->tc_MemEntry, (CONST_STRPTR)ERROR_NODE_NAME);
-    Permit();
-    if (ml && ml->ml_NumEntries == 1 && ml->ml_ME[0].me_Length == sizeof(*entry))
+    ForeachNode(&task->tc_MemEntry, ml)
     {
+        if (ml->ml_NumEntries != 1 || ml->ml_ME[0].me_Length != sizeof(*entry))
+            continue;
         entry = ml->ml_ME[0].me_Addr;
-        if ((APTR)ml->ml_Node.ln_Name == (APTR)entry->name)
-            return &entry->state;
+        if (entry && (APTR)ml->ml_Node.ln_Name == (APTR)entry->name &&
+            !memcmp(entry->name, ERROR_NODE_NAME, sizeof(entry->name)))
+        {
+            state = &entry->state;
+            break;
+        }
     }
-    if (!create)
-        return NULL;
+    Permit();
+    if (state || !create)
+        return state;
 
     struct MemList tmpl;
     tmpl.ml_NumEntries = 1;

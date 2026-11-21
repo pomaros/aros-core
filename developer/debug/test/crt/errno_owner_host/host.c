@@ -53,9 +53,14 @@ static struct Task *FindTask(void *unused) { (void)unused; return &current_task;
 #define GetETaskID(t) ((void)(t), task_id)
 static void Forbid(void) {}
 static void Permit(void) {}
-static struct Node *FindName(struct List *list, CONST_STRPTR name) {
-    for (struct Node *node = list->head; node; node = node->ln_Succ)
+#define ForeachNode(list, node) \
+    for ((node) = (void *)(list)->head; (node); (node) = (void *)(node)->ml_Node.ln_Succ)
+static STRPTR invalid_name = (STRPTR)(uintptr_t)1;
+static __attribute__((unused)) struct Node *FindName(struct List *list, CONST_STRPTR name) {
+    for (struct Node *node = list->head; node; node = node->ln_Succ) {
+        assert(node->ln_Name != invalid_name && "foreign memory list name inspected");
         if (node->ln_Name && !strcmp((char *)node->ln_Name, (const char *)name)) return node;
+    }
     return NULL;
 }
 static struct MemList *NewAllocEntry(struct MemList *request, void *unused) {
@@ -131,6 +136,17 @@ static void *raw_worker(void *unused) {
 }
 int main(void) {
     struct StdCIntBase root={0},a={0},b={0},c={0};
+    /* Exec does not initialize the names of all task memory lists. Include
+       two foreign allocations with our size, one even naming its own data. */
+    struct TaskErrorEntry other = {0};
+    struct MemList foreign = { .ml_NumEntries = 1 }, similar = { .ml_NumEntries = 1 };
+    foreign.ml_ME[0].me_Addr = similar.ml_ME[0].me_Addr = &other;
+    foreign.ml_ME[0].me_Length = similar.ml_ME[0].me_Length = sizeof(other);
+    foreign.ml_Node.ln_Name = invalid_name;
+    similar.ml_Node.ln_Name = (STRPTR)other.name;
+    AddHead(&current_task.tc_MemEntry, &similar.ml_Node);
+    AddHead(&current_task.tc_MemEntry, &foreign.ml_Node);
+    assert(!__stdc_unbound_errno(FALSE) && "foreign allocation mistaken for errno");
     assert(error_init(&root)&&registered&&slots_allocated==1);
     assert(error_open(&a));access_base=&a.StdCBase;
     assert(*client_errno()==0);*module_errno()=EINVAL;

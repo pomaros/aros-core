@@ -37,6 +37,8 @@ k = startup_text.index('\n}', j) + 2
 startup = 'static void __stdc_program_startup(jmp_buf exitjmp,int *errorptr)' + startup_text[j:k]
 text = (here / 'host.c').read_text().replace('/* STATE */', state).replace('/* RAW */', raw_code).replace('/* OWNER */', actual).replace('/* CLIENT_ACCESSOR */', client).replace('/* MODULE_ACCESSOR */', module).replace('/* PROGRAM_STARTUP */', startup)
 controls = {
+    'foreign-memlist-name': ('    ForeachNode(&task->tc_MemEntry, ml)', '    (void)FindName(&task->tc_MemEntry, (CONST_STRPTR)ERROR_NODE_NAME);\n    ForeachNode(&task->tc_MemEntry, ml)', 'foreign memory list name inspected'),
+    'foreign-memlist-tag': ('!memcmp(entry->name, ERROR_NODE_NAME, sizeof(entry->name))', 'TRUE', 'foreign allocation mistaken for errno'),
     'resource-vector-size-assumed': ('TaskResBase->lib_Version < 2', 'TaskResBase->lib_NegSize < 17 * LIB_VECTSIZE', 'error_init(&root)'),
     'program-entry-reset-lost': ('    errno = 0;', '    /* lost program reset */', '*client_errno()==0 && a.startup_errorptr==&exit_status'),
     'module-private-cell': (module, 'static int *module_errno(void) { static int private_error;return &private_error; }', '*client_errno()==EINVAL && client_errno()==module_errno()'),
