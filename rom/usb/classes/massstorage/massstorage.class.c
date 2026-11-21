@@ -138,7 +138,7 @@ static int GM_UNIQUENAME(libClose)(LIBBASETYPEPTR nh)
         {
             Wait(1L<<nh->nh_ReadySignal);
         }
-        //FreeSignal(nh->nh_ReadySignal);
+        nh->nh_ReadySigTask = NULL;
         ReleaseSemaphore(&nh->nh_TaskLock);
     }
     KPRINTF(5, ("libClose: lib_OpenCnt = %ld\n", nh->nh_Library.lib_OpenCnt));
@@ -1136,10 +1136,18 @@ LONG GM_UNIQUENAME(nOpenBindingCfgWindow)(struct NepMSBase *nh, struct NepClassM
 }
 /* \\\ */
 
+struct RemovableTaskStartup
+{
+    struct NepMSBase *base;
+    struct Task *waiter;
+    ULONG ready;
+};
+
 /* /// "nStartRemovableTask()" */
 BOOL GM_UNIQUENAME(nStartRemovableTask)(struct Library *ps, struct NepMSBase *nh)
 {
-    struct Task *tmptask;
+    struct RemovableTaskStartup startup;
+    LONG signo;
     ObtainSemaphore(&nh->nh_TaskLock);
     if(nh->nh_RemovableTask)
     {
@@ -1147,15 +1155,24 @@ BOOL GM_UNIQUENAME(nStartRemovableTask)(struct Library *ps, struct NepMSBase *nh
         return(TRUE);
     }
 
-    nh->nh_ReadySignal = SIGB_SINGLE;
-    nh->nh_ReadySigTask = FindTask(NULL);
-    SetSignal(0, SIGF_SINGLE);
-    if((tmptask = psdSpawnSubTask(MOD_NAME_STRING " Removable Task", GM_UNIQUENAME(nRemovableTask), nh)))
+    signo = AllocSignal(-1);
+    if(signo < 0)
     {
-        psdBorrowLocksWait(tmptask, 1UL<<nh->nh_ReadySignal);
+        ReleaseSemaphore(&nh->nh_TaskLock);
+        return(FALSE);
     }
-    nh->nh_ReadySigTask = NULL;
-    //FreeSignal(nh->nh_ReadySignal);
+
+    /* The worker needs only Exec and timer.device before signalling ready.
+       A unit can still hold the hub's borrowed device lock. Lending it to
+       another worker here races the hub reclaiming that same lock. */
+    startup.base = nh;
+    startup.waiter = FindTask(NULL);
+    startup.ready = 1UL << signo;
+    if(psdSpawnSubTask(MOD_NAME_STRING " Removable Task", GM_UNIQUENAME(nRemovableTask), &startup))
+    {
+        Wait(startup.ready);
+    }
+    FreeSignal(signo);
     if(nh->nh_RemovableTask)
     {
         psdAddErrorMsg(RETURN_OK, (STRPTR) GM_UNIQUENAME(libname),
@@ -1426,8 +1443,7 @@ AROS_UFH0(void, GM_UNIQUENAME(nMSTask))
             }
             if(ncm->ncm_Removable || ncm->ncm_ForceRTCheck)
             {
-                GM_UNIQUENAME(nStartRemovableTask)(ps, ncm->ncm_ClsBase);
-                ncm->ncm_ForceRTCheck = FALSE;
+                ncm->ncm_ForceRTCheck = !GM_UNIQUENAME(nStartRemovableTask)(ps, ncm->ncm_ClsBase);
             }
             while((ioreq = (struct IOStdReq *) GetMsg(&ncm->ncm_Unit.unit_MsgPort)))
             {
@@ -3972,6 +3988,8 @@ AROS_UFH0(void, GM_UNIQUENAME(nRemovableTask))
 {
     AROS_USERFUNC_INIT
 
+    struct Task *self = FindTask(NULL);
+    const struct RemovableTaskStartup startup = *(const struct RemovableTaskStartup *) self->tc_UserData;
     struct NepMSBase *nh;
     struct NepClassMS *ncm;
     ULONG sigmask;
@@ -3983,14 +4001,12 @@ AROS_UFH0(void, GM_UNIQUENAME(nRemovableTask))
     struct IOStdReq *ioreq;
     BOOL dontquit = TRUE;
 
-    if((nh = GM_UNIQUENAME(nAllocRT)()))
+    /* Take our copy before waking the starter, which owns the argument. */
+    self->tc_UserData = startup.base;
+    nh = GM_UNIQUENAME(nAllocRT)();
+    Signal(startup.waiter, startup.ready);
+    if(nh)
     {
-        Forbid();
-        if(nh->nh_ReadySigTask)
-        {
-            Signal(nh->nh_ReadySigTask, 1L<<nh->nh_ReadySignal);
-        }
-        Permit();
         /* Main task */
         sigmask = (1L<<nh->nh_TimerMsgPort->mp_SigBit)|
                   SIGBREAKF_CTRL_C;
@@ -4277,10 +4293,6 @@ struct NepMSBase * GM_UNIQUENAME(nAllocRT)(void)
     }
     Forbid();
     nh->nh_RemovableTask = NULL;
-    if(nh->nh_ReadySigTask)
-    {
-        Signal(nh->nh_ReadySigTask, 1L<<nh->nh_ReadySignal);
-    }
     return(NULL);
 }
 /* \\\ */
