@@ -153,7 +153,7 @@ OOP_Object *VirtIO__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
                 {aHidd_StorageUnit_Revision,(IPTR)"1.0"                                     },
                 {TAG_DONE,                  0                                               }
             };
-            sprintf(data->ac_BusName, "VirtIO Block Bus (vid:%04x did:%04x)",
+            snprintf(data->ac_BusName, sizeof(data->ac_BusName), "VirtIO Block Bus (vid:%04x did:%04x)",
                     dev->dev_VendorID, dev->dev_DeviceID);
             attrs[VBUS_HARDWARENAME].ti_Data = (IPTR)data->ac_BusName;
             data->ac_Bus = HIDD_StorageController_AddBus(vController, VirtIOBase->busClass, attrs);

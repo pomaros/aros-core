@@ -236,8 +236,13 @@ static int virtio_submit_now(struct virtio_queue *vq, struct virtio_request *tem
             slot->vr_DMABuffer = HIDD_PCIDriver_AllocPCIMem(dev->dev_PCIDriverObject, capacity);
             slot->vr_DMACapacity = slot->vr_DMABuffer ? capacity : 0;
         }
-        if (!slot->vr_DMABuffer ||
-            !vq_address(dev, slot->vr_DMABuffer, slot->vr_DataLength, &data_phys)) goto fail;
+        if (!slot->vr_DMABuffer) goto fail;
+        if (!vq_address(dev, slot->vr_DMABuffer, slot->vr_DataLength, &data_phys)) {
+            HIDD_PCIDriver_FreePCIMem(dev->dev_PCIDriverObject, slot->vr_DMABuffer);
+            slot->vr_DMABuffer = NULL;
+            slot->vr_DMACapacity = 0;
+            goto fail;
+        }
         if (slot->vr_IsWrite) memcpy(slot->vr_DMABuffer, slot->vr_DataAddr, slot->vr_DataLength);
         else memset(slot->vr_DMABuffer, 0, slot->vr_DataLength);
     }
@@ -314,7 +319,6 @@ int virtio_submit_blk_request(struct virtio_queue *vq, struct virtio_request *te
 ULONG virtio_process_used(struct virtio_queue *vq)
 {
     ULONG handled = 0;
-    struct VirtIOBase *VirtIOBase = vq->dev->dev_VirtIOBase;
     ObtainSemaphore(&vq->q_Lock);
     UWORD used_idx = vq->q_Used->idx;
     vq_barrier(); /* Observe device writes before consuming status/data. */

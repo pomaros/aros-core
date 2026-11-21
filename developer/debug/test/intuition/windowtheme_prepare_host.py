@@ -30,8 +30,6 @@ pre=r'''
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
-#define AROS_LIBFUNC_INIT
-#define AROS_LIBFUNC_EXIT
 typedef int BOOL;typedef uint32_t ULONG;typedef int32_t LONG;typedef int16_t WORD;typedef uint16_t UWORD;typedef uint8_t UBYTE;typedef uint64_t UQUAD;typedef int64_t QUAD;typedef uintptr_t IPTR;typedef void Object;typedef void*APTR;typedef char*STRPTR;
 #define TRUE 1
 #define FALSE 0
@@ -52,7 +50,7 @@ static void FreeBitMap(void*p){assert(!p);}
 static void DisposeDTObject(void*p){assert(!p);}
 static void DisposeRegion(void*p){assert(!p);}
 '''
-functions='static struct DecorImage *DNewDecorImageContainer(UWORD w,UWORD h)'+function(container,'NewDecorImageContainer')+'\nstatic void DDisposeImageContainer(struct DecorImage*di)'+function(container,'DisposeImageContainer')+'\n'
+functions='static struct DecorImage *DNewDecorImageContainer(UWORD w,UWORD h)'+function(container,'struct DecorImage *NewDecorImageContainer')+'\nstatic void DDisposeImageContainer(struct DecorImage*di)'+function(container,'void DisposeImageContainer')+'\n'
 functions+=(a.source/'workbench/c/Decoration/scaledimage.h').read_text()+'\n'
 for name,decl in [('window_scale_image_name','static const char *window_scale_image_name(const char *id)'),('window_scale_refuse','static void window_scale_refuse(struct wdpScaleRefusal *refusal, ULONG code,\n    LONG value0, LONG value1, LONG value2, const char *name)'),('scale_config_pair','static BOOL scale_config_pair(LONG *size, LONG sourceOffset, LONG sourceSize,\n    LONG scaledOffset, ULONG scale, const char *name, struct wdpScaleRefusal *refusal)'),('scale_window_config','static BOOL scale_window_config(struct DecorConfig*out,const struct DecorConfig*source,ULONG scale,struct wdpScaleRefusal*refusal)'),('release_window_scale_data','static void release_window_scale_data(struct WindowScaleData*scaled)'),('windecor_preparescalewindow','static IPTR windecor_preparescalewindow(Class*cl,Object*obj,struct wdpPrepareScaleWindow*msg)'),('windecor_exitwindow','static IPTR windecor_exitwindow(Class*cl,Object*obj,struct wdpExitWindow*msg)')]:functions+=decl+function(s,name)+'\n'
 main=r'''

@@ -280,7 +280,6 @@ AROS_LH1(void, BeginIO,
         break;
 
     default:
-bad_cmd:
         io->io_Error = IOERR_NOCMD;
         done = TRUE;
         break;
