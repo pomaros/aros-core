@@ -176,6 +176,8 @@ BOOL Hidd_VirtIOBus_Start(OOP_Object *o, struct VirtIOBase *VirtIOBase)
     struct ExpansionBase *ExpansionBase;
     UQUAD secCnt = dev->dev_Capacity;       /* in 512-byte sectors */
     ULONG secSize = dev->dev_BlkSize ? dev->dev_BlkSize : VIRTIO_BLK_SECTOR_SIZE;
+    if (secSize < VIRTIO_BLK_SECTOR_SIZE || (secSize & (secSize - 1)))
+        return FALSE;
 
     /* Sector count in unit terms (logical-block sized): */
     if (secSize > VIRTIO_BLK_SECTOR_SIZE) {
@@ -195,6 +197,7 @@ BOOL Hidd_VirtIOBus_Start(OOP_Object *o, struct VirtIOBase *VirtIOBase)
     {
         struct TagItem attrs[] = {
             {aHidd_Name,                        (IPTR)GM_UNIQUENAME(LibName)    },
+            {aHidd_Parent,                      (IPTR)o                         },
             {aHidd_DriverData,                  (IPTR)dev                       },
             {aHidd_StorageUnit_Number,          0                               },
             {aHidd_StorageUnit_Model,           (IPTR)data->ab_DevName          },

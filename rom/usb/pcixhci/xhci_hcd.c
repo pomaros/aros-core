@@ -770,6 +770,7 @@ static BOOL xhciResetEndpointRing(struct PCIController *hc,
      */
     ring->next = 0;
     ring->end = RINGENDCFLAG;
+    ring->lastshort = 0;
 
     xhciRingUnlock();
 
@@ -2130,7 +2131,7 @@ void xhciFinishRequest(struct PCIController *hc, struct PCIUnit *unit, struct IO
         unit->hu_NakTimeoutFrame[devadrep] = 0;
 }
 
-static inline void xhciIOErrfromCC(struct IOUsbHWReq *ioreq, ULONG cc)
+static inline void xhciIOErrfromCC(struct PCIController *hc, struct IOUsbHWReq *ioreq, ULONG cc)
 {
     switch(cc) {
     case TRB_CC_SUCCESS:                                        /* Success */
@@ -2187,10 +2188,6 @@ static inline void xhciIOErrfromCC(struct IOUsbHWReq *ioreq, ULONG cc)
         break;
 
     default: {
-#if defined(AROS_USE_LOGRES)
-        struct PCIUnit *unit = (struct PCIUnit *)ioreq->iouh_Req.io_Unit;
-        struct PCIController *hc = xhciGetController(unit);
-#endif
         pciusbWarn("xHCI", DEBUGCOLOR_SET "%s:  IOReq 0x%p - UHIOERR_HOSTERROR (cc=%ld)" DEBUGCOLOR_RESET" \n", __func__, ioreq,
                    cc);
         {
@@ -2351,6 +2348,8 @@ static void xhciHandleClearFeatureEndpointHalt(struct PCIController *hc,
 }
 
 #include "xhci_completion.inc"
+static void xhciRetireAbandonedRequests(struct PCIController *hc, struct PCIUnit *unit,
+                                        struct timerequest *timerreq);
 
 void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerreq)
 {
@@ -2361,6 +2360,8 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
     BOOL transactiondone;
 
     pciusbXHCIDebug("xHCI", DEBUGFUNCCOLOR_SET "%s()" DEBUGCOLOR_RESET" \n", __func__);
+
+    xhciRetireAbandonedRequests(hc, unit, timerreq);
 
     /* PERIODIC (INT/ISO) COMPLETIONS */
     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Checking for Periodic work done..." DEBUGCOLOR_RESET"\n");
@@ -2386,31 +2387,48 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
         transactiondone = FALSE;
         devadrep = xhciDevEPKey(ioreq);
 
+        if(driprivate->dpAbort && (driprivate->dpCC == TRB_CC_INVALID)) {
+            ioreq = nextioreq;
+            continue;
+        }
+
         /*
          * First, look at completion code from the event TRB
          * (set in xhciIntWorkProcess).
          */
-        if(driprivate->dpCC > 0) {
+        if(__atomic_load_n(&driprivate->dpCC, __ATOMIC_ACQUIRE) > 0) {
             pciusbXHCIDebugV("xHCI",
                              DEBUGCOLOR_SET "Periodic IOReq %p complete (CC=%u)" DEBUGCOLOR_RESET"\n",
                              ioreq, driprivate->dpCC);
 
             transactiondone = xhciRetireCompletion(hc, ioreq);
             if(transactiondone)
-                xhciIOErrfromCC(ioreq, driprivate->dpCC);
+                xhciIOErrfromCC(hc, ioreq, driprivate->dpCC);
         } else {
             /*
              * No CC yet - check for software NAK timeout
              */
             if(unit->hu_NakTimeoutFrame[devadrep] &&
                     (hc->hc_FrameCounter > unit->hu_NakTimeoutFrame[devadrep])) {
+                struct PTDNode *nakptd = (struct PTDNode *)ioreq->iouh_DriverPrivate2;
+                BOOL realtime = nakptd && nakptd->ptd_RTIsoNode && nakptd->ptd_RTIsoNode->rtn_RTIso;
+
                 pciusbWarn("xHCI",
                            DEBUGWARNCOLOR_SET "xHCI: Periodic NAK timeout for DevEP %02x (frame %u > %u)" DEBUGCOLOR_RESET"\n",
                            devadrep,
                            hc->hc_FrameCounter,
                            unit->hu_NakTimeoutFrame[devadrep]);
                 ioreq->iouh_Req.io_Error = UHIOERR_NAKTIMEOUT;
-                transactiondone = TRUE;
+                /* not reached by an RT stream today: isochronous TDs never arm a NAK timeout */
+                if(realtime) {
+                    transactiondone = TRUE;
+                } else {
+                    /* its TD is still the controller's: retired at the end of this pass */
+                    driprivate->dpAbort = TRUE;
+                    unit->hu_NakTimeoutFrame[devadrep] = 0;
+                    ioreq = nextioreq;
+                    continue;
+                }
             }
         }
 
@@ -2448,20 +2466,7 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
                 if(ptd)
                     ptd->ptd_Flags &= ~(PTDF_ACTIVE | PTDF_BUFFER_VALID);
 
-                UWORD pending = 0;
-                UWORD target = (rtn->rtn_PTDCount > 1) ? 2 : 1;
-                for(UWORD idx = 0; idx < rtn->rtn_PTDCount; idx++) {
-                    struct PTDNode *scan = rtn->rtn_PTDs[idx];
-                    if(scan && (scan->ptd_Flags & (PTDF_ACTIVE | PTDF_BUFFER_VALID)))
-                        pending++;
-                }
-
-                while(pending < target) {
-                    if(xhciQueueIsochIO(hc, rtn) != RC_OK)
-                        break;
-                    xhciStartIsochIO(hc, rtn);
-                    pending++;
-                }
+                xhciRefillIsochIO(hc, rtn, FALSE);
                 ioreq = nextioreq;
                 continue;
             }
@@ -2508,18 +2513,22 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
         pciusbXHCIDebugV("xHCI", DEBUGCOLOR_SET "Examining IOReq=0x%p" DEBUGCOLOR_RESET" \n", ioreq);
 
         driprivate = (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
+        if(driprivate && driprivate->dpAbort && (driprivate->dpCC == TRB_CC_INVALID)) {
+            ioreq = nextioreq;
+            continue;
+        }
         if(driprivate) {
             transactiondone = FALSE;
             devadrep = xhciDevEPKey(ioreq);
 
-            if(driprivate->dpCC > TRB_CC_INVALID) {
+            if(__atomic_load_n(&driprivate->dpCC, __ATOMIC_ACQUIRE) > TRB_CC_INVALID) {
                 pciusbXHCIDebugV("xHCI",
                                  DEBUGCOLOR_SET "IOReq Complete (completion code %u)!"
                                  DEBUGCOLOR_RESET" \n",
                                  driprivate->dpCC);
                 transactiondone = xhciRetireCompletion(hc, ioreq);
                 if(transactiondone)
-                    xhciIOErrfromCC(ioreq, driprivate->dpCC);
+                    xhciIOErrfromCC(hc, ioreq, driprivate->dpCC);
 
                 unit->hu_NakTimeoutFrame[devadrep] = 0;
 
@@ -2530,8 +2539,11 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
                            DEBUGCOLOR_RESET" \n",
                            unit->hu_NakTimeoutFrame[devadrep]);
                 ioreq->iouh_Req.io_Error = UHIOERR_NAKTIMEOUT;
-                transactiondone = TRUE;
                 unit->hu_NakTimeoutFrame[devadrep] = 0;
+                /* its TD is still the controller's: retired at the end of this pass */
+                driprivate->dpAbort = TRUE;
+                ioreq = nextioreq;
+                continue;
             }
 
             /*
@@ -2595,6 +2607,9 @@ void xhciHandleFinishedTDs(struct PCIController *hc, struct timerequest *timerre
         }
         ioreq = nextioreq;
     }
+
+    /* requests that timed out in this pass */
+    xhciRetireAbandonedRequests(hc, unit, timerreq);
 }
 
 static AROS_INTH1(xhciCompleteInt, struct PCIController *, hc)
@@ -2693,6 +2708,308 @@ static inline BOOL xhciRingAndIndexFromDMA(struct PCIController *hc,
     return TRUE;
 }
 
+/* First and last ring index of a request's TRBs, setup through status stage. */
+static BOOL xhciRequestTRBRange(struct pciusbXHCIIODevPrivate *dp, ULONG *first, ULONG *last)
+{
+    UWORD f = (dp->dpSTRB != (UWORD)-1) ? dp->dpSTRB : dp->dpTxSTRB;
+    UWORD l = (dp->dpSttTRB != (UWORD)-1) ? dp->dpSttTRB :
+              (dp->dpTxETRB != (UWORD)-1) ? dp->dpTxETRB : dp->dpSTRB;
+
+    if((f == (UWORD)-1) || (l == (UWORD)-1))
+        return FALSE;
+    *first = f;
+    *last = l;
+    return TRUE;
+}
+
+static BOOL xhciRingIdxInRange(ULONG idx, ULONG first, ULONG last)
+{
+    if(first <= last)
+        return (idx >= first) && (idx <= last);
+    return (idx >= first) || (idx <= last);
+}
+
+/* Turn a TD the controller has not reached into No-Op TRBs (Linux td_to_noop()). */
+static void xhciRequestToNoOp(volatile struct pcisusbXHCIRing *ring, ULONG first, ULONG last)
+{
+    ULONG idx = first, n;
+
+    for(n = 0; n < XHCI_EVENT_RING_TRBS; n++) {
+        volatile struct xhci_trb *trb = &ring->ring[idx];
+        ULONG flags = AROS_LE2LONG(trb->flags);
+
+        if((flags & TRB_FLAG_TYPE_MASK) == TRBF_FLAG_TRTYPE_LINK) {
+            trb->flags = AROS_LONG2LE(flags & ~TRBF_FLAG_CH);
+        } else {
+            trb->dbp.addr_lo = 0;
+            trb->dbp.addr_hi = 0;
+            trb->tparams = 0;
+            trb->flags = AROS_LONG2LE((flags & TRBF_FLAG_C) | TRBF_FLAG_TRTYPE_NOOP);
+        }
+        CacheClearE((APTR)trb, sizeof(*trb), CACRF_ClearD);
+        if(idx == last)
+            break;
+        idx = ring_advance_idx(idx);
+    }
+}
+
+#define XHCI_RETIRE_BATCH   32
+
+static struct IOUsbHWReq *xhciNextAbandoned(struct PCIController *hc)
+{
+    struct IOUsbHWReq *ioreq;
+    struct List *queues[2] = { &hc->hc_PeriodicTDQueue, &hc->hc_TDQueue };
+    ULONG q;
+
+    for(q = 0; q < 2; q++) {
+        ForeachNode(queues[q], ioreq) {
+            struct pciusbXHCIIODevPrivate *dp = (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
+
+            if(dp && (dp->dpAbort == 1) && (dp->dpCC == TRB_CC_INVALID))
+                return ioreq;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Take abandoned requests (aborted, or timed out on NAKs) back from the
+ * controller one endpoint at a time and reply them. Of an endpoint's
+ * abandoned TDs only the one the controller is working on is skipped
+ * with Set TR Dequeue Pointer; the others become No-Ops in place, so live
+ * TDs queued around them (isochronous) carry on. A request is replied
+ * only once a completed command shows the controller can no longer touch
+ * it; when a command fails the requests stay marked and are tried again
+ * on a later pass. xhc_DevLock is held throughout, so a disconnect cannot
+ * reply or free the same requests in the meantime. Event task context.
+ */
+static void xhciRetireAbandonedRequests(struct PCIController *hc, struct PCIUnit *unit,
+                                        struct timerequest *timerreq)
+{
+    struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
+    struct IOUsbHWReq *ioreq;
+    struct List *queues[2] = { &hc->hc_PeriodicTDQueue, &hc->hc_TDQueue };
+    ULONG q;
+
+    /* the common case, nothing abandoned: no lock taken */
+    Disable();
+    ioreq = xhciNextAbandoned(hc);
+    Enable();
+    if(!ioreq)
+        return;
+
+    ObtainSemaphore(&xhcic->xhc_DevLock);
+
+    for(;;) {
+        struct pciusbXHCIIODevPrivate *dp;
+        struct pciusbXHCIDevice *devCtx;
+        volatile struct pcisusbXHCIRing *ring = NULL;
+        struct IOUsbHWReq *batch[XHCI_RETIRE_BATCH];
+        BOOL batchperiodic[XHCI_RETIRE_BATCH];
+        ULONG nbatch = 0, epid, b;
+        BOOL released = TRUE;
+
+        Disable();
+        ioreq = xhciNextAbandoned(hc);
+        if(!ioreq) {
+            Enable();
+            break;
+        }
+        dp = (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
+        devCtx = dp->dpDevice;
+        epid = dp->dpEPID;
+
+        if(devCtx && (devCtx != XHCI_ROOT_HUB_HANDLE) && devCtx->dc_SlotID &&
+           (devCtx->dc_SlotID < USB_DEV_MAX) && (xhcic->xhc_Devices[devCtx->dc_SlotID] == devCtx) &&
+           (epid < MAX_DEVENDPOINTS))
+            ring = (volatile struct pcisusbXHCIRing *)devCtx->dc_EPAllocs[epid].dmaa_Ptr;
+
+        for(q = 0; q < 2; q++) {
+            struct IOUsbHWReq *scan;
+
+            ForeachNode(queues[q], scan) {
+                struct pciusbXHCIIODevPrivate *sp = (struct pciusbXHCIIODevPrivate *)scan->iouh_DriverPrivate1;
+
+                if(sp && (sp->dpAbort == 1) && (sp->dpCC == TRB_CC_INVALID) &&
+                   (sp->dpDevice == devCtx) && (sp->dpEPID == epid) &&
+                   (nbatch < XHCI_RETIRE_BATCH)) {
+                    batchperiodic[nbatch] = (q == 0);
+                    batch[nbatch++] = scan;
+                }
+            }
+        }
+
+        /* events still to come for these TDs must not find the requests */
+        if(ring && ring->ringio) {
+            ULONG cnt;
+
+            for(cnt = 0; cnt < XHCI_EVENT_RING_TRBS; cnt++) {
+                for(b = 0; b < nbatch; b++) {
+                    if(ring->ringio[cnt] == (struct IORequest *)batch[b])
+                        ring->ringio[cnt] = NULL;
+                }
+            }
+        }
+        Enable();
+
+        if(ring && (XHCI_RD32(((volatile struct xhci_hcopr *)xhcic->xhc_XHCIOpR)->usbsts) &
+                    (XHCIF_USBSTS_HCH | XHCIF_USBSTS_HCE))) {
+            /* a halted controller fetches and writes nothing: no command needed, none would complete */
+            ring = NULL;
+        } else if(ring) {
+            UBYTE state = xhciEndpointStateOf(hc, devCtx, epid);
+            BOOL commanded = FALSE, stopped = FALSE;
+            LONG rc;
+
+            if(state == XHCI_EP_STATE_RUNNING) {
+                rc = xhciCmdEndpointStop(hc, devCtx->dc_SlotID, epid, 0, timerreq);
+                commanded = (rc != -1);
+                state = xhciEndpointStateOf(hc, devCtx, epid);
+                stopped = (rc == TRB_CC_SUCCESS) ||
+                          (commanded && (state != XHCI_EP_STATE_RUNNING) && (state != XHCI_EP_STATE_HALTED));
+            }
+            if(state == XHCI_EP_STATE_HALTED) {
+                rc = xhciCmdEndpointReset(hc, devCtx->dc_SlotID, epid, 0, timerreq);
+                commanded = commanded || (rc != -1);
+                stopped = (rc == TRB_CC_SUCCESS);
+            } else if((state == XHCI_EP_STATE_STOPPED) || (state == XHCI_EP_STATE_ERROR) ||
+                      (state == XHCI_EP_STATE_DISABLED)) {
+                stopped = TRUE;
+            }
+            released = stopped;
+
+            if(stopped && (state != XHCI_EP_STATE_DISABLED)) {
+                const UWORD ctxsize = (hc->hc_Flags & HCF_CTX64) ? 64 : 32;
+                volatile struct xhci_ep *epctx =
+                    (volatile struct xhci_ep *)((volatile UBYTE *)devCtx->dc_SlotCtx.dmaa_Ptr +
+                                                ((UWORD)epid * ctxsize));
+                volatile struct pcisusbXHCIRing *hwring = NULL;
+                ULONG hwidx = 0, first, last, nbatch_tds = nbatch;
+                BOOL hwknown;
+                UQUAD deq;
+
+                CacheClearE((APTR)epctx, ctxsize, CACRF_InvalidateD);
+                deq = ((UQUAD)AROS_LE2LONG(epctx->deq.addr_hi) << 32) |
+                      (UQUAD)(AROS_LE2LONG(epctx->deq.addr_lo) & ~0xFUL);
+                hwknown = xhciRingAndIndexFromDMA(hc, devCtx, (UBYTE)epid, deq, &hwring, &hwidx) &&
+                          (hwring == ring);
+
+                if(!hwknown) {
+                    ULONG cnt, target;
+                    BOOL live = FALSE, dcs;
+
+                    Disable();
+                    for(cnt = 0; (cnt < XHCI_EVENT_RING_TRBS) && !live; cnt++)
+                        live = (ring->ringio[cnt] != NULL);
+                    target = ring->next;
+                    dcs = (ring->end & RINGENDCFLAG) != 0;
+                    Enable();
+
+                    /* only abandoned TDs on the ring: move the dequeue pointer past all of them */
+                    if(!live) {
+                        rc = xhciCmdSetTRDequeuePtr(hc, devCtx->dc_SlotID, epid,
+                                                    (APTR)&ring->ring[target], dcs, timerreq);
+                        commanded = commanded || (rc != -1);
+                        if(rc == TRB_CC_SUCCESS) {
+                            Disable();
+                            ring->end = (ring->end & RINGENDCFLAG) | (target & ~RINGENDCFLAG);
+                            Enable();
+                        } else {
+                            released = FALSE;
+                        }
+                        nbatch_tds = 0;
+                    }
+                }
+
+                for(b = 0; b < nbatch_tds; b++) {
+                    struct pciusbXHCIIODevPrivate *bp =
+                        (struct pciusbXHCIIODevPrivate *)batch[b]->iouh_DriverPrivate1;
+
+                    if(!xhciRequestTRBRange(bp, &first, &last))
+                        continue;
+
+                    if(hwknown && xhciRingIdxInRange(hwidx, first, last)) {
+                        ULONG target = ring_advance_idx(last);
+                        BOOL dcs;
+
+                        Disable();
+                        if(ring->next == target)
+                            dcs = (ring->end & RINGENDCFLAG) != 0;
+                        else
+                            dcs = (AROS_LE2LONG(ring->ring[target].flags) & TRBF_FLAG_C) != 0;
+                        Enable();
+
+                        rc = xhciCmdSetTRDequeuePtr(hc, devCtx->dc_SlotID, epid,
+                                                    (APTR)&ring->ring[target], dcs, timerreq);
+                        commanded = commanded || (rc != -1);
+                        if(rc != TRB_CC_SUCCESS) {
+                            released = FALSE;
+                            break;
+                        }
+                        Disable();
+                        ring->end = (ring->end & RINGENDCFLAG) | (target & ~RINGENDCFLAG);
+                        Enable();
+                    } else {
+                        xhciRequestToNoOp(ring, first, last);
+                    }
+                }
+            }
+
+            /* a completed command comes after every event the controller posted before it */
+            if(released && !commanded)
+                released = (xhciCmdNoOp(hc, 0, NULL, timerreq) == TRB_CC_SUCCESS);
+        }
+
+        if(!released) {
+            for(b = 0; b < nbatch; b++) {
+                struct pciusbXHCIIODevPrivate *bp =
+                    (struct pciusbXHCIIODevPrivate *)batch[b]->iouh_DriverPrivate1;
+
+                bp->dpAbort = 2;                    /* not again in this pass */
+                if(++bp->dpRetireTries == 50)
+                    pciusbWarn("xHCI",
+                               DEBUGWARNCOLOR_SET "abandoned request %p still not released by the controller (slot %u epid %lu)"
+                               DEBUGCOLOR_RESET" \n", batch[b], (unsigned)devCtx->dc_SlotID, epid);
+            }
+            continue;
+        }
+
+        for(b = 0; b < nbatch; b++) {
+            Disable();
+            if(batchperiodic[b])
+                xhciFreePeriodicContext(hc, unit, batch[b]);
+            else
+                xhciFreeAsyncContext(hc, unit, batch[b]);
+            Enable();
+            ReplyMsg(&batch[b]->iouh_Req.io_Message);
+        }
+
+        if(ring) {
+            BOOL more;
+
+            Disable();
+            more = (ring->next != (ring->end & ~RINGENDCFLAG));
+            Enable();
+            if(more)
+                xhciRingDoorbell(hc, devCtx->dc_SlotID, epid);
+        }
+    }
+
+    /* the ones that could not be released are tried again on the next pass */
+    Disable();
+    for(q = 0; q < 2; q++) {
+        ForeachNode(queues[q], ioreq) {
+            struct pciusbXHCIIODevPrivate *dp = (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
+
+            if(dp && (dp->dpAbort == 2))
+                dp->dpAbort = 1;
+        }
+    }
+    Enable();
+
+    ReleaseSemaphore(&xhcic->xhc_DevLock);
+}
+
 static inline struct IOUsbHWReq *xhciBusyReqFromSlotEpid(struct PCIController *hc,
         struct pciusbXHCIDevice *devCtx,
         UBYTE epid)
@@ -2765,7 +3082,6 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
             (volatile struct pcisusbXHCIRing *)((IPTR)xhcic->xhc_ERSp);
         volatile struct xhci_trb *etrb;
         ULONG idx   = ering->next;
-        ULONG startidx = idx;
         ULONG cycle = (ering->end & RINGENDCFLAG) ? 1 : 0;
         ULONG maxwork = XHCI_EVENT_RING_TRBS;
 
@@ -2919,6 +3235,10 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                     ring = (volatile struct pcisusbXHCIRing *)devCtx->dc_EPAllocs[trbe_epid].dmaa_Ptr;
                 }
 
+                /* an empty iso ring, not a completed TD; only isochronous endpoints report these */
+                if(trbe_ccode == TRB_CC_RING_UNDERRUN || trbe_ccode == TRB_CC_RING_OVERRUN)
+                    break;
+
                 if(ring && xhciRingAndIndexFromDMA(hc, devCtx, trbe_epid, trb_dma, &ring, &last)) {
                     have_idx = TRUE;
                 }
@@ -2936,24 +3256,39 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                     req = (struct IOUsbHWReq *)ring->ringio[last];
 
                     /* Only advance ring on SUCCESS or recoverable short packets */
-                    if(trbe_ccode == TRB_CC_SUCCESS ||
-                            trbe_ccode == TRB_CC_SHORT_PACKET) {
+                    if(req && (trbe_ccode == TRB_CC_SUCCESS ||
+                               trbe_ccode == TRB_CC_SHORT_PACKET)) {
+                        struct pciusbXHCIIODevPrivate *dp =
+                            (struct pciusbXHCIIODevPrivate *)req->iouh_DriverPrivate1;
                         ULONG new_end = ring_advance_idx(last);
+
+                        /* a short packet ends the whole TD: the controller moves on to the next one */
+                        if((trbe_ccode == TRB_CC_SHORT_PACKET) && dp &&
+                           (dp->dpSttTRB == (UWORD)-1) && (dp->dpTxETRB != (UWORD)-1))
+                            new_end = ring_advance_idx(dp->dpTxETRB);
                         ring->end = (ring->end & RINGENDCFLAG) | (new_end & ~RINGENDCFLAG);
                     }
                     /* On error, DO NOT advance - let reset/recovery handle it */
                     pciusbXHCIDebugTRBV("xHCI",
                                         DEBUGCOLOR_SET "TRANSFER EVT idx=%lu ringio=%p ring=%p" DEBUGCOLOR_RESET" \n",
                                         (unsigned long)last, req, ring);
-                } else if(trbe_ccode == TRB_CC_RING_UNDERRUN) {
-                    /*
-                     * Ring Underrun does not reliably report a TRB pointer.
-                     * Complete the currently active request for this endpoint.
-                     */
-                    req = xhciBusyReqFromSlotEpid(hc, devCtx, trbe_epid);
+                }
+
+                /*
+                 * xHCI controllers after 0.96 post an extra Success event for
+                 * a TD's IOC TRB after a short packet on an earlier TRB with
+                 * ISP set (Linux XHCI_SPURIOUS_SUCCESS). The request was
+                 * completed by the short packet, so the slot is empty.
+                 */
+                if(ring && have_idx) {
                     if(req) {
-                        /* Report 0 bytes transferred */
-                        event_rem = req->iouh_Length;
+                        if(trbe_ccode == TRB_CC_SHORT_PACKET)
+                            ring->lastshort = 1;
+                        else if(trbe_ccode == TRB_CC_SUCCESS)
+                            ring->lastshort = 0;
+                    } else if((trbe_ccode == TRB_CC_SUCCESS) && ring->lastshort) {
+                        ring->lastshort = 0;
+                        break;
                     }
                 }
 
@@ -2966,10 +3301,16 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                 }
 
                 /*
-                 * Correlate eligible completions with the active endpoint.
-                 * Stopped events were consumed above, without reclaiming IO.
+                 * Stopped completions describe TRBs left on the ring when
+                 * the endpoint was halted; the request they belonged to has
+                 * already been finished, so never pin them on whatever is
+                 * busy on the endpoint now. Nor a success that matches no
+                 * request: pinning it completed the next request with the
+                 * previous transfer's length.
                  */
                 if(!req && devCtx && (trbe_epid < MAX_DEVENDPOINTS) &&
+                   (trbe_ccode != TRB_CC_SUCCESS) &&
+                   (trbe_ccode != TRB_CC_SHORT_PACKET) &&
                    (trbe_ccode != TRB_CC_STOPPED) &&
                    (trbe_ccode != TRB_CC_STOPPED_LENGTH_INVALID) &&
                    (trbe_ccode != TRB_CC_STOPPED_SHORT_PACKET)) {
@@ -2996,7 +3337,6 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                                    xhciEndpointIsIsoch(hc, devCtx, trbe_epid);
 
                     if(!isotail &&
-                       (trbe_ccode != TRB_CC_RING_UNDERRUN) &&
                        (trbe_ccode != TRB_CC_STOPPED) &&
                        (trbe_ccode != TRB_CC_STOPPED_LENGTH_INVALID) &&
                        (trbe_ccode != TRB_CC_STOPPED_SHORT_PACKET)) {
@@ -3052,6 +3392,41 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
                                    ring);
                         xhciDiagDumpRingWindow(hc, ring, last, XHCI_DIAG_DUMP_RADIUS, "cc-error");
                         xhciDiagDumpOutputCtx(hc, devCtx, trbe_epid, "cc-error");
+                    }
+                }
+
+                /*
+                 * The event's TRB Transfer Length is the residual of the TRB
+                 * it points at, not of the TD (xHCI 4.11.5.2). A TD that ends
+                 * with a short packet in an earlier TRB leaves the later TRBs
+                 * untouched, so sum the TRBs up to the event's one and hand
+                 * the completion a residual for the whole TD.
+                 */
+                if(req && have_idx &&
+                   ((trbe_ccode == TRB_CC_SUCCESS) || (trbe_ccode == TRB_CC_SHORT_PACKET))) {
+                    struct pciusbXHCIIODevPrivate *dp =
+                        (struct pciusbXHCIIODevPrivate *)req->iouh_DriverPrivate1;
+
+                    if(dp && (dp->dpTxSTRB != (UWORD)-1) && (dp->dpTxETRB != (UWORD)-1) &&
+                       ((ULONG)dp->dpTxETRB != last)) {
+                        ULONG trbidx = dp->dpTxSTRB, done = 0, n = 0;
+                        BOOL inrange = FALSE;
+
+                        while(n++ < XHCI_EVENT_RING_TRBS) {
+                            ULONG tflags = AROS_LE2LONG(ring->ring[trbidx].flags);
+
+                            if((tflags & TRB_FLAG_TYPE_MASK) != TRBF_FLAG_TRTYPE_LINK)
+                                done += AROS_LE2LONG(ring->ring[trbidx].tparams) & TRB_TPARAMS_DS_TRBLEN_SMASK;
+                            if(trbidx == last) {
+                                inrange = TRUE;
+                                break;
+                            }
+                            if(trbidx == (ULONG)dp->dpTxETRB)
+                                break;
+                            trbidx = ring_advance_idx(trbidx);
+                        }
+                        if(inrange && (done >= event_rem) && (done <= req->iouh_Length))
+                            event_rem = req->iouh_Length - (done - event_rem);
                     }
                 }
 
@@ -3242,8 +3617,8 @@ static AROS_INTH1(xhciIntCode, struct PCIController *, hc)
             etrb = &ering->ring[idx];
         }
 
-        /* Update the hardware dequeue pointer to the next TRB. */
-        if (idx != startidx) { /* Don't write same value as per xHCI 2.0 spec */
+        /* Always rewrite ERDP with EHB: only that clears Event Handler Busy */
+        {
             volatile struct xhci_ir *ir = (volatile struct xhci_ir *)xhcic->xhc_XHCIIntR;
             UQUAD next_dma;
 

@@ -1212,6 +1212,8 @@ struct DrawInfo *LogicalScreenDrawInfo(struct Screen *);
 struct DrawInfo *WindowDrawInfo(struct Screen *, struct Window *);
 extern void SetActiveMonPointerPos(struct IntuitionBase *IntuitionBase);
 extern BOOL ResetPointer(struct IntuitionBase *IntuitionBase);
+extern void SetScreenPointer(struct IntScreen *scr, struct Window *window, Object *pointer,
+                             struct IntuitionBase *IntuitionBase);
 extern void ActivateMonitor(Object *newmonitor, WORD x, WORD y, struct IntuitionBase *IntuitionBase);
 extern struct Screen *FindFirstScreen(Object *monitor, struct IntuitionBase *IntuitionBase);
 extern struct RastPort *MyCreateRastPort(struct IntuitionBase *IntuitionBase);

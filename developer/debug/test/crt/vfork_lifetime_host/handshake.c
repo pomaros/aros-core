@@ -72,6 +72,10 @@ struct __cwd_context *__cwd_runtime_context_capture(void) {if(setup_failure==6)r
 void __fd_namespace_drop(struct __fd_namespace *s) {if(s)assert(atomic_fetch_sub(&references,1)>0);}
 void __cwd_context_release(struct __cwd_context *c) {if(c)assert(atomic_fetch_sub(&references,1)>0);}
 void __cwd_runtime_conversion_set(BOOL b) {(void)b;}
+static void __posixc_inherit_mempool(struct StdCBase *base, int inherit) {
+    (void)base;
+    assert(!inherit);
+}
 static void child_takeover(struct vfork_data *u) {(void)u;}
 void *__exec_prepare(const char *name,int flags,char *const *argv,char *const *env) {(void)name;(void)flags;(void)argv;(void)env;if(!strcmp(name,"missing")) {errno=ENOENT;return NULL;}return(APTR)(uintptr_t)3;}
 void __stdc_program_startup(jmp_buf env,int *code) {exit_jump=(APTR)env;exit_code=code;}

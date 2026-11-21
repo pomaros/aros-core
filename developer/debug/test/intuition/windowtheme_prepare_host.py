@@ -30,6 +30,8 @@ pre=r'''
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
+#define AROS_LIBFUNC_INIT
+#define AROS_LIBFUNC_EXIT
 typedef int BOOL;typedef uint32_t ULONG;typedef int32_t LONG;typedef int16_t WORD;typedef uint16_t UWORD;typedef uint8_t UBYTE;typedef uint64_t UQUAD;typedef int64_t QUAD;typedef uintptr_t IPTR;typedef void Object;typedef void*APTR;typedef char*STRPTR;
 #define TRUE 1
 #define FALSE 0

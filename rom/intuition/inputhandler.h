@@ -2,7 +2,7 @@
 #define INPUTHANDLER_H
 
 /*
-    Copyright © 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright © 1995-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2026, John KNIPPER <code@jkn.me>.
     Copyright © 2001-2003, The MorphOS Development Team. All Rights Reserved.
     $Id$
@@ -91,7 +91,6 @@ struct GeneratedInputEvent
 };
 
 struct Interrupt *InitIIH(struct IntuitionBase *IntuitionBase);
-VOID CleanupIIH(struct Interrupt *iihandler, struct IntuitionBase *IntuitionBase);
 
 
 AROS_UFP2(struct InputEvent *, IntuiInputHandler,

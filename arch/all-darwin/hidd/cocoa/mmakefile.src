@@ -12,6 +12,8 @@ FILES := \
 
 EXEDIR := $(AROSDIR)/Storage/Monitors
 
+#MM kernel-hidd-cocoa : kernel-hidd-gfx-includes includes-copy linklibs
+
 %build_prog mmake=kernel-hidd-cocoa \
   progname=Cocoa targetdir=$(EXEDIR) \
   files=$(FILES) \

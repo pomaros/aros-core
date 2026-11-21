@@ -16,6 +16,11 @@ here = Path(__file__).resolve().parent
 root = here.parents[4]
 owner = root / 'compiler/crt/stdc/__stdc_taskerrno.c'
 accessor = root / 'compiler/crt/stdc/__stdc_geterrnoptr.c'
+raw = root / 'compiler/crt/stdc/__stdc_threaderrno.c'
+private = root / 'compiler/crt/stdc/__stdc_intbase.h'
+state = private.read_text()
+state = state[state.index('struct StdCErrnoState {'):state.index('struct StdCIntBase\n')]
+raw_code = re.sub(r'^#include .*\n|^#define __TASK_NOLIBBASE__\n', '', raw.read_text(), flags=re.M)
 actual = owner.read_text()
 actual = re.sub(r'^#include .*\n|^#define __TASK_NOLIBBASE__\n|^ADD2[^\n]*\n', '', actual, flags=re.M)
 access = accessor.read_text()
@@ -30,7 +35,7 @@ i = startup_text.index('        void __stdc_program_startup(')
 j = startup_text.index('\n{', i)
 k = startup_text.index('\n}', j) + 2
 startup = 'static void __stdc_program_startup(jmp_buf exitjmp,int *errorptr)' + startup_text[j:k]
-text = (here / 'host.c').read_text().replace('/* OWNER */', actual).replace('/* CLIENT_ACCESSOR */', client).replace('/* MODULE_ACCESSOR */', module).replace('/* PROGRAM_STARTUP */', startup)
+text = (here / 'host.c').read_text().replace('/* STATE */', state).replace('/* RAW */', raw_code).replace('/* OWNER */', actual).replace('/* CLIENT_ACCESSOR */', client).replace('/* MODULE_ACCESSOR */', module).replace('/* PROGRAM_STARTUP */', startup)
 controls = {
     'resource-vector-size-assumed': ('TaskResBase->lib_Version < 2', 'TaskResBase->lib_NegSize < 17 * LIB_VECTSIZE', 'error_init(&root)'),
     'program-entry-reset-lost': ('    errno = 0;', '    /* lost program reset */', '*client_errno()==0 && a.startup_errorptr==&exit_status'),
@@ -62,7 +67,7 @@ for name, before, after, cause in [('production', '', '', None)] + [(n, *v) for 
         row['pass'] = (row['run_exit'] not in (0, 124) and cause in (out / (name + '.log')).read_text()) if cause else row['run_exit'] == 0
     rows.append(row)
 r = {'result': 'PASS' if all(x['pass'] for x in rows) else 'FAIL', 'records': rows,
-     'inputs': {str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest() for f in [owner, accessor, startup_source, here / 'host.c', Path(__file__)]},
+     'inputs': {str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest() for f in [owner, accessor, raw, private, startup_source, here / 'host.c', Path(__file__)]},
      'scope': 'Actual shared owner/provider functions and two actual accessor bodies. Modeled task storage, registry, native allocation and library open/close. No generated-module, static bootstrap, whole registry admission, linked guest or hardware acceptance.'}
 (out / 'result.json').write_text(json.dumps(r, indent=2) + '\n')
 print(r['result'])

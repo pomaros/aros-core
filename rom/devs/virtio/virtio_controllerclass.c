@@ -96,8 +96,6 @@ OOP_Object *VirtIO__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
 
         wanted_features =
             ((UQUAD)1 << VIRTIO_F_VERSION_1)        |
-            ((UQUAD)1 << VIRTIO_F_ANY_LAYOUT)       |
-            ((UQUAD)1 << VIRTIO_BLK_F_SIZE_MAX)     |
             ((UQUAD)1 << VIRTIO_BLK_F_SEG_MAX)      |
             ((UQUAD)1 << VIRTIO_BLK_F_GEOMETRY)     |
             ((UQUAD)1 << VIRTIO_BLK_F_BLK_SIZE)     |
@@ -117,12 +115,18 @@ OOP_Object *VirtIO__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
             return NULL;
         }
 
-        virtio_hw_read_blk_config(dev);
+        if (!virtio_hw_read_blk_config(dev)) {
+            OOP_DisposeObject(vController);
+            return NULL;
+        }
 
         /*
          * Allocate and configure the single IO virtqueue.
          */
-        dev->dev_VQ = virtio_alloc_queue(dev, 0, 128);
+        dev->dev_CommonCfg->queue_select = 0;
+        UWORD queue_size = dev->dev_CommonCfg->queue_size;
+        if (queue_size > 128) queue_size = 128;
+        dev->dev_VQ = queue_size >= 4 ? virtio_alloc_queue(dev, 0, queue_size) : NULL;
         if (!dev->dev_VQ) {
             bug("[VIRTIO:Controller] %s: failed to allocate virtqueue\n", __func__);
             OOP_DisposeObject(vController);
@@ -149,7 +153,9 @@ OOP_Object *VirtIO__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *ms
                 {aHidd_StorageUnit_Revision,(IPTR)"1.0"                                     },
                 {TAG_DONE,                  0                                               }
             };
-            attrs[VBUS_HARDWARENAME].ti_Data = (IPTR)"VirtIO Block Bus";
+            sprintf(data->ac_BusName, "VirtIO Block Bus (vid:%04x did:%04x)",
+                    dev->dev_VendorID, dev->dev_DeviceID);
+            attrs[VBUS_HARDWARENAME].ti_Data = (IPTR)data->ac_BusName;
             data->ac_Bus = HIDD_StorageController_AddBus(vController, VirtIOBase->busClass, attrs);
             if (!data->ac_Bus) {
                 OOP_DisposeObject(vController);
@@ -200,24 +206,6 @@ VOID VirtIO__Root__Dispose(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
     }
 
     OOP_DoSuperMethod(cl, o, msg);
-}
-
-void VirtIO__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
-{
-    struct VirtIOBase *VirtIOBase = (struct VirtIOBase *)cl->UserData;
-    struct virtio_Controller *data = OOP_INST_DATA(cl, o);
-    ULONG idx;
-
-    HW_Switch(msg->attrID, idx) {
-    case aoHW_Device:
-        if (data->ac_dev)
-            *msg->storage = (IPTR)data->ac_dev->dev_Object;
-        return;
-    default:
-        break;
-    }
-
-    OOP_DoSuperMethod(cl, o, &msg->mID);
 }
 
 BOOL VirtIO__Hidd_StorageController__RemoveBus(OOP_Class *cl, OOP_Object *o,

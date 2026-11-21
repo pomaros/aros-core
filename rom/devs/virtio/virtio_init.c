@@ -113,13 +113,13 @@ static int VIRTIO_Init(struct VirtIOBase *VirtIOBase)
     if (enabled) {
         VirtIOBase->virtio_MemPool = CreatePool(MEMF_CLEAR | MEMF_PUBLIC | MEMF_SEM_PROTECTED, 8192, 4096);
         if (VirtIOBase->virtio_MemPool == NULL)
-            return FALSE;
+            goto fail;
 
 #if defined(__OOP_NOATTRBASES__)
         if (OOP_ObtainAttrBasesArray(&VirtIOBase->virtio_HWAttrBase, attrBaseIDs)) {
             DeletePool(VirtIOBase->virtio_MemPool);
             VirtIOBase->virtio_MemPool = NULL;
-            return FALSE;
+            goto fail;
         }
 #endif
 #if defined(__OOP_NOMETHODBASES__)
@@ -129,17 +129,28 @@ static int VIRTIO_Init(struct VirtIOBase *VirtIOBase)
 #endif
             DeletePool(VirtIOBase->virtio_MemPool);
             VirtIOBase->virtio_MemPool = NULL;
-            return FALSE;
+            goto fail;
         }
 #endif
 
         VirtIOBase->storageRoot = OOP_NewObject(NULL, CLID_Hidd_Storage, NULL);
         if (!VirtIOBase->storageRoot)
             VirtIOBase->storageRoot = OOP_NewObject(NULL, CLID_HW_Root, NULL);
-        if (!VirtIOBase->storageRoot)
-            return FALSE;
+        if (!VirtIOBase->storageRoot) {
+#if defined(__OOP_NOATTRBASES__)
+            OOP_ReleaseAttrBasesArray(&VirtIOBase->virtio_HWAttrBase, attrBaseIDs);
+#endif
+            DeletePool(VirtIOBase->virtio_MemPool);
+            VirtIOBase->virtio_MemPool = NULL;
+            goto fail;
+        }
     }
-    return enabled;
+    if (enabled)
+        return TRUE;
+fail:
+    CloseLibrary(VirtIOBase->virtio_UtilityBase);
+    VirtIOBase->virtio_UtilityBase = NULL;
+    return FALSE;
 }
 
 static int VIRTIO_Open(struct VirtIOBase *VirtIOBase,
@@ -264,6 +275,8 @@ static int VIRTIO_Probe(struct VirtIOBase *VirtIOBase)
 #define VIRTIO_TAG_PROD 3
         {aHidd_DriverData,      0                               },
 #define VIRTIO_TAG_DATA 4
+        {aHW_Device,            0                               },
+#define VIRTIO_TAG_DEVICE 5
         {TAG_DONE,              0                               }
     };
 
@@ -292,6 +305,7 @@ static int VIRTIO_Probe(struct VirtIOBase *VirtIOBase)
         OOP_GetAttr(dev->dev_Object, aHidd_PCIDevice_VendorID,  &virtio_tags[VIRTIO_TAG_VEND].ti_Data);
         OOP_GetAttr(dev->dev_Object, aHidd_PCIDevice_ProductID, &virtio_tags[VIRTIO_TAG_PROD].ti_Data);
         virtio_tags[VIRTIO_TAG_DATA].ti_Data = (IPTR)dev;
+        virtio_tags[VIRTIO_TAG_DEVICE].ti_Data = (IPTR)dev->dev_Object;
         OOP_GetAttr(dev->dev_Object, aHidd_PCIDevice_Driver,    (IPTR *)&dev->dev_PCIDriverObject);
 
         if (!HW_AddDriver(VirtIOBase->storageRoot, VirtIOBase->virtioClass, virtio_tags)) {

@@ -31,8 +31,13 @@
         as a file handle.
 
     INPUTS
+        fd - an open file descriptor.
 
     RESULT
+        0 on success, -1 on error with errno set: EBADF when fd is not an
+        open descriptor, EINVAL when fd belongs to another subsystem (a
+        bsdsocket.library socket) and cannot be synchronised, or the error
+        of the flush.
 
     NOTES
         AROS accepts read-only file and directory descriptors for this
@@ -58,7 +63,9 @@
 
     if (!file)
     {
-        errno = admission_error ? admission_error : EBADF;
+        if (!admission_error)
+            admission_error = __getfdhooks(fd, NULL) ? EINVAL : EBADF;
+        errno = admission_error;
         return -1;
     }
 
@@ -78,7 +85,7 @@
         struct FileHandle *handle = BADDR(file->handle);
         handler = handle->fh_Type;
         SetIoErr(0);
-        if (!Flush(file->handle))
+        if ((file->flags & O_WRITE) && !Flush(file->handle))
         {
             error = IoErr();
             errno = error ? __stdc_ioerr2errno(error) : EIO;

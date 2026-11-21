@@ -52,9 +52,9 @@ OOP_Object *VirtIOUnit__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New
         DevSer  = (char *)GetTagData(aHidd_StorageUnit_Serial, 0, msg->attrList);
         DevFW   = (char *)GetTagData(aHidd_StorageUnit_Revision, 0, msg->attrList);
 
-        if (DevName) virtio_strcpy((const UBYTE *)DevName, unit->au_Model,        40);
-        if (DevSer)  virtio_strcpy((const UBYTE *)DevSer,  unit->au_SerialNumber, 20);
-        if (DevFW)   virtio_strcpy((const UBYTE *)DevFW,   unit->au_FirmwareRev,   8);
+        if (DevName) virtio_strcpy((const UBYTE *)DevName, unit->au_Model, sizeof(unit->au_Model));
+        if (DevSer)  virtio_strcpy((const UBYTE *)DevSer,  unit->au_SerialNumber, sizeof(unit->au_SerialNumber));
+        if (DevFW)   virtio_strcpy((const UBYTE *)DevFW,   unit->au_FirmwareRev, sizeof(unit->au_FirmwareRev));
     }
     return o;
 }

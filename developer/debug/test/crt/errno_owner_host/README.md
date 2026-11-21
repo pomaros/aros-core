@@ -9,7 +9,9 @@ Use new output directories. The fixture compiles the actual stdc owner and
 provider functions with two instances of the actual linked/shared accessor
 body. Native task slots, incarnation identities, memory allocation, provider
 registration and library opens/closes are modeled boundaries. A real host
-pthread supplies the independently admitted worker and its task-local slot.
+pthread supplies the independently admitted worker and its task-local slot. A
+second worker starts with a borrowed base, opens and closes its own runtime,
+and checks that the address and value of errno survive both transitions.
 
 Checks cover cross-module error identity, three same-task openers, arbitrary
 close order, preserved error across additional opens, owner and detached-binding
@@ -26,10 +28,10 @@ the program-entry reset. Each
 must fail the named assertion; compile failures and timeouts do not pass.
 
 The shared stdc runtime, not pthread's program-local ThreadInfo, owns errno.
-Every task executing shared C-runtime code must enter its runtime first;
 StdC's v3 admission provider primes a worker independently of POSIX file use.
-Same-task openers share the cell, and the final close clears the binding before
-freeing it. Foreign owner closes refuse before generated module teardown.
+A task using errno through a borrowed base receives a cell in its own Exec
+memory list. Same-task openers then use that same cell. The final close
+clears the task slot. Exec frees a task-owned cell at task exit. Foreign owner closes refuse before generated module teardown.
 Forced owner removal belongs to the separate post-stop cleanup protocol.
 
 The STDC_STATIC implementation is the freestanding bootstrap error cell. It

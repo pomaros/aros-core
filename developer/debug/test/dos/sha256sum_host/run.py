@@ -50,9 +50,9 @@ void chunks(const unsigned char *data, size_t size, size_t step, unsigned char *
             checks += 1
     command = work / "SHA256Sum"
     subprocess.run(common + [str(ROOT / "workbench/c/SHA256Sum.c"), str(algorithm), "-o", str(command)], check=True)
-    def run(args, expected):
+    def run(args, expected, stdin=""):
         global checks
-        result = subprocess.run([str(command)] + args, cwd=work, capture_output=True, text=True)
+        result = subprocess.run([str(command)] + args, cwd=work, input=stdin, capture_output=True, text=True)
         assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
         checks += 1
         return result
@@ -74,7 +74,16 @@ void chunks(const unsigned char *data, size_t size, size_t step, unsigned char *
     run(["missing"], 20)
     run(["--check", "missing"], 20)
     run(["--check"], 20)
-    run([], 20)
+    sha = hashlib.sha256(b"abc").hexdigest()
+    assert run([], 0, "abc").stdout == sha + "  -\n"
+    assert run(["-", "QUIET"], 0, "abc").stdout == sha + "\n"
+    assert run(["TEXT", "abc", "quiet"], 0).stdout == sha + "\n"
+    assert run(["text=abc"], 0).stdout == sha + "  -\n"
+    assert run(["FILE=a file", "empty"], 0).stdout.startswith(sha + "  a file\n")
+    manifest.write_text(sha + "  a file\n")
+    assert run(["CHECK", "manifest"], 0).stdout == "SHA256Sum: verified 1 files\n"
+    assert run(["-c", "manifest", "QUIET"], 0).stdout == ""
+    run(["CHECK", "manifest", "empty"], 20)
     run(["."], 20)
     run(["bad\nname"], 20)
     print(f"SHA256 HOST PASS: {checks} checks; largest file 129 MiB + 3 bytes")

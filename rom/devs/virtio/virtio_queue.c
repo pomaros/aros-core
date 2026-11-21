@@ -6,6 +6,8 @@
 #include <hidd/pci.h>
 
 #include <exec/errors.h>
+#include <devices/trackdisk.h>
+#include <devices/newstyle.h>
 #include <string.h>
 
 #include "virtio_debug.h"
@@ -72,6 +74,7 @@ struct virtio_queue *virtio_alloc_queue(device_t dev, int qid, int size)
     vq->q_Index = qid;
     vq->q_Size = size;
     InitSemaphore(&vq->q_Lock);
+    NEWLIST(&vq->q_Pending);
 
     bytes = vq_alloc_size(size, &avail_off, &used_off);
     vq->q_RingBytes = bytes;
@@ -184,7 +187,8 @@ static void vq_free_chain(struct virtio_queue *vq, UWORD head)
     vq->q_NumFree += count;
 }
 
-int virtio_submit_blk_request(struct virtio_queue *vq, struct virtio_request *templ)
+/* Caller holds q_Lock across descriptor allocation and publication. */
+static int virtio_submit_now(struct virtio_queue *vq, struct virtio_request *templ)
 {
     if (!vq || !templ) return -1;
     device_t dev = vq->dev;
@@ -199,9 +203,7 @@ int virtio_submit_blk_request(struct virtio_queue *vq, struct virtio_request *te
         (templ->vr_DataLength && !templ->vr_DataAddr) || templ->vr_DataLength > UINT32_MAX - 4095)
         return -1;
 
-    ObtainSemaphore(&vq->q_Lock);
     if (vq->q_Broken || vq_alloc_chain(vq, descs_needed, idxs) != 0) {
-        ReleaseSemaphore(&vq->q_Lock);
         return -1;
     }
 
@@ -273,7 +275,6 @@ int virtio_submit_blk_request(struct virtio_queue *vq, struct virtio_request *te
     vq->q_Avail->idx = avail_idx + 1;
     vq_barrier();
 
-    ReleaseSemaphore(&vq->q_Lock);
 
     /* Notify the device. */
     if (vq->q_Notify) {
@@ -284,8 +285,30 @@ int virtio_submit_blk_request(struct virtio_queue *vq, struct virtio_request *te
 fail:
     slot->vr_InUse = 0;
     vq_free_chain(vq, idxs[0]);
-    ReleaseSemaphore(&vq->q_Lock);
     return -1;
+}
+
+int virtio_submit_blk_request(struct virtio_queue *vq, struct virtio_request *templ)
+{
+    int result;
+    if (!vq || !templ || !templ->vr_IORequest) return -1;
+    UWORD needed = templ->vr_DataLength ? 3 : 2;
+
+    ObtainSemaphore(&vq->q_Lock);
+    if (vq->q_Broken) {
+        result = -1;
+    } else if (!IsListEmpty(&vq->q_Pending) || vq->q_NumFree < needed) {
+        struct IOStdReq *io = IOStdReq(templ->vr_IORequest);
+        /* Retain the input offset high word until descriptors are available.
+         * The caller cannot inspect/reuse a request before its reply. */
+        io->io_Actual = templ->vr_Header.sector >> 23;
+        AddTail(&vq->q_Pending, &io->io_Message.mn_Node);
+        result = 0;
+    } else {
+        result = virtio_submit_now(vq, templ);
+    }
+    ReleaseSemaphore(&vq->q_Lock);
+    return result;
 }
 
 ULONG virtio_process_used(struct virtio_queue *vq)
@@ -322,6 +345,31 @@ ULONG virtio_process_used(struct virtio_queue *vq)
         ++vq->q_LastUsedIdx;
         ++handled;
         if (io) ReplyMsg(&io->io_Message);
+    }
+    while (!IsListEmpty(&vq->q_Pending)) {
+        struct IOStdReq *io = (struct IOStdReq *)vq->q_Pending.lh_Head;
+        struct virtio_request templ;
+        BOOL flush = io->io_Command == CMD_UPDATE;
+        if (!vq->q_Broken && vq->q_NumFree < (flush ? 2 : 3))
+            break;
+        Remove(&io->io_Message.mn_Node);
+        memset(&templ, 0, sizeof(templ));
+        templ.vr_IORequest = (struct IORequest *)io;
+        if (flush) {
+            templ.vr_Header.type = VIRTIO_BLK_T_FLUSH;
+        } else {
+            templ.vr_DataAddr = io->io_Data;
+            templ.vr_DataLength = io->io_Length;
+            templ.vr_IsWrite = io->io_Command != CMD_READ &&
+                io->io_Command != TD_READ64 && io->io_Command != NSCMD_TD_READ64;
+            templ.vr_Header.type = templ.vr_IsWrite ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
+            templ.vr_Header.sector = ((UQUAD)io->io_Actual << 23) | (io->io_Offset >> 9);
+        }
+        io->io_Actual = 0;
+        if (virtio_submit_now(vq, &templ) < 0) {
+            io->io_Error = IOERR_ABORTED;
+            ReplyMsg(&io->io_Message);
+        }
     }
     ReleaseSemaphore(&vq->q_Lock);
     return handled;

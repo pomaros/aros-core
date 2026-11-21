@@ -123,9 +123,9 @@ void xhciScheduleAsyncTDs(struct PCIController *hc, struct List *txlist, ULONG t
 
         /* is endpoint already in use or do we have to wait for next transaction */
         if(unit->hu_DevBusyReq[devadrep]) {
-            pciusbWarn("xHCI",
-                       DEBUGWARNCOLOR_SET "DevEP %02lx in use, IOReq=%p requeued/left in list" DEBUGCOLOR_RESET" \n",
-                       devadrep, ioreq);
+            pciusbXHCIDebugV("xHCI",
+                             DEBUGWARNCOLOR_SET "DevEP %02lx in use, IOReq=%p requeued/left in list" DEBUGCOLOR_RESET" \n",
+                             devadrep, ioreq);
             continue;
         }
 
@@ -158,6 +158,8 @@ void xhciScheduleAsyncTDs(struct PCIController *hc, struct List *txlist, ULONG t
                              txtype, ioreq->iouh_DevAddr, ioreq->iouh_Endpoint);
 
             trbflags |= xhciBuildDataTRBFlags(ioreq, txtype);
+            if((txtype == UHCMD_BULKXFER) && (ioreq->iouh_Dir == UHDIR_IN))
+                trbflags |= TRBF_FLAG_ISP;
 
             Remove(&ioreq->iouh_Req.io_Message.mn_Node);
             unit->hu_NakTimeoutFrame[devadrep] =

@@ -26,6 +26,8 @@ static void xhciPublishRequest(struct PCIController *hc, struct IOUsbHWReq *iore
     ioreq->iouh_Actual = 0;
     priv->dpCC = TRB_CC_INVALID;
     priv->dpRemaining = 0;
+    priv->dpAbort = 0;
+    priv->dpRetireTries = 0;
     priv->dpCompletionRetired = FALSE;
     AddTail(active, &ioreq->iouh_Req.io_Message.mn_Node);
     xhciRingDoorbell(hc, priv->dpDevice->dc_SlotID, priv->dpEPID);

@@ -1,6 +1,6 @@
 /*
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2026 John KNIPPER <code@jkn.me>.
-    Copyright (C) 1995-2008, The AROS Development Team. All rights reserved.
 
     Desc: Change the date of a file.
 */
@@ -54,17 +54,9 @@
     AROS_LIBFUNC_INIT
     DOS_PATH_DISPATCH(DOS_PATH_SET_DATE, LONG, (SIPTR)name, (SIPTR)date);
 
-    struct PacketHelperStruct phs;
-    LONG status = DOSFALSE;
-
     D(bug("[SetFileDate] '%s' %x\n", name, date));
 
-    if (getpacketinfo(DOSBase, name, &phs)) {
-        status = dopacket4(DOSBase, NULL, phs.port, ACTION_SET_DATE, (IPTR)NULL, phs.lock, phs.name, (IPTR)date);
-        freepacketinfo(DOSBase, &phs);
-    }
-
-    return status;
+    return pathpacket(DOSBase, name, ACTION_SET_DATE, TRUE, (SIPTR)date, 0);
 
     AROS_LIBFUNC_EXIT
 } /* SetFileDate */

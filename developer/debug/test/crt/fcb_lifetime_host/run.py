@@ -52,7 +52,7 @@ source = read('__fdesc.c')
 reclock = read('__reclock.c')
 parts = {
     'AROS_OPEN_FLAGS': '\n'.join(re.findall(
-        r'^#define O_(?:ACCMODE|RDONLY|WRONLY|RDWR|NONBLOCK)\b[^\n]*',
+        r'^#define O_(?:ACCMODE|RDONLY|WRONLY|RDWR|NONBLOCK|WRITE)\b[^\n]*',
         read('include/aros/posixc/fcntl.h', encoding='latin-1'), flags=re.M)),
     'FCB_TYPES': block(header, 'typedef struct _fcb\n') + ' fcb;',
     'FDESC_TYPES': block(header, 'typedef struct _fdesc\n') + ' fdesc;',

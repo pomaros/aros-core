@@ -26,7 +26,7 @@ BOOL xhciIntWorkProcess(struct PCIController *hc, struct IOUsbHWReq *ioreq, ULON
         if(priv->dpCC != TRB_CC_INVALID)
             return FALSE;
         priv->dpRemaining = remaining;
-        priv->dpCC = ccode;
+        __atomic_store_n(&priv->dpCC, ccode, __ATOMIC_RELEASE);
         return TRUE;
     }
     /* Legacy asynchronous command requests have no transfer payload private

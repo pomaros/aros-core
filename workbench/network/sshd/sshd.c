@@ -10,7 +10,7 @@
  *   - Public-key auth (ENVARC:SSH/authorized_keys, OpenSSH format)
  *   - Password auth (SHA-256 hash in ENVARC:SSH/password)
  *   - Concurrent sessions via CreateNewProc
- *   - Shell bridge via PIPE: handler
+ *   - Interactive terminal and streaming shell and command output
  *   - CTRL-C signal to shutdown
  */
 
@@ -30,6 +30,7 @@ struct Library *__libssh_SocketBase(void);
 #include <dos/dostags.h>
 #include <dos/dos.h>
 #include <dos/pipe.h>
+#include <dos/cliinit.h>
 #include <libraries/netservice.h>
 #include <utility/tagitem.h>
 
@@ -154,15 +155,23 @@ static BOOL ensure_host_key(void)
     return generate_host_key();
 }
 
-/* Per-session state handed to the auth callbacks as userdata; libssh has
- * no server-side "is authenticated" query. */
+/* Per-session state handed to the libssh callbacks as userdata; libssh has
+ * no server-side "is authenticated" query.
+ *
+ * Once a session has server callbacks (ssh_set_server_callbacks()), libssh
+ * answers every message that no callback takes with ssh_message_reply_default()
+ * and never queues it for ssh_message_get(): a channel open would be refused
+ * ("administratively prohibited"). So the channel and its requests are taken
+ * by callbacks too, and recorded here. */
 struct SessionCtx {
     int authenticated;
-    ssh_channel channel;
-    BOOL started;
     BOOL peer_closed;
-    struct ssh_channel_callbacks_struct callbacks;
-    char *command;
+    ssh_channel channel;                /* the session channel, one per connection */
+    struct ssh_channel_callbacks_struct chan_cb;
+    int got_shell;                      /* a shell or exec request was accepted */
+    char *exec_cmd;                     /* exec: the command, strdup()ed */
+    int pty;                            /* a pty was asked for: a terminal is at the other end */
+    int cols, rows;                     /* the terminal's size, from pty-req and window-change */
 };
 
 /* --- Public key authentication callback --- */
@@ -276,7 +285,447 @@ static int auth_password_cb(ssh_session session, const char *user,
     return SSH_AUTH_DENIED;
 }
 
-/* --- Shell session context --- */
+static void peer_closed_channel(ssh_session session, ssh_channel channel, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+    (void)session;
+    (void)channel;
+    ctx->peer_closed = TRUE;
+}
+
+/* --- Channel callbacks: pty-req, shell, exec, window-change --- */
+static int chan_pty_cb(ssh_session session, ssh_channel channel, const char *term,
+                       int width, int height, int pxwidth, int pxheight, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    (void)session; (void)channel; (void)term; (void)pxwidth; (void)pxheight;
+    ctx->pty = 1;
+    ctx->cols = width;
+    ctx->rows = height;
+    return 0;
+}
+
+static int chan_shell_cb(ssh_session session, ssh_channel channel, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    (void)session; (void)channel;
+    if (ctx->got_shell)
+        return -1;
+    ctx->got_shell = 1;
+    return 0;
+}
+
+static int chan_exec_cb(ssh_session session, ssh_channel channel, const char *command,
+                        void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    (void)session; (void)channel;
+    if (ctx->got_shell || command == NULL || (ctx->exec_cmd = strdup(command)) == NULL)
+        return -1;
+    ctx->got_shell = 1;
+    return 0;
+}
+
+static int chan_winch_cb(ssh_session session, ssh_channel channel,
+                         int width, int height, int pxwidth, int pxheight, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    (void)session; (void)channel; (void)pxwidth; (void)pxheight;
+    ctx->cols = width;
+    ctx->rows = height;
+    return 0;
+}
+
+/* A session channel, once the client is authenticated: one per connection. */
+static ssh_channel chan_open_cb(ssh_session session, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    if (!ctx->authenticated || ctx->channel != NULL)
+        return NULL;
+    if ((ctx->channel = ssh_channel_new(session)) == NULL)
+        return NULL;
+    memset(&ctx->chan_cb, 0, sizeof(ctx->chan_cb));
+    ctx->chan_cb.userdata = ctx;
+    ctx->chan_cb.channel_close_function = peer_closed_channel;
+    ctx->chan_cb.channel_pty_request_function = chan_pty_cb;
+    ctx->chan_cb.channel_shell_request_function = chan_shell_cb;
+    ctx->chan_cb.channel_exec_request_function = chan_exec_cb;
+    ctx->chan_cb.channel_pty_window_change_function = chan_winch_cb;
+    ssh_callbacks_init(&ctx->chan_cb);
+    ssh_set_channel_callbacks(ctx->channel, &ctx->chan_cb);
+    return ctx->channel;
+}
+
+/* --- The interactive shell's console ---
+ * The shell's input and output are file handles whose handler is this
+ * session task: their packets come to con->port, and are answered from the
+ * SSH channel. A pipe would not do: a read from PIPE: returns only when it
+ * has filled its whole buffer (or at the end), and the shell reads its
+ * commands through a buffer of 208 bytes at least, so it would see no line
+ * until the client closed its input. Here a read is answered with what has
+ * been typed, the handles are interactive (the shell prompts), and ^C
+ * breaks the shell's command. */
+
+
+#define CON_INMAX   2048
+#define CON_READQ   8
+
+struct ShellCon {
+    struct MsgPort   *port;             /* the handler port of both handles */
+    ssh_channel       channel;
+    struct SessionCtx *ctx;
+    char              in[CON_INMAX];    /* typed, not yet read by the shell */
+    int               ilen;
+    struct DosPacket *readq[CON_READQ]; /* reads waiting for input */
+    int               nread;
+    int               opens;            /* handles of ours still open */
+    BOOL              eof;              /* no more input */
+    struct Task      *breaktask;        /* gets ^C: the console's last reader */
+    /* the line discipline, for a client that asked for a pty */
+    char              line[512];
+    int               len;
+    int               esc;              /* 1 after ESC, 2 inside ESC [ ... */
+    BOOL              last_cr;
+};
+
+/* Answer the waiting reads from what has been typed, or with the end. */
+static void con_serve_reads(struct ShellCon *con)
+{
+    while (con->nread > 0 && (con->ilen > 0 || con->eof))
+    {
+        struct DosPacket *dp = con->readq[0];
+        LONG n = con->ilen < dp->dp_Arg3 ? con->ilen : dp->dp_Arg3;
+
+        memcpy((APTR)dp->dp_Arg2, con->in, n);
+        memmove(con->in, con->in + n, con->ilen - n);
+        con->ilen -= n;
+        memmove(con->readq, con->readq + 1, --con->nread * sizeof(con->readq[0]));
+        ReplyPkt(dp, n, 0);
+    }
+}
+
+static void con_queue_input(struct ShellCon *con, const char *s, int n)
+{
+    if (n > CON_INMAX - con->ilen)
+        n = CON_INMAX - con->ilen;
+    memcpy(con->in + con->ilen, s, n);
+    con->ilen += n;
+}
+
+/* What the client types. With a pty there is nothing at the other end to
+ * echo or edit a line, so it is done here, and a line goes to the shell
+ * when Return ends it. */
+static void con_input(struct ShellCon *con, const char *in, int n)
+{
+    int i;
+
+    if (!con->ctx->pty)
+    {
+        con_queue_input(con, in, n);
+        con_serve_reads(con);
+        return;
+    }
+    for (i = 0; i < n; i++)
+    {
+        unsigned char c = in[i];
+
+        if (con->esc == 1) { con->esc = (c == '[' || c == 'O') ? 2 : 0; continue; }
+        if (con->esc == 2) { if (c >= 0x40 && c <= 0x7e) con->esc = 0; continue; }
+        if (c == 0x1b) { con->esc = 1; continue; }  /* cursor keys and the like: dropped */
+
+        if (c == '\n' && con->last_cr) { con->last_cr = FALSE; continue; }
+        con->last_cr = (c == '\r');
+        if (c == '\r' || c == '\n')
+        {
+            ssh_channel_write(con->channel, "\r\n", 2);
+            con->line[con->len++] = '\n';
+            con_queue_input(con, con->line, con->len);
+            con->len = 0;
+        }
+        else if (c == 0x7f || c == 0x08)
+        {
+            if (con->len > 0) { con->len--; ssh_channel_write(con->channel, "\b \b", 3); }
+        }
+        else if (c == 0x03)                         /* ^C: break the shell's command */
+        {
+            ssh_channel_write(con->channel, "^C\r\n", 4);
+            con->len = 0;
+            if (con->breaktask)
+                Signal(con->breaktask, SIGBREAKF_CTRL_C);
+        }
+        else if (c == 0x04)                         /* ^D on an empty line: the end */
+        {
+            if (con->len == 0)
+                con->eof = TRUE;
+        }
+        else if (c >= 0x20 && con->len < (int)sizeof(con->line) - 1)
+        {
+            con->line[con->len++] = c;
+            ssh_channel_write(con->channel, (char *)&c, 1);
+        }
+    }
+    con_serve_reads(con);
+}
+
+/* The shell's output: LF as CRLF for a terminal. */
+static void con_output(struct ShellCon *con, const char *s, LONG n)
+{
+    LONG i, start = 0;
+
+    if (!con->ctx->pty)
+    {
+        ssh_channel_write(con->channel, s, n);
+        return;
+    }
+    for (i = 0; i < n; i++)
+        if (s[i] == '\n')
+        {
+            if (i > start)
+                ssh_channel_write(con->channel, s + start, i - start);
+            ssh_channel_write(con->channel, "\r\n", 2);
+            start = i + 1;
+        }
+    if (n > start)
+        ssh_channel_write(con->channel, s + start, n - start);
+}
+
+/* The packets the shell and its commands send to their console. */
+static void con_packets(struct ShellCon *con)
+{
+    struct Message *m;
+
+    while ((m = GetMsg(con->port)) != NULL)
+    {
+        struct DosPacket *dp = (struct DosPacket *)m->mn_Node.ln_Name;
+
+        switch (dp->dp_Type)
+        {
+        case ACTION_READ:
+            /* ^C goes to whoever reads the console: the shell, and so
+             * the command it runs (as con-handler does) */
+            if (dp->dp_Port && dp->dp_Port->mp_SigTask)
+                con->breaktask = dp->dp_Port->mp_SigTask;
+            if (con->nread < CON_READQ)
+            {
+                con->readq[con->nread++] = dp;
+                con_serve_reads(con);
+            }
+            else
+                ReplyPkt(dp, -1, ERROR_OBJECT_IN_USE);
+            break;
+        case ACTION_WRITE:
+            con_output(con, (const char *)dp->dp_Arg2, dp->dp_Arg3);
+            ReplyPkt(dp, dp->dp_Arg3, 0);
+            break;
+        case ACTION_WAIT_CHAR:
+            ReplyPkt(dp, con->ilen > 0 ? DOSTRUE : DOSFALSE, 0);
+            break;
+        case ACTION_FINDINPUT:                      /* Open("*") and the like */
+        case ACTION_FINDOUTPUT:
+        case ACTION_FINDUPDATE:
+        {
+            struct FileHandle *fh = BADDR(dp->dp_Arg1);
+
+            fh->fh_Arg1 = (SIPTR)con;
+            fh->fh_Interactive = DOSTRUE;
+            con->opens++;
+            ReplyPkt(dp, DOSTRUE, 0);
+            break;
+        }
+        case ACTION_END:
+            con->opens--;
+            ReplyPkt(dp, DOSTRUE, 0);
+            break;
+        case ACTION_SCREEN_MODE:                    /* raw or cooked: always cooked here */
+            ReplyPkt(dp, DOSTRUE, 0);
+            break;
+        case ACTION_CHANGE_SIGNAL:
+            /* Callers pass a port or a task, and later restore the old
+             * value from Res2: acknowledged, and ^C keeps going to the
+             * console's reader. */
+            ReplyPkt(dp, DOSTRUE, 0);
+            break;
+        default:
+            ReplyPkt(dp, DOSFALSE, ERROR_ACTION_NOT_KNOWN);
+            break;
+        }
+    }
+}
+
+/* One of the console's handles. */
+static BPTR con_handle(struct ShellCon *con)
+{
+    struct FileHandle *fh = AllocDosObject(DOS_FILEHANDLE, NULL);
+
+    if (fh == NULL)
+        return BNULL;
+    fh->fh_Type = con->port;
+    fh->fh_Arg1 = (SIPTR)con;
+    fh->fh_Interactive = DOSTRUE;
+    con->opens++;
+    return MKBADDR(fh);
+}
+
+/* The shell is started by a process of its own: SystemTags() waits for
+ * the new CLI to take its start-up packet, and the CLI may first talk to
+ * its console - this session task, which must be free to answer. */
+struct ShellStart {
+    struct Message msg;
+    BPTR           in, out;
+    LONG           rc;
+};
+
+static void shell_starter_entry(void)
+{
+    struct Process *me = (struct Process *)FindTask(NULL);
+    struct ShellStart *ss;
+
+    WaitPort(&me->pr_MsgPort);
+    ss = (struct ShellStart *)GetMsg(&me->pr_MsgPort);
+    /* A new interactive CLI (CLI_NEWCLI) that takes its commands from its
+     * input until that ends - a SYSTEM one would run one line and stop.
+     * The handles are its, and it closes them when it ends. */
+    ss->rc = SystemTags("",
+        SYS_Input,      (IPTR)ss->in,
+        SYS_Output,     (IPTR)ss->out,
+        SYS_CliType,    CLI_NEWCLI,
+        SYS_UserShell,  TRUE,
+        TAG_DONE);
+    ReplyMsg(&ss->msg);
+}
+
+/* --- Interactive shell over the channel ---
+ * Window changes arrive through chan_winch_cb() while the channel is read,
+ * and land in ctx. */
+static void handle_terminal(ssh_session session, ssh_channel channel, struct SessionCtx *ctx)
+{
+    struct ShellCon *con;
+    BPTR in, out;
+    char buf[BUF_SIZE];
+    int fd = ssh_get_fd(session);
+    BOOL in_eof_seen = FALSE, started = FALSE;
+    struct MsgPort *starter_reply = NULL;
+    struct Process *starter = NULL;
+    struct ShellStart start = {0};
+
+    if ((con = AllocVec(sizeof(*con), MEMF_ANY | MEMF_CLEAR)) == NULL ||
+        (con->port = CreateMsgPort()) == NULL)
+    {
+        ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
+        FreeVec(con);
+        return;
+    }
+    con->channel = channel;
+    con->ctx = ctx;
+    in = con_handle(con);
+    out = con_handle(con);
+    starter_reply = CreateMsgPort();
+    if (in && out && starter_reply)
+        starter = CreateNewProcTags(
+            NP_Entry,     (IPTR)shell_starter_entry,
+            NP_Name,      (IPTR)"sshd_shell_start",
+            NP_StackSize, 16384,
+            TAG_DONE);
+    if (starter == NULL)
+    {
+        ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
+        if (in) FreeDosObject(DOS_FILEHANDLE, BADDR(in));
+        if (out) FreeDosObject(DOS_FILEHANDLE, BADDR(out));
+        if (starter_reply) DeleteMsgPort(starter_reply);
+        DeleteMsgPort(con->port);
+        FreeVec(con);
+        return;
+    }
+    start.msg.mn_ReplyPort = starter_reply;
+    start.msg.mn_Length = sizeof(start);
+    start.in = in;
+    start.out = out;
+    PutMsg(&starter->pr_MsgPort, &start.msg);
+
+    /* Serve the console while the shell starts */
+    while (!started)
+    {
+        con_packets(con);
+        if (GetMsg(starter_reply))
+            started = TRUE;
+        else
+            Wait((1UL << con->port->mp_SigBit) | (1UL << starter_reply->mp_SigBit));
+    }
+    DeleteMsgPort(starter_reply);
+    if (start.rc == -1)
+    {
+        /* no shell: the handles were not taken */
+        ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
+        FreeDosObject(DOS_FILEHANDLE, BADDR(in));
+        FreeDosObject(DOS_FILEHANDLE, BADDR(out));
+        DeleteMsgPort(con->port);
+        FreeVec(con);
+        return;
+    }
+
+    /* Until the shell has closed its console */
+    while (con->opens > 0)
+    {
+        fd_set rfds;
+        struct timeval tv = { 0, 200000 };
+        ULONG sigs = (1UL << con->port->mp_SigBit) | SIGBREAKF_CTRL_C;
+
+        con_packets(con);
+        if (con->opens <= 0)
+            break;
+
+        if (ssh_channel_is_open(channel))
+        {
+            int nbytes = ssh_channel_read_nonblocking(channel, buf, sizeof(buf), 0);
+
+            if (nbytes > 0)
+                con_input(con, buf, nbytes);
+            if (nbytes == SSH_ERROR || !ssh_channel_is_open(channel) ||
+                (ssh_channel_is_eof(channel) && !in_eof_seen))
+            {
+                /* No more input: the shell sees the end of its own, and
+                 * what it writes until it ends still goes out. */
+                in_eof_seen = TRUE;
+                con->eof = TRUE;
+                con_serve_reads(con);
+            }
+        }
+        else if (!con->eof)
+        {
+            con->eof = TRUE;
+            con_serve_reads(con);
+        }
+
+        FD_ZERO(&rfds);
+        FD_SET(fd, &rfds);
+        if (WaitSelect(fd + 1, &rfds, NULL, NULL, &tv, &sigs) < 0)
+            break;
+        if (sigs & SIGBREAKF_CTRL_C)
+        {
+            /* the daemon is stopping: end the shell's input */
+            con->eof = TRUE;
+            con_serve_reads(con);
+            if (con->breaktask)
+                Signal(con->breaktask, SIGBREAKF_CTRL_C);
+        }
+    }
+
+    if (con->opens > 0)
+    {
+        /* The shell still has its console: the port must stay for it. */
+        Printf("sshd: the shell did not end; its console is left open\n");
+        return;
+    }
+    ssh_channel_request_send_exit_status(channel, 0);
+    DeleteMsgPort(con->port);
+    FreeVec(con);
+}
+
 struct CommandExit {
     struct Message message;
     LONG status;
@@ -428,57 +877,6 @@ close_shell:
     ssh_channel_request_send_exit_status(channel, exit.status);
 }
 
-static void peer_closed_channel(ssh_session session, ssh_channel channel, void *userdata)
-{
-    struct SessionCtx *ctx = userdata;
-    (void)session;
-    (void)channel;
-    ctx->peer_closed = TRUE;
-}
-
-/* With server callbacks installed, libssh dispatches unhandled requests
- * here and never places them on the synchronous ssh_message_get queue. */
-static int channel_request(ssh_session session, ssh_message msg, void *userdata)
-{
-    struct SessionCtx *ctx = userdata;
-    (void)session;
-    if (!ctx->authenticated)
-        return 1;
-    if (ssh_message_type(msg) == SSH_REQUEST_CHANNEL_OPEN && !ctx->channel &&
-        ssh_message_subtype(msg) == SSH_CHANNEL_SESSION)
-    {
-        ctx->channel = ssh_message_channel_request_open_reply_accept(msg);
-        if (ctx->channel) ssh_set_channel_callbacks(ctx->channel, &ctx->callbacks);
-        return 0;
-    }
-    if (!ctx->channel || ssh_message_type(msg) != SSH_REQUEST_CHANNEL ||
-        ssh_message_channel_request_channel(msg) != ctx->channel)
-        return 1;
-    switch (ssh_message_subtype(msg))
-    {
-        case SSH_CHANNEL_REQUEST_WINDOW_CHANGE:
-            break;
-        case SSH_CHANNEL_REQUEST_PTY:
-            if (ctx->started) return 1;
-            break;
-        case SSH_CHANNEL_REQUEST_EXEC:
-        {
-            const char *command = ssh_message_channel_request_command(msg);
-            if (ctx->started || !command || !(ctx->command = strdup(command))) return 1;
-            ctx->started = TRUE;
-            break;
-        }
-        case SSH_CHANNEL_REQUEST_SHELL:
-            if (ctx->started) return 1;
-            ctx->started = TRUE;
-            break;
-        default:
-            return 1;
-    }
-    ssh_message_channel_request_reply_success(msg);
-    return 0;
-}
-
 static void execute_request(ssh_channel channel, const char *command)
 {
     struct CommandExit exit = {0};
@@ -523,19 +921,20 @@ static void handle_session(ssh_session session)
 {
     struct ssh_server_callbacks_struct cb = {0};
     struct SessionCtx ctx = {0};
-    ssh_channel channel = NULL;
+
+    ssh_channel channel;
+    const char *exec_cmd;
     ssh_event event = NULL;
 
+    ctx.cols = 80;
+    ctx.rows = 24;
     cb.auth_pubkey_function = auth_pubkey_cb;
     cb.auth_password_function = auth_password_cb;
+    cb.channel_open_request_session_function = chan_open_cb;
     cb.userdata = &ctx;
-    ctx.callbacks.userdata = &ctx;
-    ctx.callbacks.channel_close_function = peer_closed_channel;
-    ssh_callbacks_init(&ctx.callbacks);
 
     ssh_callbacks_init(&cb);
     ssh_set_server_callbacks(session, &cb);
-    ssh_set_message_callback(session, channel_request, &ctx);
     ssh_set_auth_methods(session, SSH_AUTH_METHOD_PUBLICKEY | SSH_AUTH_METHOD_PASSWORD);
 
     if (ssh_handle_key_exchange(session) != SSH_OK)
@@ -544,49 +943,49 @@ static void handle_session(ssh_session session)
         goto done;
     }
 
-    /* Authentication loop */
+    /* Authentication, the session channel and its pty/shell/exec requests
+     * all arrive through the callbacks: run the session until a shell or a
+     * command is asked for, for a minute at most. */
     event = ssh_event_new();
-    if (!event) goto done;
-    if (ssh_event_add_session(event, session) != SSH_OK) goto done;
+    if (!event || ssh_event_add_session(event, session) != SSH_OK) goto done;
 
-    int n_auth = 0;
-    while (!ctx.authenticated && n_auth < 20)
+    int polls = 0;
+    while (!ctx.got_shell && polls++ < 60)
     {
         if (ssh_event_dopoll(event, 1000) == SSH_ERROR)
             break;
-        n_auth++;
     }
 
-    for (int i = 0; ctx.authenticated && !ctx.started && i < 30; ++i)
-        if (!ssh_is_connected(session) || ssh_event_dopoll(event, 1000) == SSH_ERROR) break;
+
+    if (!ctx.authenticated)
+    {
+        Printf("sshd: authentication failed\n");
+        goto cleanup_channel;
+    }
 
     channel = ctx.channel;
-    if (!ctx.started) goto cleanup_channel;
+    exec_cmd = ctx.exec_cmd;
+    if (!channel || !ctx.got_shell) goto cleanup_channel;
 
-    if (ctx.command)
-    {
-        execute_request(channel, ctx.command);
-        free(ctx.command);
-    }
+    if (exec_cmd)
+        execute_request(channel, exec_cmd);
+    else if (ctx.pty)
+        handle_terminal(session, channel, &ctx);
     else
-    {
-        /* Interactive shell with PTY bridge */
         handle_shell(channel);
-    }
 
 cleanup_channel:
-    if (channel)
+    if (ctx.channel)
     {
-        ssh_channel_send_eof(channel);
-        if (ssh_channel_close(channel) == SSH_OK)
+        ssh_channel_send_eof(ctx.channel);
+        if (ssh_channel_close(ctx.channel) == SSH_OK)
         {
-            /* Give the peer time to acknowledge the exit status and channel
-             * close before tearing down the underlying socket. */
             for (int i = 0; i < 10 && !ctx.peer_closed && ssh_is_connected(session); ++i)
                 if (ssh_event_dopoll(event, 100) == SSH_ERROR) break;
         }
-        ssh_channel_free(channel);
+        ssh_channel_free(ctx.channel);
     }
+    free(ctx.exec_cmd);
 
 done:
     if (event) ssh_event_free(event);

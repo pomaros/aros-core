@@ -38,6 +38,7 @@
 #define M68K_PR_CURRENTDIR          152
 #define M68K_PR_CIS                 156
 #define M68K_PR_COS                 160
+#define M68K_PR_CES                 224
 #define M68K_PR_CLI                 172
 #define M68K_PR_WINDOWPTR           184
 #define M68K_PR_MSGPORT             92
@@ -161,6 +162,7 @@
 #define M68K_IT_DRAWMODE            2
 #define M68K_IT_LEFTEDGE            4
 #define M68K_IT_TOPEDGE             6
+#define M68K_IT_ITEXTFONT           8
 #define M68K_IT_ITEXT               12
 #define M68K_IT_NEXTTEXT            16
 

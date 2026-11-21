@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, John KNIPPER <code@jkn.me>.
     Licensed under the AROS Public License, version 1.1.
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2001-2003, The MorphOS Development Team. All Rights Reserved.
 */
 
@@ -988,27 +988,85 @@ static struct MenuItem *FindSubItem(WORD *var, struct MenuHandlerData *mhd)
 
 /**************************************************************************************************/
 
+
+/* Tags common to the menu bar, menu and sub-menu windows */
+static const struct TagItem menuwin_tags[] =
+{
+    {WA_Left        , 0                       },
+    {WA_Top         , 0                       },
+    {WA_Width       , 0                       },
+    {WA_Height      , 0                       },
+    {WA_AutoAdjust  , TRUE                    },
+    {WA_Borderless  , TRUE                    },
+    {WA_CustomScreen, 0                       },
+    {WA_BackFill    , (IPTR)LAYERS_NOBACKFILL},
+    {WA_ScaleAware  , FALSE},
+    {WA_Hidden      , TRUE},
+    {WA_SmartRefresh, TRUE},
+    {WA_Activate    , FALSE},
+    {WA_RenderContext, 0},
+    {TAG_DONE       , 0                       }
+};
+
+/* Fill in the tag list for one of the menu windows */
+static void InitMenuWinTags(struct TagItem *tags, LONG x, LONG y, LONG w, LONG h, struct MenuHandlerData *mhd)
+{
+    memcpy(tags, menuwin_tags, sizeof(menuwin_tags));
+    tags[0].ti_Data = x;
+    tags[1].ti_Data = y;
+    tags[2].ti_Data = w;
+    tags[3].ti_Data = h;
+    tags[6].ti_Data = (IPTR)mhd->scr;
+    tags[8].ti_Data = !mhd->view->logical;
+    tags[12].ti_Data = (IPTR)mhd->view->context;
+}
+
+/*
+ * Allocate the menu decorator's user buffer for a menu window that is about
+ * to be opened with win_tags and tell the decorator about it. flag is the
+ * MDP_MDF_ value naming the kind of window. Fails if there is no memory for
+ * the buffer.
+ */
+static BOOL InitMenuDecor(struct MenuHandlerData *mhd, IPTR *buffer, struct TagItem *win_tags, BOOL *ready, ULONG flag,
+                          struct IntuitionBase *IntuitionBase)
+{
+    IPTR userbuffersize;
+    struct mdpInitMenu  msg;
+
+    if (!FitMenuScaleWindow(mhd, win_tags)) return FALSE;
+
+    GetAttr(MDA_UserBuffer, ((struct IntScreen *)(mhd->scr))->MenuDecorObj, &userbuffersize);
+
+    if (userbuffersize)
+    {
+        mhd->DecorUserBufferSize = userbuffersize;
+        *buffer = (IPTR) AllocMem(userbuffersize, MEMF_ANY | MEMF_CLEAR);
+        if (0 == *buffer) { mhd->presentationFailed = TRUE; return FALSE; }
+    }
+
+    msg.MethodID = MDM_INITMENU;
+    msg.mdp_TrueColor = mhd->TrueColor;
+    msg.mdp_RPort = &mhd->scr->RastPort;
+    msg.mdp_Left = win_tags[0].ti_Data;
+    msg.mdp_Top = win_tags[1].ti_Data;
+    msg.mdp_Width = win_tags[2].ti_Data;
+    msg.mdp_Height = win_tags[3].ti_Data;
+    msg.mdp_UserBuffer = *buffer;
+    msg.mdp_ScreenUserBuffer = ((struct IntScreen *) mhd->scr)->DecorUserBuffer;
+    msg.mdp_MenuDecorFlags = (MENUS_UNDERMOUSE(IntuitionBase)) ? MDP_MDF_MENUS_UNDERMOUSE : 0;
+    msg.mdp_MenuDecorFlags |= flag;
+    msg.mdp_Screen = mhd->scr;
+
+    return InitMenuScaleDecoration(mhd, &msg, ready, IntuitionBase);
+}
+
 static void MakeMenuBarWin(struct MenuHandlerData *mhd, struct IntuitionBase *IntuitionBase)
 {
     struct GfxBase *GfxBase = GetPrivIBase(IntuitionBase)->GfxBase;
-    struct TagItem win_tags[] =
-    {
-        {WA_Left        , 0                       },
-        {WA_Top         , 0                       },
-        {WA_Width       , mhd->view->width        },
-        {WA_Height      , mhd->view->barheight + 1},
-        {WA_AutoAdjust  , TRUE                    },
-        {WA_Borderless  , TRUE                    },
-        {WA_CustomScreen, (IPTR)mhd->scr         },
-        {WA_BackFill    , (IPTR)LAYERS_NOBACKFILL},
-        {WA_ScaleAware  , !mhd->view->logical},
-        {WA_Hidden      , TRUE},
-        {WA_SmartRefresh, TRUE},
-        {WA_Activate    , FALSE},
-        {WA_RenderContext, (IPTR)mhd->view->context},
-        {TAG_DONE       , 0                          }
-    };
+    struct TagItem win_tags[sizeof(menuwin_tags) / sizeof(menuwin_tags[0])];
     struct Menu *menu;
+
+    InitMenuWinTags(win_tags, 0, 0, mhd->view->width, mhd->view->barheight + 1, mhd);
 
     mhd->menubarwin = NULL;
     /* No entry to draw ? */
@@ -1103,37 +1161,7 @@ static void MakeMenuBarWin(struct MenuHandlerData *mhd, struct IntuitionBase *In
         FreeRastPort(temprp);
     }
 
-    {
-        IPTR userbuffersize;
-        struct mdpInitMenu  msg;
-
-        if (!FitMenuScaleWindow(mhd, win_tags)) return;
-
-        GetAttr(MDA_UserBuffer, ((struct IntScreen *)(mhd->scr))->MenuDecorObj, &userbuffersize);
-
-        if (userbuffersize)
-        {
-            mhd->DecorUserBufferSize = userbuffersize;
-            mhd->BarDecorUserBuffer = (IPTR) AllocMem(userbuffersize, MEMF_ANY | MEMF_CLEAR);
-            if (0 == mhd->BarDecorUserBuffer) { mhd->presentationFailed = TRUE; return; }
-        }
-
-        msg.MethodID = MDM_INITMENU;
-        msg.mdp_TrueColor = mhd->TrueColor;
-        msg.mdp_RPort = &mhd->scr->RastPort;
-        msg.mdp_Left = win_tags[0].ti_Data;
-        msg.mdp_Top = win_tags[1].ti_Data;
-        msg.mdp_Width = win_tags[2].ti_Data;
-        msg.mdp_Height = win_tags[3].ti_Data;
-        msg.mdp_UserBuffer = mhd->BarDecorUserBuffer;
-        msg.mdp_ScreenUserBuffer = ((struct IntScreen *) mhd->scr)->DecorUserBuffer;
-        msg.mdp_MenuDecorFlags = (MENUS_UNDERMOUSE(IntuitionBase)) ? MDP_MDF_MENUS_UNDERMOUSE : 0;
-        msg.mdp_MenuDecorFlags |= MDP_MDF_MENU;
-
-        msg.mdp_Screen = mhd->scr;
-
-        if (!InitMenuScaleDecoration(mhd, &msg, &mhd->barDecorReady, IntuitionBase)) return;
-    }
+    if (!InitMenuDecor(mhd, &mhd->BarDecorUserBuffer, win_tags, &mhd->barDecorReady, MDP_MDF_MENU, IntuitionBase)) return;
 
     
     D(bug("MakeMenuBarWin: mhd 0x%lx\n", mhd));
@@ -1348,23 +1376,9 @@ static void MakeMenuWin(struct MenuHandlerData *mhd, struct IntuitionBase *Intui
     }
 
     {
-        struct TagItem win_tags[] =
-        {
-            {WA_Left         , xpos             },
-            {WA_Top         , ypos             },
-            {WA_Width       , width            },
-            {WA_Height      , height           },
-            {WA_AutoAdjust  , TRUE             },
-            {WA_Borderless  , TRUE             },
-            {WA_CustomScreen, (IPTR)mhd->scr   },
-            {WA_BackFill    , (IPTR)LAYERS_NOBACKFILL},
-        {WA_ScaleAware  , !mhd->view->logical},
-        {WA_Hidden      , TRUE},
-        {WA_SmartRefresh, TRUE},
-        {WA_Activate    , FALSE},
-        {WA_RenderContext, (IPTR)mhd->view->context},
-            {TAG_DONE       , 0                }
-        };
+        struct TagItem win_tags[sizeof(menuwin_tags) / sizeof(menuwin_tags[0])];
+
+        InitMenuWinTags(win_tags, xpos, ypos, width, height, mhd);
 
         if (MENUS_UNDERMOUSE(IntuitionBase))
         {
@@ -1390,35 +1404,7 @@ static void MakeMenuWin(struct MenuHandlerData *mhd, struct IntuitionBase *Intui
                 item = item->NextItem;
             }
 
-            IPTR    userbuffersize;
-
-        if (!FitMenuScaleWindow(mhd, win_tags)) return;
-
-        GetAttr(MDA_UserBuffer, ((struct IntScreen *)(mhd->scr))->MenuDecorObj, &userbuffersize);
-    
-        if (userbuffersize)
-        {
-        mhd->DecorUserBufferSize = userbuffersize;
-        mhd->DecorUserBuffer = (IPTR) AllocMem(userbuffersize, MEMF_ANY | MEMF_CLEAR);
-        if (0 == mhd->DecorUserBuffer) { mhd->presentationFailed = TRUE; return; }
-        }
-
-            struct mdpInitMenu  msg;
-
-            msg.MethodID        = MDM_INITMENU;
-            msg.mdp_TrueColor   = mhd->TrueColor;
-            msg.mdp_RPort       = &mhd->scr->RastPort;
-            msg.mdp_Left        = win_tags[0].ti_Data;
-            msg.mdp_Top         = win_tags[1].ti_Data;
-            msg.mdp_Width       = width;
-            msg.mdp_Height      = height;
-            msg.mdp_UserBuffer  = mhd->DecorUserBuffer;
-            msg.mdp_ScreenUserBuffer   = ((struct IntScreen *) mhd->scr)->DecorUserBuffer;
-            msg.mdp_Screen             = mhd->scr;
-            msg.mdp_MenuDecorFlags = (MENUS_UNDERMOUSE(IntuitionBase)) ? MDP_MDF_MENUS_UNDERMOUSE : 0;
-            msg.mdp_MenuDecorFlags |= MDP_MDF_ITEM;
-
-            if (!InitMenuScaleDecoration(mhd, &msg, &mhd->decorReady, IntuitionBase)) return;
+            if (!InitMenuDecor(mhd, &mhd->DecorUserBuffer, win_tags, &mhd->decorReady, MDP_MDF_ITEM, IntuitionBase)) return;
 
             mhd->menuwin = OpenMenuScaleWindow(mhd, win_tags, IntuitionBase);
 
@@ -1480,23 +1466,9 @@ static void MakeSubMenuWin(struct MenuHandlerData *mhd, struct IntuitionBase *In
 {
     struct MenuItem *item = mhd->activeitem->SubItem;
 
-    struct TagItem  win_tags[] =
-    {
-        {WA_Left        , 0                         },
-        {WA_Top         , 0                         },
-        {WA_Width       , 0                         },
-        {WA_Height      , 0                         },
-        {WA_AutoAdjust  , TRUE                      },
-        {WA_Borderless  , TRUE                      },
-        {WA_CustomScreen, (IPTR)mhd->scr           },
-        {WA_BackFill    , (IPTR)LAYERS_NOBACKFILL  },
-        {WA_ScaleAware  , !mhd->view->logical},
-        {WA_Hidden      , TRUE},
-        {WA_SmartRefresh, TRUE},
-        {WA_Activate    , FALSE},
-        {WA_RenderContext, (IPTR)mhd->view->context},
-        {TAG_DONE                                   }
-    };
+    struct TagItem  win_tags[sizeof(menuwin_tags) / sizeof(menuwin_tags[0])];
+
+    InitMenuWinTags(win_tags, 0, 0, 0, 0, mhd);
 
     if(mhd->menubarwin)
     {
@@ -1541,38 +1513,8 @@ static void MakeSubMenuWin(struct MenuHandlerData *mhd, struct IntuitionBase *In
             item = item->NextItem;
         }
 
-        IPTR    userbuffersize;
-
-        if (!FitMenuScaleWindow(mhd, win_tags)) return;
-
-        GetAttr(MDA_UserBuffer, ((struct IntScreen *)(mhd->scr))->MenuDecorObj, &userbuffersize);
-
-        if (userbuffersize)
-        {
-        mhd->DecorUserBufferSize = userbuffersize;
-        mhd->SubDecorUserBuffer = (IPTR) AllocMem(userbuffersize, MEMF_ANY | MEMF_CLEAR);
-        if (0 == mhd->SubDecorUserBuffer) { mhd->presentationFailed = TRUE; return; }
-        }
-
-        {
-            struct mdpInitMenu  msg;
-            msg.MethodID             = MDM_INITMENU;
-            msg.mdp_TrueColor = mhd->TrueColor;
-            msg.mdp_RPort         = &mhd->scr->RastPort;
-            msg.mdp_Left = win_tags[0].ti_Data;
-            msg.mdp_Top = win_tags[1].ti_Data;
-            msg.mdp_Width = win_tags[2].ti_Data;
-            msg.mdp_Height = win_tags[3].ti_Data;
-            msg.mdp_UserBuffer = mhd->SubDecorUserBuffer;
-            msg.mdp_ScreenUserBuffer   = ((struct IntScreen *) mhd->scr)->DecorUserBuffer;
-            msg.mdp_TrueColor = mhd->TrueColor;
-            msg.mdp_Screen             = mhd->scr;
-            msg.mdp_MenuDecorFlags = (MENUS_UNDERMOUSE(IntuitionBase)) ? MDP_MDF_MENUS_UNDERMOUSE : 0;
-            msg.mdp_MenuDecorFlags |= MDP_MDF_SUBITEM;
-
-            if (!InitMenuScaleDecoration(mhd, &msg, &mhd->subDecorReady, IntuitionBase)) return;
-        }
-        mhd->submenuwin = OpenMenuScaleWindow(mhd, win_tags, IntuitionBase);
+        if (!InitMenuDecor(mhd, &mhd->SubDecorUserBuffer, win_tags, &mhd->subDecorReady, MDP_MDF_SUBITEM, IntuitionBase)) return;
+        mhd->submenuwin = OpenWindowTagList(0, win_tags);
 
         mhd->maxcommkeywidth_submenu = CalcMaxCommKeyWidth(mhd->submenuwin, mhd, IntuitionBase);
 
@@ -1618,6 +1560,58 @@ static void RenderSubMenu(struct MenuHandlerData *mhd, struct IntuitionBase *Int
 
 /**************************************************************************************************/
 
+
+/*
+ * Print the text of a menu item. Unless the classic menu look is used the text
+ * is drawn in the given DrawInfo pen. An item with a sub-menu also gets the
+ * sub-menu image, and only the first IntuiText of its chain is printed.
+ */
+static void PrintMenuItemText(struct MenuItem *item, struct IntuiText *it, struct RastPort *rp,
+                              WORD offx, WORD offy, WORD pen,
+                              struct MenuHandlerData *mhd, struct IntuitionBase *IntuitionBase)
+{
+    struct IntuiText *save = it->NextText;
+
+    if (item->SubItem)
+    {
+        Forbid();
+        it->NextText = NULL;
+    }
+
+    if (!MENUS_AMIGALOOK(IntuitionBase))
+    {
+        it->FrontPen = mhd->dri->dri_Pens[pen];
+        it->DrawMode = JAM1;
+    }
+    PrintIText(rp, it, offx + item->LeftEdge, offy + item->TopEdge);
+
+    if (item->SubItem)
+    {
+        DrawImageState(rp, mhd->submenuimage, offx + item->Width - mhd->submenuimage->Width, offy + item->TopEdge + ((item->Height - mhd->submenuimage->Height) >> 1), IDS_NORMAL, mhd->dri);
+        it->NextText = save;
+        Permit();
+    }
+}
+
+/* Draw the text or image an item shows while it is highlighted */
+static void RenderHighFill(struct MenuItem *item, APTR fill, struct RastPort *rp, WORD offx, WORD offy,
+                           struct MenuHandlerData *mhd, struct IntuitionBase *IntuitionBase)
+{
+    struct GfxBase *GfxBase = GetPrivIBase(IntuitionBase)->GfxBase;
+
+    SetDrMd(rp, JAM1);
+
+    if (item->Flags & ITEMTEXT)
+    {
+        PrintMenuItemText(item, (struct IntuiText *)fill, rp, offx, offy, TEXTPEN, mhd, IntuitionBase);
+    }
+    else
+    {
+        EraseImage(rp, (struct Image *)fill, offx + item->LeftEdge, offy + item->TopEdge);
+        DrawImageState(rp, (struct Image *)fill, offx + item->LeftEdge, offy + item->TopEdge, IDS_SELECTED, mhd->dri);
+    }
+}
+
 static void RenderItem(struct MenuItem *item, WORD itemtype,  struct Rectangle *box,
                        struct MenuHandlerData *mhd, struct IntuitionBase *IntuitionBase)
 {
@@ -1641,33 +1635,7 @@ static void RenderItem(struct MenuItem *item, WORD itemtype,  struct Rectangle *
 
         if (item->Flags & ITEMTEXT)
         {
-        struct IntuiText *save = ((struct IntuiText*) item->ItemFill)->NextText;
-
-        if (item->SubItem)
-            {
-            Forbid();
-            ((struct IntuiText*) item->ItemFill)->NextText = NULL;
-        }
-
-            struct IntuiText *it = (struct IntuiText *)item->ItemFill;
-    
-            if (MENUS_AMIGALOOK(IntuitionBase))
-            {
-                PrintIText(rp, it, offx + item->LeftEdge, offy + item->TopEdge);
-            }
-            else
-            {
-                it->FrontPen = mhd->dri->dri_Pens[(item->Flags & HIGHITEM) ? FILLTEXTPEN : TEXTPEN];
-                it->DrawMode = JAM1;
-    
-                PrintIText(rp, it, offx + item->LeftEdge, offy + item->TopEdge);
-            }
-        if (item->SubItem)
-        {
-        DrawImageState(rp, mhd->submenuimage, offx + item->Width - mhd->submenuimage->Width, offy + item->TopEdge + ((item->Height - mhd->submenuimage->Height) >> 1), IDS_NORMAL, mhd->dri);
-            ((struct IntuiText*) item->ItemFill)->NextText = save;
-            Permit();
-        }
+            PrintMenuItemText(item, (struct IntuiText *)item->ItemFill, rp, offx, offy, (item->Flags & HIGHITEM) ? FILLTEXTPEN : TEXTPEN, mhd, IntuitionBase);
         }
         else
         {
@@ -1951,43 +1919,7 @@ static void HighlightItem(struct MenuItem *item, WORD itemtype, struct MenuHandl
         y2 = y1 + item->Height - 1;
 
     if (CustomDrawBackground(rp, win, x1, y1, x2 - x1 + 1, y2 - y1 + 1, item->Flags, mhd, IntuitionBase)) {
-            SetDrMd(rp, JAM1);
-
-            if(item->Flags & ITEMTEXT)
-            {
-            struct IntuiText *save = ((struct IntuiText*) fill)->NextText;
-
-            if (item->SubItem)
-                {
-            Forbid();
-            ((struct IntuiText*) fill)->NextText = NULL;
-            }
-
-                if (MENUS_AMIGALOOK(IntuitionBase))
-                {
-                    PrintIText(rp, (struct IntuiText *)fill, x1, y1);
-                }
-                else
-                {
-                    struct IntuiText *it = (struct IntuiText *)fill;
-    
-                    it->FrontPen = mhd->dri->dri_Pens[TEXTPEN];
-                    it->DrawMode = JAM1;
-    
-                    PrintIText(rp, it, x1, y1);
-                }
-            if (item->SubItem)
-            {
-            DrawImageState(rp, mhd->submenuimage, offx + item->Width - mhd->submenuimage->Width, offy + item->TopEdge + ((item->Height - mhd->submenuimage->Height) >> 1), IDS_NORMAL, mhd->dri);
-                ((struct IntuiText*) fill)->NextText = save;
-                Permit();
-            }
-            }
-            else
-            {
-                EraseImage(rp, (struct Image *)fill, x1, y1);
-                DrawImageState(rp, (struct Image *)fill, x1, y1, IDS_SELECTED, mhd->dri);
-            }
+            RenderHighFill(item, fill, rp, offx, offy, mhd, IntuitionBase);
         RenderItem(item, itemtype, box, mhd, IntuitionBase);
         return;
     }
@@ -1995,42 +1927,7 @@ static void HighlightItem(struct MenuItem *item, WORD itemtype, struct MenuHandl
         switch(item->Flags & HIGHFLAGS)
         {
         case HIGHIMAGE:
-            SetDrMd(rp, JAM1);
-
-            if(item->Flags & ITEMTEXT)
-            {
-            struct IntuiText *save = ((struct IntuiText*) fill)->NextText;
-
-            if (item->SubItem)
-                {
-            Forbid();
-            ((struct IntuiText*) fill)->NextText = NULL;
-            }
-                if (MENUS_AMIGALOOK(IntuitionBase))
-                {
-                    PrintIText(rp, (struct IntuiText *)fill, x1, y1);
-                }
-                else
-                {
-                    struct IntuiText *it = (struct IntuiText *)fill;
-    
-                    it->FrontPen = mhd->dri->dri_Pens[TEXTPEN];
-                    it->DrawMode = JAM1;
-    
-                    PrintIText(rp, it, x1, y1);
-                }
-            if (item->SubItem)
-            {
-            DrawImageState(rp, mhd->submenuimage, offx + item->Width - mhd->submenuimage->Width, offy + item->TopEdge + ((item->Height - mhd->submenuimage->Height) >> 1), IDS_NORMAL, mhd->dri);
-                ((struct IntuiText*) fill)->NextText = save;
-                Permit();
-            }
-            }
-            else
-            {
-                EraseImage(rp, (struct Image *)fill, x1, y1);
-                DrawImageState(rp, (struct Image *)fill, x1, y1, IDS_SELECTED, mhd->dri);
-            }
+            RenderHighFill(item, fill, rp, offx, offy, mhd, IntuitionBase);
             break;
 
         case HIGHCOMP:

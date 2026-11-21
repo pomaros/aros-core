@@ -178,6 +178,10 @@ static LONG DoPkt(struct MsgPort *port,LONG action,LONG a,LONG b,LONG c,LONG d,L
 }
 /* FSTAT */
 /* FSTAT64 */
+static void *__getfdhooks(int fd, APTR *data) {
+    (void)data;
+    return fd == 15 ? (void *)1 : NULL;
+}
 /* FSYNC */
 #define OFFSET_BEGINNING -1
 #define OFFSET_CURRENT 0
@@ -324,6 +328,7 @@ int main(void) {
     assert(ar_fstat(-1,&sb)==-1&&errno==EBADF);
     assert(ar_fstat64(-1,&wide)==-1&&errno==EBADF);
     assert(ar_fsync(-1)==-1&&errno==EBADF);
+    assert(ar_fsync(15)==-1&&errno==EINVAL);
     assert(ar_lseek64(19, 7, SEEK_END) == INT64_C(0x100000007));
     assert(ar_lseek(19, 0, SEEK_SET) == -1 && errno == ESPIPE);
     assert(ar_lseek64(20, 0, SEEK_SET) == -1 && errno == EBADF);

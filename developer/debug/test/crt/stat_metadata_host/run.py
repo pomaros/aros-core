@@ -15,14 +15,14 @@ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',type=Pa
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 text=source.read_text()
 def function(text,name):
- match=re.search(r'(?m)^(?:static )?(?:int|void) '+name+r'\([^;]+?\)\n\{',text)
+ match=re.search(r'(?m)^(?:static )?(?:int|void|ULONG) '+name+r'\([^;]+?\)\n\{',text)
  if not match:raise RuntimeError(name)
  pos=text.index('{',match.start())+1;depth=1
  while depth:
   depth+=(text[pos]=='{')-(text[pos]=='}');pos+=1
  return text[match.start():pos]
 def unit(text):
- names=['__fill_statbuffer','__fill_stat64buffer']
+ names=['stat_blocksize','__fill_statbuffer','__fill_stat64buffer']
  if re.search(r'(?m)^static int __stat_from_path_common\(',text):names+=['__fill_stat_pathbuffer','__stat_from_path_common']
  names+=['__stat_from_path','__stat64_from_path']
  body='\n\n'.join(function(text,n) for n in names)

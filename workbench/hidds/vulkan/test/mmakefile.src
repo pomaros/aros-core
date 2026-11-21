@@ -9,7 +9,7 @@ include $(SRCDIR)/config/aros.cfg
     uselibs="vulkan"
 
 #MM- workbench-hidds : hidd-vulkan-vulkantriangle
-#MM hidd-vulkan-vulkantriangle : includes hidd-vulkan-loader
+#MM hidd-vulkan-vulkantriangle : includes workbench-libs-vulkan-linklib
 
 %common
 

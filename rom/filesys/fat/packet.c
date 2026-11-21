@@ -32,6 +32,25 @@
 #define DEBUG DEBUG_PACKETS
 #include "debug.h"
 
+/*
+ * A lock the client already freed (a second UnLock() or Close()): FreeLock()
+ * clears the magic, so refuse it instead of freeing it again, and name the
+ * sender so the bug can be found.
+ */
+static BOOL FreedLock(struct ExtFileLock *fl, struct DosPacket *pkt,
+    struct Globals *glob)
+{
+    struct Task *sender;
+
+    if (fl == NULL || fl->magic == ID_FAT_DISK)
+        return FALSE;
+
+    sender = pkt->dp_Port != NULL ? pkt->dp_Port->mp_SigTask : NULL;
+    bug("[fat] packet %ld with a freed lock %p from '%s'\n", (long)pkt->dp_Type,
+        fl, sender != NULL && sender->tc_Node.ln_Name != NULL ? sender->tc_Node.ln_Name : "?");
+    return TRUE;
+}
+
 void ProcessPackets(struct Globals *glob)
 {
     struct Message *msg;
@@ -139,6 +158,12 @@ void ProcessPackets(struct Globals *glob)
                     pkt->dp_Arg1,
                     fl != NULL ? fl->gl->dir_cluster : 0,
                     fl != NULL ? fl->gl->dir_entry : 0));
+
+                if (FreedLock(fl, pkt, glob))
+                {
+                    err = ERROR_INVALID_LOCK;
+                    break;
+                }
 
                 OpUnlockFile(fl, glob);
 
@@ -663,6 +688,12 @@ void ProcessPackets(struct Globals *glob)
                     fl != NULL ? fl->gl->dir_cluster : 0,
                     fl != NULL ? fl->gl->dir_entry : 0));
 
+                if (FreedLock(fl, pkt, glob))
+                {
+                    err = ERROR_INVALID_LOCK;
+                    break;
+                }
+
                 if ((err = TestLock(fl, glob)))
                     break;
 
@@ -801,7 +832,14 @@ void ProcessPackets(struct Globals *glob)
                     }
                     glob->disk_inhibited++;
                     if (glob->disk_inhibited == 1)
+                    {
+                        /* The disk is still there: write what the cache
+                         * holds before the volume goes away, or it is lost
+                         * when the volume is kept for its locks */
+                        if (glob->sb != NULL)
+                            UpdateDisk(glob);
                         DoDiskRemove(glob);
+                    }
                 }
                 else if (glob->disk_inhibited != 0)
                 {
@@ -844,6 +882,10 @@ void ProcessPackets(struct Globals *glob)
                 }
 
                 D(bug("\tNothing pending. Shutting down the handler\n"));
+
+                /* Write what the cache holds before the volume goes */
+                if (glob->sb != NULL)
+                    UpdateDisk(glob);
 
                 /* Risky, because of async. volume remove, but works */
                 DoDiskRemove(glob);

@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, John KNIPPER <code@jkn.me>.
     Licensed under the AROS Public License, version 1.1.
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2001-2003, The MorphOS Development Team. All Rights Reserved.
 */
 
@@ -202,34 +202,10 @@ static VOID int_activatewindow(struct ActivateWindowActionMsg *msg,
 
             if (scr)
             {
-                struct msSetPointerShape pmsg;
-                pmsg.MethodID = MM_SetPointerShape;
-                pmsg.screen = &scr->Screen;
-                pmsg.pointer = NULL;
-
                 if (!pointer)
                     pointer = GetPrivIBase(IntuitionBase)->DefaultPointer;
 
-                GetAttr(POINTERA_SharedPointer, pointer, (IPTR *)&pmsg.pointer);
-
-                DEBUG_POINTER(dprintf("ActivateWindow: scr 0x%lx pointer 0x%lx sprite 0x%lx\n",
-                              scr, pointer, pmsg.pointer->sprite));
-
-                if (DoMethodA(scr->IMonitorNode, &pmsg))
-                {
-                    ObtainSharedPointer(pmsg.pointer, IntuitionBase);
-                    ReleaseSharedPointer(scr->Pointer, IntuitionBase);
-                    scr->Pointer = pmsg.pointer;
-                    if (window)
-                    {
-                        window->XOffset = pmsg.pointer->xoffset;
-                        window->YOffset = pmsg.pointer->yoffset;
-                    }
-                }
-                else
-                {
-                    DEBUG_POINTER(dprintf("ActivateWindow: can't set pointer.\n"));
-                }
+                SetScreenPointer(scr, window, pointer, IntuitionBase);
             }
         }
 

@@ -62,6 +62,11 @@ static int __fdlib_available(struct PosixCIntBase *PosixCBase)
     return available;
 }
 
+/*
+    errno is the calling thread's (__stdc_geterrnoptr()), which need not be
+    the errno of the stdc base this posixc base holds. While the library is
+    being opened StdCBase is not set yet and errno cannot be reached.
+*/
 static void __set_errno(struct PosixCIntBase *PosixCBase, int enval)
 {
     if (((struct PosixCBase *)PosixCBase)->StdCBase) {

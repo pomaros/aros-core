@@ -7,6 +7,7 @@
 #ifndef STDC_STATIC
 #include <libraries/stdc.h>
 #include <proto/task.h>
+#include <proto/stdc.h>
 #endif
 
 int *__stdc_geterrnoptr(void)
@@ -18,6 +19,8 @@ int *__stdc_geterrnoptr(void)
 #else
     struct StdCBase *base = __aros_getbase_StdCBase();
     struct Library *TaskResBase = base->_errno_task_resource;
-    return (int *)GetTaskStorageSlot(base->_errno_slot);
+    int *cell = TaskResBase && base->_errno_slot > 0
+        ? (int *)GetTaskStorageSlot(base->_errno_slot) : NULL;
+    return cell ? cell : __stdc_threaderrnoptr();
 #endif
 }

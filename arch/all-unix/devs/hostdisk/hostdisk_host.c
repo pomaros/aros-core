@@ -117,11 +117,11 @@ ULONG Host_Open(struct unit *Unit)
     int err;
 
     D(bug("hostdisk: Host_Open(%s)\n", Unit->filename));
-    Unit->flags = 0;
+    Unit->flags &= ~UNIT_READONLY;
 
     HostLib_Lock();
 
-    Unit->file = hdskBase->iface->open(Unit->filename, O_RDWR, 0755, &err);
+    Unit->file = hdskBase->iface->open(Unit->filename, O_RDWR, 0755);
     AROS_HOST_BARRIER
     err = Unit->file == -1 ? Host_Errno(hdskBase) : 0;
 
@@ -129,7 +129,7 @@ ULONG Host_Open(struct unit *Unit)
     {
         /* This allows to work on Darwin, at least in read-only mode */
         D(bug("hostdisk: error %d, retrying with read-only access\n", err));
-        Unit->flags = UNIT_READONLY;
+        Unit->flags |= UNIT_READONLY;
 
         Unit->file = hdskBase->iface->open(Unit->filename, O_RDONLY, 0755);
         AROS_HOST_BARRIER
@@ -207,7 +207,7 @@ LONG Host_Write(struct unit *Unit, APTR buf, ULONG size, ULONG *ioerr)
 
 /* CMD_UPDATE is a file-descriptor barrier, completed by the unit worker.
  * It promises the host fsync contract, not untested physical power-loss safety. */
-static ULONG Host_Update(struct unit *Unit)
+ULONG Host_Flush(struct unit *Unit)
 {
     struct HostDiskBase *hdskBase = Unit->hdskBase;
     int ret, err, *host_errno;
@@ -215,6 +215,8 @@ static ULONG Host_Update(struct unit *Unit)
         return IOERR_NOCMD;
     if (Unit->file == INVALID_HANDLE_VALUE)
         return TDERR_DiskChanged;
+    if (Unit->flags & UNIT_READONLY)
+        return 0;
     do {
         HostLib_Lock();
         /* errno is per host thread; a pointer cached at device init need
@@ -244,7 +246,14 @@ ULONG Host_Seek(struct unit *Unit, ULONG pos)
 ULONG Host_Seek64(struct unit *Unit, ULONG pos, ULONG pos_hi)
 {
     struct HostDiskBase *hdskBase = Unit->hdskBase;
-    int res;
+    off_t res;
+
+#ifndef HOST_LONG_ALIGNED
+    /* The ordinary lseek prototype must represent the full offset.
+     * The split-argument ABI already passes both halves explicitly. */
+    if (sizeof(off_t) < 8 && (pos_hi || pos > 0x7fffffffUL))
+        return TDERR_SeekError;
+#endif
 
     D(bug("hostdisk: Seek to block 0x%08X%08X (%llu)\n", pos_hi, pos, (((UQUAD)pos_hi) << 32) + pos));
 
@@ -286,7 +295,7 @@ static ULONG InternalGetGeometry(int file, struct DriveGeometry *dg, struct Host
 
            /* If this routine is not implemented, use fstat() (worst case) */
            if (err != ENOSYS)
-               return error(err);
+               return err;
         }
 
         D(bug("hostdisk: Image file length: %ld\n", st.st_size));
@@ -425,7 +434,7 @@ static int Host_Init(struct HostDiskBase *hdskBase)
     if ((!hdskBase->iface) || r)
         return FALSE;
 
-    hdskBase->update = Host_Update;
+    hdskBase->update = Host_Flush;
 
     hdskBase->DiskDevice = DISK_DEVICE;
     hdskBase->unitBase   = DISK_BASE;

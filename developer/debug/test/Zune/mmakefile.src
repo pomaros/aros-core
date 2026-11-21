@@ -29,7 +29,9 @@ FILES  := scalecontext     \
           listinsertactive \
           mui4test         \
           flextest         \
-          rexxunknown
+          rexxunknown      \
+          gaugeclip        \
+          listdrag
 
 USER_CFLAGS := -I $(SRCDIR)/workbench/system/Wanderer/Classes
 

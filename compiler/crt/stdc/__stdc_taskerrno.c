@@ -11,11 +11,6 @@
 #include <stddef.h>
 #include <limits.h>
 
-struct StdCErrnoState {
-    int error; /* accessor returns this cell through the native task slot */
-    ULONG references;
-    ULONG owner_id;
-};
 _Static_assert(offsetof(struct StdCErrnoState, error) == 0,
     "native task error slot must address the error cell");
 static struct Library *TaskResBase;
@@ -34,12 +29,17 @@ static int error_open(struct StdCIntBase *base)
             state->references == (ULONG)-1) return FALSE;
         state->references++;
     } else {
-        state = AllocVec(sizeof(*state), MEMF_PUBLIC | MEMF_CLEAR);
+        /* Keep the same errno address if this task first used a borrowed
+           base, and opened its own runtime only afterwards. */
+        state = __stdc_unbound_errno(FALSE);
+        if (!state)
+            state = AllocVec(sizeof(*state), MEMF_PUBLIC | MEMF_CLEAR);
         if (!state) return FALSE;
         state->owner_id = owner;
         state->references = 1;
         if (!SetTaskStorageSlot(error_slot, (IPTR)state)) {
-            FreeVec(state);
+            state->references = 0;
+            if (!state->task_owned) FreeVec(state);
             return FALSE;
         }
     }
@@ -64,7 +64,7 @@ static void error_close(struct StdCIntBase *base)
     base->errno_state = NULL;
     if (--state->references == 0) {
         SetTaskStorageSlot(error_slot, 0);
-        FreeVec(state);
+        if (!state->task_owned) FreeVec(state);
     }
 }
 

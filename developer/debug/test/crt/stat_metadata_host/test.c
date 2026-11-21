@@ -48,10 +48,14 @@ typedef int BOOL;
 struct stat { FIELDS; };
 struct stat64 { FIELDS; };
 struct DateStamp { int32_t ds_Days,ds_Minute,ds_Tick; };
-struct FileInfoBlock { int32_t fib_Size,fib_NumBlocks; uint64_t fib_Size64,fib_NumBlocks64; struct DateStamp fib_Date; UWORD fib_OwnerUID,fib_OwnerGID; ULONG fib_Protection; int fib_DirEntryType; char fib_FileName[64]; };
-struct FileLock { uint64_t fl_Volume; };
+struct FileInfoBlock { int32_t fib_Size,fib_NumBlocks; uint64_t fib_Size64,fib_NumBlocks64,fib_ObjectKey; struct DateStamp fib_Date; UWORD fib_OwnerUID,fib_OwnerGID; ULONG fib_Protection; int fib_DirEntryType; char fib_FileName[64]; };
+struct MsgPort { int id; };
+struct FileLock { uint64_t fl_Volume; struct MsgPort *fl_Task; };
 struct InfoData { int id_BytesPerBlock; };
-static struct FileLock model_lock={77};
+static struct MsgPort port;
+static struct FileLock model_lock={77, &port};
+static void Forbid(void) {}
+static void Permit(void) {}
 static unsigned allocations,owned,fail_allocation,locks,nexts;
 static int dos_error,unsupported,examine_error;
 static BPTR current_dir=500;
@@ -84,7 +88,7 @@ int main(int argc,char **argv) {
  assert(argc==2);
  if(!strcmp(argv[1],"size")) {
   struct stat64 s={0};struct FileInfoBlock fib={0};fib.fib_Size64=UINT64_C(0x10000007b);fib.fib_DirEntryType=ST_FILE;
-  __fill_stat64buffer(&s,"VOL:file",&fib,0,0);assert(s.st_size==INT64_C(0x10000007b));
+  __fill_stat64buffer(&s,"VOL:file",&fib,0,0,NULL);assert(s.st_size==INT64_C(0x10000007b));
  } else if(!strcmp(argv[1],"path-size")) {
   struct stat64 b={0};reset();provider_size=UINT64_C(0x10000007b);
   assert(__stat64_from_path("VOL:file",&b)==0&&b.st_size==INT64_C(0x10000007b)&&!owned&&!locks);

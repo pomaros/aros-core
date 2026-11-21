@@ -222,6 +222,23 @@ static void InsertIntoConBuffer(struct completioninfo *ci, STRPTR s)
 
 /****************************************************************************************/
 
+/* Put the match into the input line, followed by a space unless it names a
+   directory or a volume */
+static void InsertMatch(struct filehandle *fh, struct completioninfo *ci)
+{
+    UBYTE c;
+
+    c = ci->match[strlen(ci->match) - 1];
+    if ((c != '/') && (c != ':'))
+    {
+        Strlcat(ci->match, " ", sizeof(ci->match));
+    }
+
+    InsertIntoConBuffer(ci, ci->match);
+}
+
+/****************************************************************************************/
+
 static void DoFileReq(struct filehandle *fh, struct completioninfo *ci)
 {
     struct Library *AslBase;
@@ -247,8 +264,6 @@ static void DoFileReq(struct filehandle *fh, struct completioninfo *ci)
             {
                 if (AslRequest(fr, NULL))
                 {
-                    UBYTE c;
-
                     if (Strlcpy(ci->match, fr->fr_Drawer, sizeof(ci->match)) >= sizeof(ci->match))
                         ci->match[0] = '\0';
                     else
@@ -259,13 +274,7 @@ static void DoFileReq(struct filehandle *fh, struct completioninfo *ci)
                         if (!strchr(ci->match, ' ') ||
                             AddQuotes(ci, ci->match, sizeof(ci->match)))
                         {
-                            c = ci->match[strlen(ci->match) - 1];
-                            if ((c != '/') && (c != ':'))
-                            {
-                                Strlcat(ci->match, " ", sizeof(ci->match));
-                            }
-
-                            InsertIntoConBuffer(ci, ci->match);
+                            InsertMatch(fh, ci);
                         }
                     }
 
@@ -442,6 +451,29 @@ static void DoScan(struct filehandle *fh, struct completioninfo *ci)
 #define ID_CANCEL   3
 
 /****************************************************************************************/
+
+/* The keys that move the selection in the list of matches: the direction,
+   and whether they move by a page or to the first or last entry instead of
+   by one line */
+static const struct
+{
+    UBYTE code;
+    BYTE scroll;
+    UBYTE page;
+    UBYTE extreme;
+}
+scrollkeys[] =
+{
+    { RAWKEY_UP,            -1, FALSE, FALSE },
+    { RAWKEY_DOWN,           1, FALSE, FALSE },
+    { RAWKEY_PAGEUP,        -1, TRUE,  FALSE },
+    { RAWKEY_PAGEDOWN,       1, TRUE,  FALSE },
+    { RAWKEY_HOME,          -1, FALSE, TRUE  },
+    { RAWKEY_END,            1, FALSE, TRUE  },
+    { RAWKEY_NM_WHEEL_UP,   -1, FALSE, FALSE },
+    { RAWKEY_NM_WHEEL_DOWN,  1, FALSE, FALSE }
+};
+#define NUM_SCROLLKEYS (sizeof(scrollkeys) / sizeof(scrollkeys[0]))
 
 /* Completion is an unadapted logical100 dialog, independently of CON's
    sharp physical rendering. Convert physical pointer/viewport once. */
@@ -657,43 +689,17 @@ static BOOL DoChooseReq(struct filehandle *fh, struct completioninfo *ci)
                             BOOL page = FALSE;
                             BOOL extreme = FALSE;
 
-                            switch (msg->Code)
+                            UWORD k;
+
+                            for (k = 0; k < NUM_SCROLLKEYS; k++)
                             {
-                            case RAWKEY_UP:
-                                scroll = -1;
-                                break;
-
-                            case RAWKEY_DOWN:
-                                scroll = 1;
-                                break;
-
-                            case RAWKEY_PAGEUP:
-                                scroll = -1;
-                                page = TRUE;
-                                break;
-
-                            case RAWKEY_PAGEDOWN:
-                                scroll = 1;
-                                page = TRUE;
-                                break;
-
-                            case RAWKEY_HOME:
-                                scroll = -1;
-                                extreme = TRUE;
-                                break;
-
-                            case RAWKEY_END:
-                                scroll = 1;
-                                extreme = TRUE;
-                                break;
-
-                            case RAWKEY_NM_WHEEL_UP:
-                                scroll = -1;
-                                break;
-
-                            case RAWKEY_NM_WHEEL_DOWN:
-                                scroll = 1;
-                                break;
+                                if (scrollkeys[k].code == msg->Code)
+                                {
+                                    scroll = scrollkeys[k].scroll;
+                                    page = scrollkeys[k].page;
+                                    extreme = scrollkeys[k].extreme;
+                                    break;
+                                }
                             }
 
                             if (msg->Qualifier & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT))
@@ -868,7 +874,6 @@ void Completion(struct filehandle *fh, BOOL withinfo)
                 {
                     WORD backspaces;
                     size_t matchlen;
-                    UBYTE c;
 
                     if ((ci->wordquoted || strchr(ci->match, ' ')) &&
                         !AddQuotes(ci, ci->match, sizeof(ci->match)))
@@ -894,13 +899,7 @@ void Completion(struct filehandle *fh, BOOL withinfo)
                     memmove(ci->match + backspaces, ci->match, matchlen + 1);
                     SetMem(ci->match, 8, backspaces);
 
-                    c = ci->match[strlen(ci->match) - 1];
-                    if ((c != '/') && (c != ':'))
-                    {
-                        Strlcat(ci->match, " ", sizeof(ci->match));
-                    }
-
-                    InsertIntoConBuffer(ci, ci->match);
+                    InsertMatch(fh, ci);
 
                 }
             }

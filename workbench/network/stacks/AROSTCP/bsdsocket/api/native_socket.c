@@ -262,7 +262,7 @@ struct native_poll_state {
     struct socket **sockets;
     ULONG count;
 };
-static int native_poll_scan(struct SocketBase *context, APTR data,
+static int native_poll_scan(struct SocketWaiter *waiter, APTR data,
                             int *ready, int *items)
 {
     struct native_poll_state *state = data;
@@ -291,8 +291,8 @@ static int native_poll_scan(struct SocketBase *context, APTR data,
             (so->so_oobmark || (so->so_state & SS_RCVATMARK))) events |= AROS_POLL_PRI;
         entry->revents = events;
         if (events) (*ready)++;
-        sbselqueue(&so->so_rcv, context);
-        sbselqueue(&so->so_snd, context);
+        sbselqueue(&so->so_rcv, waiter);
+        sbselqueue(&so->so_snd, waiter);
         *items += 2;
     }
     splx(level);
@@ -347,7 +347,6 @@ static LONG native_poll_batch(struct aros_socket_request *request)
                              context, native_poll_scan, &state);
     if (result < 0) error = context->defErrno;
     else request->result = result;
-    freeDataBuffer(&context->selitems);
     context->dTable = NULL; context->dTableSize = 0;
     api_hookbase_close(context);
 done:
@@ -478,8 +477,6 @@ static LONG native_call(struct aros_socket_request *r, APTR expected)
     }
     if (!error && ret<0) error=context->defErrno;
     if (!error && r->operation!=AROS_SOCKET_CREATE) r->result=ret;
-    /* WaitSelect allocates temporary selection storage in this context. */
-    freeDataBuffer(&context->selitems);
     context->dTable=NULL; context->dTableSize=0;
     api_hookbase_close(context);
     if (lease.private_record) FD_Release(&lease);

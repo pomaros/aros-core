@@ -632,6 +632,27 @@ int printLformat(STRPTR format, struct lfstruct *lf)
 }
 
 
+/* dos64.library, NULL when it is not installed */
+struct Library *DOS64Base;
+
+/* The size of a file whose 32 bit size was clamped */
+static UQUAD fileSize64(CONST_STRPTR name, UQUAD size)
+{
+    if (DOS64Base != NULL)
+    {
+        struct FileInfoBlock *fib = AllocDosObject64(DOS64_FIB, NULL);
+
+        if (fib != NULL)
+        {
+            if (ExamineName64(name, fib, NULL))
+                size = fib->fib_Size64;
+            FreeDosObject64(DOS64_FIB, fib);
+        }
+    }
+
+    return size;
+}
+
 int printFileData(struct AnchorPath *ap,
                   BOOL showFiles, BOOL showDirs, STRPTR parsedPattern,
                   ULONG *files, ULONG *dirs, ULONG *nBlocks, STRPTR lFormat,
@@ -644,7 +665,7 @@ int printFileData(struct AnchorPath *ap,
     BOOL               isDir = (ap->ap_Info.fib_DirEntryType >= 0);
     struct DateStamp  *ds = &ap->ap_Info.fib_Date;
     ULONG              protection = ap->ap_Info.fib_Protection;
-    UQUAD              size = ap->ap_Info.fib_Size;
+    UQUAD              size = (ULONG)ap->ap_Info.fib_Size;
     STRPTR             filenote = ap->ap_Info.fib_Comment;
     ULONG              diskKey = ap->ap_Info.fib_DiskKey;
     
@@ -658,31 +679,8 @@ int printFileData(struct AnchorPath *ap,
 
     struct DateTime dt;
 
-    if (ap->ap_Info.fib_Size >= 0x7FFFFFFF)
-    {
-        struct Library *DOS64Base = OpenLibrary("dos64.library", 0);
-
-        if (DOS64Base != NULL)
-        {
-            BPTR flock = Lock(filename, ACCESS_READ);
-
-            if (flock)
-            {
-                struct FileInfoBlock64 *fib64 =
-                    AllocDosObject64(DOS64_FIB, NULL);
-
-                if (fib64 != NULL)
-                {
-                    if (Examine64(flock, fib64, NULL))
-                        size = fib64->fib_Size64;
-
-                    FreeDosObject64(DOS64_FIB, fib64);
-                }
-                UnLock(flock);
-            }
-            CloseLibrary(DOS64Base);
-        }
-    }
+    if (!isDir && size >= 0x7FFFFFFF)
+        size = fileSize64(filename, size);
     /* Do the file match the time interval we are looking for?
        (ARG_SINCE and ARG_UPTO) -- any combination of these may be
        specified */
@@ -1016,8 +1014,8 @@ int listFile(CONST_STRPTR filename, BOOL showFiles, BOOL showDirs,
 
         if (ap == NULL)
         {
-            UnLock(startparent);
-            return 0;
+            error = ERROR_NO_FREE_STORE;
+            break;
         }
 
         ap->ap_Strlen = MAX_PATH_LEN;
@@ -1130,7 +1128,14 @@ int listFile(CONST_STRPTR filename, BOOL showFiles, BOOL showDirs,
                             else
                             {
                                 FreeMem(dirnode, sizeof(struct DirNode));
+                                dirnode = NULL;
                             }
+                        }
+
+                        if (dirnode == NULL)
+                        {
+                            error = ERROR_NO_FREE_STORE;
+                            break;
                         }
                     }
                 }
@@ -1173,8 +1178,10 @@ int listFile(CONST_STRPTR filename, BOOL showFiles, BOOL showDirs,
 
 
         /* A directory found by ALL that cannot be listed doesn't end
-           the walk: report it and go on with the next one. */
-        if (error && queued && error != ERROR_BREAK)
+           the walk: report it and go on with the next one. A break or
+           running out of memory still ends it. */
+        if (error && queued && error != ERROR_BREAK &&
+            error != ERROR_NO_FREE_STORE)
         {
             PrintFault(error, filename);
             stats->nErrors++;
@@ -1199,6 +1206,10 @@ int listFile(CONST_STRPTR filename, BOOL showFiles, BOOL showDirs,
         }
     } while (dirnode);
         
+    /* A break or an error leaves directories queued but not listed */
+    while ((dirnode = (struct DirNode *)RemHead(&DirList)))
+        AddTail(&FreeDirNodeList, (struct Node *)dirnode);
+
     while ((dirnode = (struct DirNode *)RemHead(&FreeDirNodeList)))
     {
         FreeVec(dirnode->dirname);
@@ -1213,7 +1224,7 @@ int listFile(CONST_STRPTR filename, BOOL showFiles, BOOL showDirs,
 
 int __nocommandline;
 
-int main(void)
+static int listMain(void)
 {
     IPTR args[NOOFARGS] =
     {
@@ -1439,7 +1450,7 @@ int main(void)
         (stats.nFiles || stats.nDirs))
     {
         Printf("\nTOTAL: %ld files - %ld directories - %ld blocks used\n",
-               stats.nFiles, stats.nDirs, stats.nBlocks);
+               stats.nFiles, stats.nDirs, (ULONG)stats.nBlocks);
     }
 
 
@@ -1475,5 +1486,17 @@ int main(void)
         Close(SelectOutput(oldOutput));
     }
     
+    return result;
+}
+
+int main(void)
+{
+    int result;
+
+    DOS64Base = OpenLibrary("dos64.library", 51);
+    result = listMain();
+    if (DOS64Base != NULL)
+        CloseLibrary(DOS64Base);
+
     return result;
 }

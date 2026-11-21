@@ -16,6 +16,15 @@ typedef int32_t LONG;
 typedef uint32_t ULONG;
 typedef uintptr_t IPTR;
 typedef void *APTR;
+typedef unsigned char *STRPTR;
+struct Node { struct Node *ln_Succ; STRPTR ln_Name; };
+struct List { struct Node *head; };
+struct Task { struct List tc_MemEntry; };
+struct MemEntry {
+    union { ULONG me_Reqs; void *me_Addr; };
+    size_t me_Length;
+};
+struct MemList { struct Node ml_Node; unsigned ml_NumEntries; struct MemEntry ml_ME[1]; };
 typedef const unsigned char *CONST_STRPTR;
 #define TRUE 1
 #define FALSE 0
@@ -25,7 +34,7 @@ typedef const unsigned char *CONST_STRPTR;
 #define CRT_THREAD_CONTEXT_VERSION 3
 struct Library { unsigned lib_NegSize, lib_Version; };
 struct StdCBase { struct Library lib; LONG _errno_slot; APTR _errno_task_resource; };
-struct StdCIntBase { struct StdCBase StdCBase; APTR errno_state; int *startup_errorptr; jmp_buf exit_jmpbuf; };
+struct StdCIntBase { struct StdCBase StdCBase; APTR errno_state; int *startup_errorptr; jmp_buf exit_jmpbuf; struct Task *startup_task; int fallback_errno; };
 struct CRTThreadContextHooks {
     ULONG tc_Version;const char *tc_LibName;ULONG tc_MinVersion;
     APTR (*tc_Select)(void); BOOL (*tc_Capture)(APTR,APTR *);
@@ -39,8 +48,29 @@ static struct StdCBase *creator_base;
 static struct Library resource={.lib_NegSize=0,.lib_Version=2};
 static unsigned allocations,frees,registered,slots_allocated,slots_freed;
 static int fail_alloc,fail_set,fail_register,fail_slot,fail_resource,fail_library;
-static void *FindTask(void *unused) { (void)unused;return (void *)(uintptr_t)task_id; }
-#define GetETaskID(t) ((ULONG)(uintptr_t)(t))
+static _Thread_local struct Task current_task;
+static struct Task *FindTask(void *unused) { (void)unused; return &current_task; }
+#define GetETaskID(t) ((void)(t), task_id)
+static void Forbid(void) {}
+static void Permit(void) {}
+static struct Node *FindName(struct List *list, CONST_STRPTR name) {
+    for (struct Node *node = list->head; node; node = node->ln_Succ)
+        if (node->ln_Name && !strcmp((char *)node->ln_Name, (const char *)name)) return node;
+    return NULL;
+}
+static struct MemList *NewAllocEntry(struct MemList *request, void *unused) {
+    (void)unused;
+    if (fail_alloc) return NULL;
+    assert(request->ml_NumEntries == 1);
+    struct MemList *ml = calloc(1, sizeof(*ml));
+    assert(ml);
+    ml->ml_NumEntries = 1;
+    ml->ml_ME[0].me_Length = request->ml_ME[0].me_Length;
+    ml->ml_ME[0].me_Addr = calloc(1, ml->ml_ME[0].me_Length);
+    assert(ml->ml_ME[0].me_Addr);
+    return ml;
+}
+static void AddHead(struct List *list, struct Node *node) { node->ln_Succ = list->head; list->head = node; }
 static void *AllocVec(size_t n,unsigned flags) { assert(flags==(MEMF_PUBLIC|MEMF_CLEAR));if(fail_alloc)return NULL;void *p=calloc(1,n);assert(p);allocations++;return p; }
 static void FreeVec(void *p) { if(p){assert((IPTR)p!=task_slot && "clear binding before final disposal");frees++;free(p);} }
 static struct Library *OpenResource(CONST_STRPTR name) { assert(!strcmp((const char *)name,"task.resource"));return fail_resource?NULL:&resource; }
@@ -53,8 +83,10 @@ static BOOL CRTThreadContextRegister(struct CRTThreadContextHooks *h) { assert(h
 static void CRTThreadContextUnregister(struct CRTThreadContextHooks *h) { (void)h;assert(registered);registered=0; }
 static struct Library *OpenLibrary(CONST_STRPTR name,ULONG version);
 static int error_can_close(struct StdCIntBase *base);
+/* STATE */
 /* OWNER */
 static struct StdCBase *__aros_getbase_StdCBase(void) { assert(access_base);return access_base; }
+/* RAW */
 /* CLIENT_ACCESSOR */
 /* MODULE_ACCESSOR */
 #undef errno
@@ -78,6 +110,25 @@ static void *worker(void *data) {
     struct Library *library=error_hooks.tc_Leave(data);close_worker(library);
     assert(!task_slot);return NULL;
 }
+static void *raw_worker(void *unused) {
+    (void)unused;
+    struct StdCIntBase b = {0};
+    task_id = 3;
+    access_base = creator_base;
+    int *err = client_errno();
+    assert(err && *err == 0 && err == module_errno());
+    *err = ERANGE;
+    assert(__stdc_threaderrnoptr() == err && !task_slot);
+    assert(error_open(&b) && task_slot == (IPTR)err && *client_errno() == ERANGE);
+    error_close(&b);
+    assert(!task_slot && module_errno() == err && *err == ERANGE);
+    struct MemList *ml = (struct MemList *)current_task.tc_MemEntry.head;
+    assert(ml && !ml->ml_Node.ln_Succ && ml->ml_ME[0].me_Addr == (void *)err);
+    free(ml->ml_ME[0].me_Addr);
+    free(ml);
+    current_task.tc_MemEntry.head = NULL;
+    return NULL;
+}
 int main(void) {
     struct StdCIntBase root={0},a={0},b={0},c={0};
     assert(error_init(&root)&&registered&&slots_allocated==1);
@@ -94,6 +145,7 @@ int main(void) {
     *client_errno()=77;creator_base=&a.StdCBase;APTR context=NULL;
     assert(error_hooks.tc_Capture(error_hooks.tc_Select(),&context));
     pthread_t thread;assert(!pthread_create(&thread,NULL,worker,context));assert(!pthread_join(thread,NULL));
+    assert(!pthread_create(&thread,NULL,raw_worker,NULL) && !pthread_join(thread,NULL));
     assert(*client_errno()==77);
     task_id=99;assert(!error_can_close(&a)&&!error_can_close(&b));task_id=1;
     IPTR saved_slot=task_slot;task_slot=0;assert(!error_can_close(&a));task_slot=saved_slot;

@@ -1,9 +1,7 @@
 /*
-    Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2026 John KNIPPER <code@jkn.me>.
 */
-
-#include <aros/debug.h>
 
 #include <proto/dos.h>
 
@@ -41,15 +39,20 @@
         variable errno is set.
 
     NOTES
+        Only the final component of path is exempt from soft link
+        resolution. A path that names a root or ends in a separator has
+        no such component and is resolved like stat().
 
     EXAMPLE
 
     BUGS
 
     SEE ALSO
-        __posixc_stat(), __posixc_fstat()
+        stat(), fstat(), readlink()
 
     INTERNALS
+        The handler's locate packet preserves the final link. For a link
+        or an exclusively locked entry, examine its parent directory.
         Consult stat() documentation for details.
 
 ******************************************************************************/

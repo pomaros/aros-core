@@ -174,7 +174,15 @@ static void __startup_stack(struct ExecBase *SysBase)
     sss.stk_Lower = (APTR)(((IPTR)stack + STARTUP_STACK_ALIGN - 1) & ~(IPTR)(STARTUP_STACK_ALIGN - 1));
     sss.stk_Upper = (UBYTE *)sss.stk_Lower + size;
     sss.stk_Pointer = sss.stk_Upper;
+    /* NewStackSwap reads all eight slots before libc is open. */
     args.Args[0] = (IPTR)SysBase;
+    args.Args[1] = 0;
+    args.Args[2] = 0;
+    args.Args[3] = 0;
+    args.Args[4] = 0;
+    args.Args[5] = 0;
+    args.Args[6] = 0;
+    args.Args[7] = 0;
     NewStackSwap(&sss, (APTR)__startup_stack_entry, &args);
 
     FreeVec(stack);

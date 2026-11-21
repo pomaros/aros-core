@@ -39,6 +39,6 @@ BOOL  virtio_hw_route_irq(device_t dev);
 BOOL  virtio_hw_route_queue_irq(device_t dev, UWORD queue);
 
 /* Read virtio-blk device cfg into dev cached fields. */
-void  virtio_hw_read_blk_config(device_t dev);
+BOOL  virtio_hw_read_blk_config(device_t dev);
 
 #endif

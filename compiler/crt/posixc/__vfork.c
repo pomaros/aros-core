@@ -391,7 +391,10 @@ pid_t __vfork(jmp_buf env)
     if (setjmp(udata->parent_newexitjmp) == 0)
     {
         udata->parent_olderrorptr = __stdc_set_errorptr(&udata->child_error);
-        udata->child_error = *udata->parent_olderrorptr;
+        /* A pthread opens stdc without program startup. It has a valid
+           jmp_buf storage area, but no program-result pointer to inherit. */
+        udata->child_error = udata->parent_olderrorptr
+            ? *udata->parent_olderrorptr : 0;
         __stdc_set_exitjmp(udata->parent_newexitjmp, udata->parent_oldexitjmp);
 
         parent_enterpretendchild(udata);

@@ -68,6 +68,7 @@ extern const ULONG m68kemu_thunks_locale_manual_count;
 /* Forward declarations for shadow helpers defined below */
 ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type);
 void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
+void shadow_remove(struct M68KEmuContext *ctx, ULONG m68k_addr);
 static ULONG setup_window_shadow(struct M68KEmuContext *ctx, struct Window *w);
 static void window_flags_in(struct M68KEmuContext *ctx);
 static void rp_state_out(struct M68KEmuContext *ctx, ULONG mrp, struct RastPort *rp, BOOL font);
@@ -250,14 +251,118 @@ static IPTR thunk_exec_RemIntServer(struct M68KEmuContext *ctx, void *cpu)
     return 0;
 }
 
+/* ── ciaa.resource, ciab.resource: AddICRVector(D0=bit, A1=interrupt) gives
+   a timer its code, which runs each time the timer reaches zero (the
+   emulator's CIA timers count the E clock); the other sources never fire ── */
+static IPTR cia_vector(struct M68KEmuContext *ctx, void *cpu, int chip, BOOL add)
+{
+    ULONG bit = THUNK_D(0) & 7, is = THUNK_A(1);
+    struct M68KCiaTimer *t;
+
+    if (bit > 1 || !is)
+        return 0;
+    t = &ctx->cia_timer[chip][bit];
+    if (add)
+    {
+        if (t->owner)
+            return t->owner;
+        t->owner = is;
+        t->code = m68k_read32(ctx, is + 18);
+        t->data = m68k_read32(ctx, is + 14);
+        ctx->cia_icr_enable[chip] |= 1 << bit;
+        if (ctx->trace_calls)
+            bug("[m68kemu] cia%c timer %c vector: code %08lx data %08lx\n", 'a' + chip, 'A' + bit,
+                (unsigned long)t->code, (unsigned long)t->data);
+        return 0;
+    }
+    if (t->owner == is)
+    {
+        t->owner = t->code = t->data = 0;
+        t->armed = FALSE;
+    }
+    return 0;
+}
+
+static IPTR cia_able(struct M68KEmuContext *ctx, void *cpu, int chip)
+{
+    ULONG mask = THUNK_D(0);
+    UBYTE old = ctx->cia_icr_enable[chip];
+
+    if (mask & 0x80)
+        ctx->cia_icr_enable[chip] |= mask & 0x1F;
+    else
+        ctx->cia_icr_enable[chip] &= ~(mask & 0x1F);
+    return old;
+}
+
+static IPTR ciaa_AddICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 0, TRUE); }
+static IPTR ciaa_RemICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 0, FALSE); }
+static IPTR ciaa_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return cia_able(ctx, cpu, 0); }
+static IPTR ciab_AddICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 1, TRUE); }
+static IPTR ciab_RemICRVector(struct M68KEmuContext *ctx, void *cpu) { return cia_vector(ctx, cpu, 1, FALSE); }
+static IPTR ciab_AbleICR(struct M68KEmuContext *ctx, void *cpu) { return cia_able(ctx, cpu, 1); }
+static IPTR cia_SetICR(struct M68KEmuContext *ctx, void *cpu) { return 0; }
+
+static const struct M68KThunkEntry cia_a_tab[] = {
+    { 6, ciaa_AddICRVector }, { 12, ciaa_RemICRVector }, { 18, ciaa_AbleICR }, { 24, cia_SetICR },
+};
+static const struct M68KThunkEntry cia_b_tab[] = {
+    { 6, ciab_AddICRVector }, { 12, ciab_RemICRVector }, { 18, ciab_AbleICR }, { 24, cia_SetICR },
+};
+
+/* -180: Cause(A1=interrupt): the software interrupt's code runs now, with
+   A1 its is_Data and A5 its is_Code as exec calls it */
+static IPTR thunk_exec_Cause(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG is = THUNK_A(1), code, data, regs[15];
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    UWORD i;
+
+    if (!is || !m68k_in_mem(ctx, is, 22))
+        return 0;
+    code = m68k_read32(ctx, is + 18);
+    data = m68k_read32(ctx, is + 14);
+    if (!code || !m68k_in_mem(ctx, code, 2))
+        return 0;
+    /* Caused while it runs: once more after it returns, as exec queues it */
+    for (i = 0; i < ts->cause_depth; i++)
+        if (ts->cause_is[i] == is)
+        {
+            ts->cause_again |= 1 << i;
+            return 0;
+        }
+    if (ts->cause_depth >= 8)
+        return 0;
+    i = ts->cause_depth++;
+    ts->cause_is[i] = is;
+    do
+    {
+        ts->cause_again &= ~(1 << i);
+        memset(regs, 0, sizeof(regs));
+        regs[9] = data;
+        regs[13] = code;
+        regs[14] = ctx->m68k_sysbase;
+        M68KEmu_Call68k(ctx, cpu, code, regs);
+    } while (ts->cause_again & (1 << i));
+    ts->cause_depth--;
+    return 0;
+}
+
 /* -498: OpenResource(A1=name) -> D0=resource. A native resource base is a
    64-bit pointer the m68k side would call into; only a thunked one is usable,
    anything else reads as absent. */
 static IPTR thunk_exec_OpenResource(struct M68KEmuContext *ctx, void *cpu)
 {
     const char *name = (const char *)THUNK_PTR(1);
+    ULONG base;
     if (!name) return 0;
-    return (IPTR)M68KEmu_FindLibBase(ctx, name);
+    base = M68KEmu_FindLibBase(ctx, name);
+    if (!base && (!strcmp(name, "ciaa.resource") || !strcmp(name, "ciab.resource")))
+    {
+        const struct M68KThunkEntry *tab = name[3] == 'b' ? cia_b_tab : cia_a_tab;
+        base = M68KEmu_SetupLibBase(ctx, ctx->num_libs, name, m68k_lib_vectors(tab, 4, NULL, 0), tab, 4, NULL, 0);
+    }
+    return (IPTR)base;
 }
 
 /* -414: CloseLibrary(A1=library) */
@@ -299,6 +404,7 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
                 ctx->shadow_map[i].native_ptr = task;
         shadow_sync(ctx, layout, ctx->m68k_proc, task);
         m68k_task_stack(ctx, ctx->m68k_proc, task);
+        m68k_process_streams(ctx, ctx->m68k_proc, task);
         if (task->tc_Node.ln_Type == NT_PROCESS && !shadow_lookup(ctx, ctx->m68k_proc + M68K_PR_MSGPORT))
             shadow_register(ctx, ctx->m68k_proc + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
                             shadow_find_layout("MsgPort")->shadow_type);
@@ -310,18 +416,38 @@ ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task)
         {
             shadow_sync(ctx, layout, ctx->shadow_map[i].m68k_addr, task);
             m68k_task_stack(ctx, ctx->shadow_map[i].m68k_addr, task);
+            m68k_process_streams(ctx, ctx->shadow_map[i].m68k_addr, task);
             return ctx->shadow_map[i].m68k_addr;
         }
     ULONG m68k = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_PROCESS, 0); /* m68k Process size */
     if (!m68k) return 0;
     memset(ctx->mem + m68k, 0, M68K_SIZEOF_PROCESS);
-    shadow_register(ctx, m68k, task, layout->shadow_type);
+    /* a Process that is not in the registry could not keep what belongs
+       to it, and one whose port is not there could not be sent a message:
+       then there is none, as when there is no memory for it */
+    if (!shadow_register(ctx, m68k, task, layout->shadow_type))
+    {
+        M68KEmu_HeapFree(ctx, m68k, M68K_SIZEOF_PROCESS);
+        return 0;
+    }
+    if (task->tc_Node.ln_Type == NT_PROCESS)
+    {
+        const struct M68KStructLayout *port = shadow_find_layout("MsgPort");
+
+        if (!port || !shadow_register(ctx, m68k + M68K_PR_MSGPORT, &((struct Process *)task)->pr_MsgPort,
+                                      port->shadow_type))
+        {
+            shadow_remove(ctx, m68k);
+            M68KEmu_HeapFree(ctx, m68k, M68K_SIZEOF_PROCESS);
+            return 0;
+        }
+    }
     shadow_sync(ctx, layout, m68k, task);
     m68k_task_stack(ctx, m68k, task);
+    m68k_process_streams(ctx, m68k, task);
     if (task->tc_Node.ln_Type == NT_PROCESS)
     {
         struct Process *proc = (struct Process *)task;
-        shadow_register(ctx, m68k + M68K_PR_MSGPORT, &proc->pr_MsgPort, shadow_find_layout("MsgPort")->shadow_type);
         if (proc->pr_CLI)
         {
             ULONG m68k_cli = M68KEmu_HeapAlloc(ctx, M68K_SIZEOF_CLI, 0);
@@ -400,8 +526,9 @@ static IPTR thunk_exec_TypeOfMem(struct M68KEmuContext *ctx, void *cpu)
 
 
 /* Helper: translate m68k format args (big-endian packed 32-bit) to native IPTR array */
-static IPTR *translate_fmt_args(struct M68KEmuContext *ctx, const char *fmt, ULONG m68k_args, int *out_count)
+static IPTR *translate_fmt_args(struct M68KEmuContext *ctx, const char *fmt, ULONG m68k_args, int *out_count, ULONG *out_used)
 {
+    *out_used = 0;
     if (!fmt || !m68k_args) { *out_count = 0; return NULL; }
     int nargs = 0;
     for (const char *f = fmt; *f; f++)
@@ -411,11 +538,12 @@ static IPTR *translate_fmt_args(struct M68KEmuContext *ctx, const char *fmt, ULO
     IPTR *native = (IPTR *)AllocMem(nargs * sizeof(IPTR), MEMF_CLEAR);
     if (!native) { *out_count = 0; return NULL; }
 
-    UBYTE *src = (UBYTE *)m68k_to_host(ctx, m68k_args);
+    UBYTE *src = (UBYTE *)m68k_to_host(ctx, m68k_args), *start = src;
     int ai = 0;
     for (const char *f = fmt; *f && ai < nargs; f++) {
         if (*f != '%') continue;
         f++;
+        if (*f == '%') continue;
         while (*f == '-' || *f == '+' || *f == ' ' || *f == '0' || (*f >= '1' && *f <= '9') || *f == '.') f++;
         int is_long = 0;
         if (*f == 'l') { is_long = 1; f++; }
@@ -437,6 +565,7 @@ static IPTR *translate_fmt_args(struct M68KEmuContext *ctx, const char *fmt, ULO
         }
     }
     *out_count = nargs;
+    *out_used = src - start;
     return native;
 }
 
@@ -520,56 +649,122 @@ APTR m68k_to_native_fmt_stream(struct M68KEmuContext *ctx, const char *fmt, ULON
     return stream;
 }
 
-/* -522: RawDoFmt(A0=fmt, A1=dataStream, A2=putProc, A3=putData) -> D0=result */
-static IPTR thunk_exec_RawDoFmt(struct M68KEmuContext *ctx, void *cpu)
+/* The formatted text goes through the program's PutChProc, a 68k routine
+   called with D0=char and A3=putData, the terminating NUL included: a stub
+   in the program's memory loops over the text after the thunk.  The text
+   is in a block of the program's memory, its size first, that the stub
+   frees: A0 is the block, D0 the result the caller gets */
+static ULONG fmt_stub(struct M68KEmuContext *ctx)
 {
-    const char *fmt = (const char *)THUNK_PTR(0);
-    ULONG m68k_args = THUNK_A(1);
-    UBYTE *putData = (UBYTE *)THUNK_PTR(3);
-
-    if (!fmt) return 0;
-
-    int n = 0;
-    IPTR *args = m68k_args ? translate_fmt_args(ctx, fmt, m68k_args, &n) : NULL;
-
-    char buf[1024];
-    char *out = buf;
-    const char *f = fmt;
-    int ai = 0;
-    while (*f && (out - buf) < 1020)
+    static const UWORD code[] =
     {
-        if (*f == '%')
+        0x48E7, 0x303C,                 /* movem.l d2-d3/a2-a5,-(sp) */
+        0x2600,                         /* move.l d0,d3             */
+        0x2A48,                         /* movea.l a0,a5            */
+        0x49ED, 0x0004,                 /* lea 4(a5),a4             */
+        0x7000,                         /* loop: moveq #0,d0        */
+        0x101C,                         /* move.b (a4)+,d0          */
+        0x2400,                         /* move.l d0,d2             */
+        0x4E92,                         /* jsr (a2)                 */
+        0x4A82,                         /* tst.l d2                 */
+        0x66F4,                         /* bne.b loop               */
+        0x2015,                         /* move.l (a5),d0           */
+        0x224D,                         /* movea.l a5,a1            */
+        0x2C78, 0x0004,                 /* movea.l 4.w,a6           */
+        0x4EAE, 0xFF2E,                 /* jsr FreeMem(a6)          */
+        0x2003,                         /* move.l d3,d0             */
+        0x4CDF, 0x3C0C,                 /* movem.l (sp)+,d2-d3/a2-a5 */
+        0x4E75                          /* rts                      */
+    };
+    ULONG s = ctx->fmt_stub, i;
+
+    if (s)
+        return s;
+    if (!(s = M68KEmu_HeapAlloc(ctx, sizeof(code), MEMF_CLEAR)))
+        return 0;
+    for (i = 0; i < sizeof(code) / sizeof(code[0]); i++)
+        m68k_write16(ctx, s + i * 2, code[i]);
+    ctx->fmt_stub = s;
+    return s;
+}
+
+/* The text of fmt with its arguments, written to out when it fits in room;
+   returns its length */
+static ULONG fmt_text(const char *fmt, IPTR *args, int n, char *out, ULONG room)
+{
+    const char *f = fmt;
+    ULONG len = 0;
+    int ai = 0;
+
+    while (*f)
+    {
+        if (*f == '%' && f[1] != '%')
         {
-            /* Capture the full specifier into spec[] */
             const char *start = f++;
+            char spec[32], *dst;
+            int slen, r;
+
             while (*f == '-' || *f == '+' || *f == ' ' || *f == '0' ||
                    (*f >= '1' && *f <= '9') || *f == '.') f++;
             if (*f == 'l') f++;
             if (*f) f++;
-            char spec[32];
-            int slen = f - start;
+            slen = f - start;
             if (slen >= (int)sizeof(spec)) slen = (int)sizeof(spec) - 1;
             memcpy(spec, start, slen);
             spec[slen] = 0;
-
-            if (ai < n)
-                out += snprintf(out, 1020 - (out - buf), spec, args[ai++]);
-            else
-                out += snprintf(out, 1020 - (out - buf), "%s", spec);
+            dst = out && len < room ? out + len : NULL;
+            r = ai < n ? snprintf(dst, dst ? room - len : 0, spec, args[ai++])
+                       : snprintf(dst, dst ? room - len : 0, "%s", spec);
+            if (r > 0) len += r;
         }
         else
         {
-            *out++ = *f++;
+            if (out && len + 1 < room) out[len] = *f;
+            len++;
+            f += *f == '%' ? 2 : 1;
         }
     }
-    *out = 0;
+    if (out && room) out[len < room ? len : room - 1] = 0;
+    return len;
+}
 
+/* -522: RawDoFmt(A0=fmt, A1=dataStream, A2=putProc, A3=putData) -> D0=next data */
+static IPTR thunk_exec_RawDoFmt(struct M68KEmuContext *ctx, void *cpu)
+{
+    const char *fmt = (const char *)THUNK_PTR(0);
+    ULONG m68k_args = THUNK_A(1), putProc = THUNK_A(2), used = 0, len, blk, stub;
+    UBYTE *putData = (UBYTE *)THUNK_PTR(3);
+    IPTR *args;
+    char *buf;
+    int n = 0;
+
+    if (!fmt) return 0;
+    args = m68k_args ? translate_fmt_args(ctx, fmt, m68k_args, &n, &used) : NULL;
+    len = fmt_text(fmt, args, n, NULL, 0);
+    if ((buf = AllocMem(len + 1, MEMF_ANY)))
+        fmt_text(fmt, args, n, buf, len + 1);
     if (args) FreeMem(args, n * sizeof(IPTR));
+    if (!buf) return 0;
 
-    if (putData)
-        memcpy(putData, buf, out - buf + 1);
+    if (putProc)
+    {
+        if (m68k_in_mem(ctx, putProc, 2) && (stub = fmt_stub(ctx)) &&
+            (blk = M68KEmu_HeapAlloc(ctx, len + 5, 0)))
+        {
+            struct M68KTaskState *ts = m68k_ts(ctx);
 
-    return (IPTR)(out - buf);
+            m68k_write32(ctx, blk, len + 5);
+            memcpy(ctx->mem + blk + 4, buf, len + 1);
+            ts->tail_pc = stub;
+            ts->tail_d0 = m68k_args + used;
+            ts->tail_a0 = blk;
+            ts->tail_a6 = THUNK_A(6);
+        }
+    }
+    else if (putData)
+        memcpy(putData, buf, len + 1);
+    FreeMem(buf, len + 1);
+    return m68k_args + used;
 }
 
 /* The program's semaphores live in its memory and work between its tasks
@@ -750,6 +945,8 @@ static IPTR thunk_exec_AvailMem(struct M68KEmuContext *ctx, void *cpu)
 ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type)
 {
     if (ctx->num_shadows < M68KEMU_MAX_SHADOWS) {
+        /* a slot that a removal vacated carries nothing over */
+        memset(&ctx->shadow_map[ctx->num_shadows], 0, sizeof(ctx->shadow_map[0]));
         ctx->shadow_map[ctx->num_shadows].m68k_addr = m68k_addr;
         ctx->shadow_map[ctx->num_shadows].native_ptr = native;
         ctx->shadow_map[ctx->num_shadows].type = type;
@@ -1247,9 +1444,18 @@ static IPTR thunk_exec_WaitPort(struct M68KEmuContext *ctx, void *cpu)
     if (port)
     {
         struct Message *m;
-        m68k_gil_release(ctx);
-        m = WaitPort(port);
-        m68k_gil_obtain(ctx);
+        if (port->mp_SigTask == FindTask(NULL) && port->mp_Flags == PA_SIGNAL)
+        {
+            while (IsListEmpty(&port->mp_MsgList))
+                m68k_wait_sigs(ctx, 1UL << port->mp_SigBit);
+            m = (struct Message *)port->mp_MsgList.lh_Head;
+        }
+        else
+        {
+            m68k_gil_release(ctx);
+            m = WaitPort(port);
+            m68k_gil_obtain(ctx);
+        }
         if (ctx->trace_calls) bug("[m68kemu] WaitPort: woke with %p (sigbit %d task %p)\n", m, port->mp_SigBit, port->mp_SigTask);
         return m ? (IPTR)mp : 0;        /* non-zero; the program then calls GetMsg */
     }
@@ -1402,13 +1608,10 @@ static IPTR thunk_exec_PutMsg_m(struct M68KEmuContext *ctx, void *cpu)
 /* exec -318: Wait(D0=signalSet): the program's other tasks run meanwhile */
 static IPTR thunk_exec_Wait_m(struct M68KEmuContext *ctx, void *cpu)
 {
-    ULONG sigs = THUNK_D(0), r;
+    ULONG sigs = THUNK_D(0);
 
     window_flags_in(ctx);
-    m68k_gil_release(ctx);
-    r = Wait(sigs);
-    m68k_gil_obtain(ctx);
-    return r;
+    return m68k_wait_sigs(ctx, sigs);
 }
 
 /* ── DOS notification: the request the handler sees is a native copy ──
@@ -1796,6 +1999,7 @@ const struct M68KThunkEntry m68kemu_thunks_exec[] = {
     { 552, thunk_exec_OpenLibrary },
     { 408, thunk_exec_OldOpenLibrary },
     { 498, thunk_exec_OpenResource },
+    { 180, thunk_exec_Cause },
     { 168, thunk_exec_AddIntServer },
     { 174, thunk_exec_RemIntServer },
     { 414, thunk_exec_CloseLibrary },
@@ -1909,6 +2113,89 @@ static IPTR thunk_dos_Seek(struct M68KEmuContext *ctx, void *cpu)
     return (IPTR)Seek(fh, pos, mode);
 }
 
+/* Argument strings belong to the emulated Process of the task that calls,
+   not to its native host and not to the program's first Process: a process
+   the program started has its own, as FindTask(NULL) shows it. Guest code
+   can change pr_Arguments directly as well as through SetArgStr. */
+static ULONG m68k_argument_field(struct M68KEmuContext *ctx)
+{
+    ULONG proc = m68k_process_of(ctx, FindTask(NULL));
+
+    return m68k_in_mem(ctx, proc, M68K_PR_ARGUMENTS + 4)
+        ? proc + M68K_PR_ARGUMENTS : 0;
+}
+
+static BOOL m68k_argument_string(struct M68KEmuContext *ctx, ULONG addr)
+{
+    return !addr || (m68k_in_mem(ctx, addr, 1) &&
+        memchr(ctx->mem + addr, 0, ctx->mem_size - addr) != NULL);
+}
+
+/* -534: GetArgStr() -> D0=current guest argument string */
+static IPTR thunk_dos_GetArgStr_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG field = m68k_argument_field(ctx), addr;
+
+    (void)cpu;
+    if (!field)
+    {
+        SetIoErr(ERROR_BAD_NUMBER);
+        return 0;
+    }
+    addr = m68k_read32(ctx, field);
+    if (!m68k_argument_string(ctx, addr))
+    {
+        SetIoErr(ERROR_BAD_NUMBER);
+        return 0;
+    }
+    return addr;
+}
+
+/* -540: SetArgStr(D1=string) -> D0=old guest string; NULL is legal. */
+static IPTR thunk_dos_SetArgStr_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG field = m68k_argument_field(ctx), addr = THUNK_D(1), old;
+
+    if (!field || !m68k_write_allowed(ctx, field) ||
+        !m68k_argument_string(ctx, addr))
+    {
+        SetIoErr(ERROR_BAD_NUMBER);
+        return 0;
+    }
+    old = m68k_read32(ctx, field);
+    if (!m68k_argument_string(ctx, old))
+    {
+        SetIoErr(ERROR_BAD_NUMBER);
+        return 0;
+    }
+    m68k_write32(ctx, field, addr);
+    /* The startup registers and native ReadArgs source keep their lifetime. */
+    return old;
+}
+
+/* -294: SelectInput(D1=fh) and -300: SelectOutput(D1=fh) -> D0=the stream
+   before. The native Process changes its stream, and the program's own
+   Process shows the choice at once (m68k_process_stream_selected). */
+static IPTR thunk_dos_SelectInput_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Task *me = FindTask(NULL);
+    BPTR stream = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR old = SelectInput(stream);
+
+    m68k_process_stream_selected(ctx, m68k_process_of(ctx, me), me, 0, stream);
+    return (IPTR)m68k_bptr_out(ctx, old);
+}
+
+static IPTR thunk_dos_SelectOutput_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Task *me = FindTask(NULL);
+    BPTR stream = m68k_bptr_in(ctx, THUNK_D(1));
+    BPTR old = SelectOutput(stream);
+
+    m68k_process_stream_selected(ctx, m68k_process_of(ctx, me), me, 1, stream);
+    return (IPTR)m68k_bptr_out(ctx, old);
+}
+
 /* -132: IoErr() -> D0=result */
 static IPTR thunk_dos_IoErr(struct M68KEmuContext *ctx, void *cpu)
 {
@@ -1969,7 +2256,7 @@ static IPTR thunk_dos_FPuts(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_dos_Delay(struct M68KEmuContext *ctx, void *cpu)
 {
     window_flags_in(ctx);
-    Delay((ULONG)THUNK_D(1));
+    m68k_delay_ticks(ctx, (ULONG)THUNK_D(1));
     return 0;
 }
 
@@ -2472,10 +2759,12 @@ static IPTR thunk_dos_ExNext(struct M68KEmuContext *ctx, void *cpu)
 }
 
 /* ExAll with the program's ExAllControl (16 bytes in its memory, a native
-   one behind it, shadow type 35) and its buffer, filled with ExAllData in
+   one behind it, shadow type 18) and its buffer, filled with ExAllData in
    68k layout: ed_Next 0, ed_Name 4, ed_Type 8, ed_Size 12, ed_Prot 16,
-   ed_Days 20, ed_Mins 24, ed_Ticks 28, ed_Comment 32, ed_OwnerUID/GID 36 */
-#define SHADOW_EXALL 35
+   ed_Days 20, ed_Mins 24, ed_Ticks 28, ed_Comment 32, ed_OwnerUID/GID 36.
+   The tag is one of those below the generated layouts': it was 35, the
+   number of the BitMap layout, which FreeBitMap() tells its bitmaps by. */
+#define SHADOW_EXALL 18
 
 static ULONG exall_control_new(struct M68KEmuContext *ctx)
 {
@@ -2817,9 +3106,7 @@ static IPTR thunk_dos_Delay_m(struct M68KEmuContext *ctx, void *cpu)
     ULONG ticks = THUNK_D(1);
 
     window_flags_in(ctx);
-    m68k_gil_release(ctx);
-    Delay(ticks);
-    m68k_gil_obtain(ctx);
+    m68k_delay_ticks(ctx, ticks);
     return 0;
 }
 
@@ -3159,6 +3446,10 @@ static IPTR thunk_dos_StrToDate_m(struct M68KEmuContext *ctx, void *cpu)
 }
 
 const struct M68KThunkEntry m68kemu_thunks_dos[] = {
+    { 534, thunk_dos_GetArgStr_m },
+    { 540, thunk_dos_SetArgStr_m },
+    { 294, thunk_dos_SelectInput_m },
+    { 300, thunk_dos_SelectOutput_m },
     { 192, thunk_dos_DateStamp_m },
     { 816, thunk_dos_StrToLong_m },
     { 738, thunk_dos_CompareDates_m },
@@ -3598,6 +3889,19 @@ static void translate_intuitext(struct M68KEmuContext *ctx, ULONG m68k_it,
     native->LeftEdge  = (WORD)m68k_read16(ctx, m68k_it + M68K_IT_LEFTEDGE);
     native->TopEdge   = (WORD)m68k_read16(ctx, m68k_it + M68K_IT_TOPEDGE);
     native->ITextFont = NULL;
+    ULONG m68k_ta = m68k_read32(ctx, m68k_it + M68K_IT_ITEXTFONT);
+    if (m68k_ta && m68k_in_mem(ctx, m68k_ta, M68K_SIZEOF_TEXTATTR) && m68k_read32(ctx, m68k_ta + M68K_TA_NAME))
+    {
+        struct TextAttr *ta = (struct TextAttr *)AllocMem(sizeof(struct TextAttr), MEMF_CLEAR);
+        if (ta)
+        {
+            ta->ta_Name  = (STRPTR)m68k_to_host(ctx, m68k_read32(ctx, m68k_ta + M68K_TA_NAME));
+            ta->ta_YSize = m68k_read16(ctx, m68k_ta + M68K_TA_YSIZE);
+            ta->ta_Style = ctx->mem[m68k_ta + M68K_TA_STYLE];
+            ta->ta_Flags = ctx->mem[m68k_ta + M68K_TA_FLAGS];
+            native->ITextFont = ta;
+        }
+    }
     ULONG m68k_text = m68k_read32(ctx, m68k_it + M68K_IT_ITEXT);
     native->IText     = m68k_text ? (STRPTR)m68k_to_host(ctx, m68k_text) : NULL;
     ULONG m68k_next = m68k_read32(ctx, m68k_it + M68K_IT_NEXTTEXT);
@@ -3611,7 +3915,14 @@ static void translate_intuitext(struct M68KEmuContext *ctx, ULONG m68k_it,
 static void free_intuitext_chain(struct IntuiText *it)
 {
     struct IntuiText *n;
-    for (n = it->NextText; n; ) { struct IntuiText *tmp = n->NextText; FreeMem(n, sizeof(struct IntuiText)); n = tmp; }
+    if (it->ITextFont) FreeMem(it->ITextFont, sizeof(struct TextAttr));
+    for (n = it->NextText; n; )
+    {
+        struct IntuiText *tmp = n->NextText;
+        if (n->ITextFont) FreeMem(n->ITextFont, sizeof(struct TextAttr));
+        FreeMem(n, sizeof(struct IntuiText));
+        n = tmp;
+    }
 }
 
 /* intuition -348: AutoRequest(A0=win, A1=body, A2=posText, A3=negText, D0-D3) */
@@ -3627,6 +3938,8 @@ static IPTR thunk_intuition_AutoRequest(struct M68KEmuContext *ctx, void *cpu)
     BOOL result = AutoRequest(win, m_body ? &body : NULL, m_pos ? &pos : NULL, m_neg ? &neg : NULL,
                               THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3));
     if (m_body) free_intuitext_chain(&body);
+    if (m_pos) free_intuitext_chain(&pos);
+    if (m_neg) free_intuitext_chain(&neg);
     return (IPTR)result;
 }
 
@@ -3933,6 +4246,20 @@ static IPTR thunk_gfx_ScrollRaster(struct M68KEmuContext *ctx, void *cpu)
 }
 
 /* ── Intuition manual thunks (shadow struct) ── */
+
+/* -330: IntuiTextLength(A0=itext) -> D0=width */
+static IPTR thunk_intuition_IntuiTextLength(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG m68k_it = THUNK_A(0);
+    struct IntuiText it;
+    LONG w;
+    if (!m68k_it) return 0;
+    memset(&it, 0, sizeof(it));
+    translate_intuitext(ctx, m68k_it, &it, 1);
+    w = IntuiTextLength(&it);
+    free_intuitext_chain(&it);
+    return (IPTR)(ULONG)w;
+}
 
 /* -216: PrintIText(A0=rp, A1=itext, D0=left, D1=top) */
 static IPTR thunk_intuition_PrintIText(struct M68KEmuContext *ctx, void *cpu)
@@ -5459,6 +5786,7 @@ const struct M68KThunkEntry m68kemu_thunks_intuition_manual[] = {
     { 186, thunk_intuition_OnGadget_t },
     { 174, thunk_intuition_OffGadget_t },
     { 216, thunk_intuition_PrintIText },
+    { 330, thunk_intuition_IntuiTextLength },
     { 114, thunk_intuition_DrawImage },
     { 108, thunk_intuition_DrawBorder },
     { 204, thunk_intuition_OpenWindow },
@@ -5833,8 +6161,42 @@ static IPTR thunk_gfx_BltTemplate_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_gfx_AllocBitMap_m(struct M68KEmuContext *ctx, void *cpu)
 {
     struct BitMap scratch, *friend = m68k_bitmap_in(ctx, THUNK_A(0), &scratch);
+    struct BitMap *bitmap;
+    ULONG result;
 
-    return (IPTR)AllocBitMap(THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), friend);
+    bitmap = AllocBitMap(THUNK_D(0), THUNK_D(1), THUNK_D(2), THUNK_D(3), friend);
+    if (!bitmap)
+        return 0;
+    /* As in the generated thunk, return a guest struct, not a native pointer. */
+    result = shadow_create_by_name(ctx, "BitMap", bitmap);
+    if (!result)
+        FreeBitMap(bitmap);
+    return result;
+}
+
+/* -924: FreeBitMap(A0=bm): what AllocBitMap() above gave the program, and
+   nothing else. The guest BitMap leaves the registry and the program's
+   memory together with its native bitmap. NULL, a handle, a screen's
+   bitmap, a BitMap in the program's own memory and an address freed before
+   are not the program's to free here, and are not passed on. */
+static IPTR thunk_gfx_FreeBitMap_m(struct M68KEmuContext *ctx, void *cpu)
+{
+    const struct M68KStructLayout *layout = shadow_find_layout("BitMap");
+    ULONG mb = THUNK_A(0);
+
+    for (UWORD i = 0; mb && layout && i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == mb)
+        {
+            if (ctx->shadow_map[i].type == layout->shadow_type)
+            {
+                struct BitMap *bitmap = (struct BitMap *)ctx->shadow_map[i].native_ptr;
+
+                shadow_destroy(ctx, layout, mb);
+                FreeBitMap(bitmap);
+            }
+            break;
+        }
+    return 0;
 }
 
 /* ── calls whose arguments point at small structures or arrays in the
@@ -6708,7 +7070,10 @@ static IPTR thunk_gfx_BltBitMap_m(struct M68KEmuContext *ctx, void *cpu)
 static IPTR thunk_gfx_WaitTOF_m(struct M68KEmuContext *ctx, void *cpu)
 {
     window_flags_in(ctx);
-    WaitTOF();
+    if (m68k_cia_armed(ctx))
+        m68k_delay_ticks(ctx, 1);
+    else
+        WaitTOF();
     return 0;
 }
 
@@ -6744,6 +7109,7 @@ const struct M68KThunkEntry m68kemu_thunks_graphics_manual[] = {
     { 390, thunk_gfx_InitBitMap_m },
     { 36,  thunk_gfx_BltTemplate_m },
     { 918, thunk_gfx_AllocBitMap_m },
+    { 924, thunk_gfx_FreeBitMap_m },
     { 882, thunk_gfx_LoadRGB32 },
     { 240, thunk_gfx_Move },
     { 60,  thunk_gfx_Text },

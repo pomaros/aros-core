@@ -26,6 +26,14 @@
 struct signal_func_data;
 struct __stdc_memctx;
 
+struct StdCErrnoState {
+    int error; /* accessor returns this cell through the native task slot */
+    ULONG references;
+    ULONG owner_id;
+    BOOL task_owned;
+};
+struct StdCErrnoState *__stdc_unbound_errno(BOOL create);
+
 struct StdCIntBase
 {
     struct StdCBase             StdCBase;
@@ -89,7 +97,11 @@ struct StdCIntBase
     /* __stdc_startup.c: the task whose stack exit_jmpbuf belongs to, and
        how exit() ends any other task (__stdc_set_taskexit()) */
     struct Task                 *startup_task;
-    void                        (*taskexit)(int);};
+    void                        (*taskexit)(int);
+
+    /* Last resort during library initialization or allocation failure. */
+    int                         fallback_errno;
+};
 
 /* Make a distinction between exit() and abort() */
 #define ABNORMAL_EXIT 0x00000001

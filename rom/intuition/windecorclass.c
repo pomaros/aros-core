@@ -50,17 +50,6 @@
 #define DEFSIZE_WIDTH  14
 #define DEFSIZE_HEIGHT 14
 
-#define HSPACING 3
-#define VSPACING 3
-/* Ralph Schmidt
- * heuristics for smaller arrows used in apps
- * like filer
- */
-#define HSPACING_MIDDLE 2
-#define VSPACING_MIDDLE 2
-#define HSPACING_SMALL 1
-#define VSPACING_SMALL 1
-
 #define DRI(dri) ((struct DrawInfo *)(dri))
 
 /**************************************************************************************************/
@@ -69,43 +58,19 @@
 
 IPTR WinDecorClass__OM_NEW(Class *cl, Object *obj, struct opSet *msg)
 {
-    struct IntuitionBase *IntuitionBase = (struct IntuitionBase *)cl->cl_UserData;
-    struct Library *UtilityBase = GetPrivIBase(IntuitionBase)->UtilityBase;
-    struct windecor_data *data;
-
-    obj = (Object *)DoSuperMethodA(cl, obj, (Msg)msg);
-    if (obj)
-    {
-        data = INST_DATA(cl, obj);
-        data->userbuffersize = (ULONG) GetTagData(WDA_UserBuffer, 0, msg->ops_AttrList);
-    }
-
-    return (IPTR)obj;
+    return decor_om_new(cl, obj, msg, WDA_UserBuffer);
 }
 
 /**************************************************************************************************/
 
 IPTR WinDecorClass__OM_GET(Class *cl, Object *obj, struct opGet *msg)
 {
-    struct windecor_data *data = INST_DATA(cl, obj);
-
-    switch(msg->opg_AttrID)
+    if (msg->opg_AttrID == WDA_PreparedScaleWindow)
     {
-        case WDA_PreparedScaleWindow:
-            *msg->opg_Storage = OCLASS(obj) == cl;
-            break;
-        case WDA_UserBuffer:
-        *msg->opg_Storage = (IPTR) data->userbuffersize;
-        break;
-    case WDA_TrueColorOnly:
-        *msg->opg_Storage = FALSE;
-        break;
-
-    default:
-        return DoSuperMethodA(cl, obj, (Msg)msg);
+        *msg->opg_Storage = OCLASS(obj) == cl;
+        return TRUE;
     }
-
-    return 1;
+    return decor_om_get(cl, obj, msg, WDA_UserBuffer, WDA_TrueColorOnly);
 }
     
 
@@ -272,6 +237,7 @@ IPTR WinDecorClass__WDM_DRAW_SYSIMAGE(Class *cl, Object *obj, struct wdpDrawSysI
     LONG                        bottom = top + height - 1;
     LONG                        h_spacing, v_spacing;
     UWORD                       frameh, framev;
+    UWORD                       hspacing, vspacing;
 
     getintframesizes(IntuitionBase, &frameh, &framev);
 
@@ -280,40 +246,68 @@ IPTR WinDecorClass__WDM_DRAW_SYSIMAGE(Class *cl, Object *obj, struct wdpDrawSysI
     switch(msg->wdp_Which)
     {
     case MUIIMAGE:
-    {
-        renderimageframe(rp, CLOSEIMAGE, state, pens, left, top, width, height, IntuitionBase);
-        /* no code yet */
-        break;
-    }
     case POPUPIMAGE:
+    case ICONIFYIMAGE:
+    case CLOSEIMAGE:
+    case ZOOMIMAGE:
+    case DEPTHIMAGE:
+    case SIZEIMAGE:
+    case LEFTIMAGE:
+    case UPIMAGE:
+    case RIGHTIMAGE:
+    case DOWNIMAGE:
+        break;
+
+    default:
+        return FALSE;
+    }
+
+    /* The arrow spacing depends on the size of the whole image */
+    getarrowspacing(width, height, &hspacing, &vspacing);
+
+    /* The frame only depends on the image type for the four arrows */
+    renderimageframe(rp, msg->wdp_Which, state, pens, left, top, width, height, IntuitionBase);
+
+    if ((msg->wdp_Which == MUIIMAGE) || (msg->wdp_Which == POPUPIMAGE))
     {
-        renderimageframe(rp, CLOSEIMAGE, state, pens, left, top, width, height, IntuitionBase);
-        /* code should be added later */
+        /* no code yet */
+        return TRUE;
+    }
+
+    left++;
+    top++;
+    width -= (frameh << 1);
+    height -= (framev << 1);
+
+    switch(msg->wdp_Which)
+    {
+    case ICONIFYIMAGE:
+    case CLOSEIMAGE:
+    case ZOOMIMAGE:
+        right = left + width - 1;
+        bottom = top + height - 1;
+        break;
+
+    default:
+        right--;
+        bottom--;
         break;
     }
-    case ICONIFYIMAGE:
+
+    /* Clear background into correct color */
+    SetAPen(rp, getbgpen(state, pens));
+    RectFill(rp, left, top, right, bottom);
+
+    switch(msg->wdp_Which)
     {
-        UWORD  bg;
+    case ICONIFYIMAGE:
+    case ZOOMIMAGE:
+    {
         WORD   h_spacing;
         WORD   v_spacing;
 
-        renderimageframe(rp, ICONIFYIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        right = left + width - 1;
-        bottom = top + height - 1 ;
         h_spacing = width / 6;
         v_spacing = height / 6;
-
-        bg = getbgpen(state, pens);
-
-        /* Clear background into correct color */
-        SetAPen(rp, bg);
-        RectFill(rp, left, top, right, bottom);
 
         left += h_spacing;
         right -= h_spacing;
@@ -328,7 +322,10 @@ IPTR WinDecorClass__WDM_DRAW_SYSIMAGE(Class *cl, Object *obj, struct wdpDrawSysI
         RectFill(rp, left + 1, top + 1, right - 1, bottom - 1);
 
         right = left + (right - left + 1) / 2;
-        top = top + (bottom - top + 1) / 2;
+        if (msg->wdp_Which == ICONIFYIMAGE)
+            top = top + (bottom - top + 1) / 2;
+        else
+            bottom = top + (bottom - top + 1) / 2;
 
         if (right - left <  4) right = left + 4;
 
@@ -345,21 +342,11 @@ IPTR WinDecorClass__WDM_DRAW_SYSIMAGE(Class *cl, Object *obj, struct wdpDrawSysI
         RectFill(rp,left, top, right, bottom);
         break;
     }
+
     case CLOSEIMAGE:
     {
-        renderimageframe(rp, CLOSEIMAGE, state, pens, left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        right = left + width - 1;
-        bottom = top + height - 1;
         h_spacing = width * 4 / 10;
         v_spacing = height * 3 / 10;
-
-        SetAPen(rp, getbgpen(state, pens));
-        RectFill(rp, left, top, right, bottom);
 
         left += h_spacing;
         right -= h_spacing;
@@ -380,160 +367,21 @@ IPTR WinDecorClass__WDM_DRAW_SYSIMAGE(Class *cl, Object *obj, struct wdpDrawSysI
         break;
     }
 
-    case ZOOMIMAGE:
-    {
-        UWORD  bg;
-        WORD   h_spacing;
-        WORD   v_spacing;
-
-        renderimageframe(rp, ZOOMIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        right = left + width - 1;
-        bottom = top + height - 1 ;
-        h_spacing = width / 6;
-        v_spacing = height / 6;
-
-        bg = getbgpen(state, pens);
-
-        /* Clear background into correct color */
-        SetAPen(rp, bg);
-        RectFill(rp, left, top, right, bottom);
-
-        left += h_spacing;
-        right -= h_spacing;
-        top += v_spacing;
-        bottom -= v_spacing;
-
-        SetAPen(rp, pens[SHADOWPEN]);
-        RectFill(rp, left, top, right, bottom);
-
-        SetAPen(rp, pens[(state == IDS_SELECTED) ? SHINEPEN :
-                            (state == IDS_NORMAL) ? FILLPEN : BACKGROUNDPEN]);
-        RectFill(rp, left + 1, top + 1, right - 1, bottom - 1);
-
-        right = left + (right - left + 1) / 2;
-        bottom = top + (bottom - top + 1) / 2;
-
-        if (right - left <  4) right = left + 4;
-
-        SetAPen(rp, pens[SHADOWPEN]);
-        RectFill(rp, left, top, right, bottom);
-
-        left += 2;
-        right -= 2;
-        top += 1;
-        bottom -= 1;
-
-        SetAPen(rp, pens[(state == IDS_SELECTED) ? FILLPEN :
-                            (state == IDS_NORMAL) ? SHINEPEN : BACKGROUNDPEN]);
-        RectFill(rp,left, top, right, bottom);
-        break;
-    }
-
     case DEPTHIMAGE:
-    {
-        UWORD  bg;
-        WORD   h_spacing;
-        WORD   v_spacing;
-
-        renderimageframe(rp, DEPTHIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        right--;
-        bottom--;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        h_spacing = width / 6;
-        v_spacing = height / 6;
-
-        bg = getbgpen(state, pens);
-
-        /* Clear background into correct color */
-        SetAPen(rp, bg);
-        RectFill(rp, left, top, right, bottom);
-
-        /* Draw a image of two partly overlapped tiny windows,
-        */
-        left += h_spacing;
-        top  += v_spacing;
-
-        width  -= h_spacing * 2;
-        height -= v_spacing * 2;
-
-        right  = left + width  - 1;
-        bottom = top  + height - 1;
-
-        /* Render top left window  */
-        SetAPen(rp, pens[SHADOWPEN]);
-        drawrect(rp
-                 , left
-                 , top
-                 , right - (width / 3 )
-                 , bottom - (height / 3)
-                 , IntuitionBase);
-
-        /* Fill top left window (inside of the frame above) */
-        if ((state != IDS_INACTIVENORMAL))
-        {
-            SetAPen(rp, pens[BACKGROUNDPEN]);
-            RectFill(rp, left + 1, top + 1,
-                 right - (width / 3) - 1, bottom - (height / 3) - 1);
-        }
-
-        /* Render bottom right window  */
-        SetAPen(rp, pens[SHADOWPEN]);
-        drawrect(rp, left + (width / 3), top + (height / 3),
-                 right, bottom, IntuitionBase);
-
-        /* Fill bottom right window (inside of the frame above) */
-        SetAPen(rp, pens[(state == IDS_INACTIVENORMAL) ? BACKGROUNDPEN : SHINEPEN]);
-        RectFill(rp, left + (width / 3) + 1, top + (height / 3) + 1,
-                 right - 1, bottom - 1);
-
-        if (state == IDS_SELECTED)
-        {
-            /* Re-Render top left window  */
-
-            SetAPen(rp, pens[SHADOWPEN]);
-            drawrect(rp, left, top,
-                 right - (width / 3 ), bottom - (height / 3), IntuitionBase);
-        }
+        drawdepthwindows(rp, pens, state, FALSE, left, top, width, height, IntuitionBase);
         break;
-    }
 
     case SIZEIMAGE:
     {
-        UWORD  bg;
         WORD   h_spacing;
         WORD   v_spacing;
         WORD   x, y;
 
-        renderimageframe(rp, SIZEIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        right--;
-        bottom--;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
         h_spacing = width  / 5;
         v_spacing = height / 5;
 
-        bg = getbgpen(state, pens);
-
-        /* Clear background into correct color */
-        SetAPen(rp, bg);
-        RectFill(rp, left, top, right, bottom);
-
         /* A triangle image */
+
         left += h_spacing;
         top  += v_spacing;
 
@@ -564,241 +412,10 @@ IPTR WinDecorClass__WDM_DRAW_SYSIMAGE(Class *cl, Object *obj, struct wdpDrawSysI
         break;
     }
 
-    case LEFTIMAGE:
-    {
-        UWORD hspacing,vspacing;
-        WORD  cy, i;
-
-        hspacing = HSPACING;
-        vspacing = VSPACING;
-
-        if (width <= 12)
-            hspacing = HSPACING_MIDDLE;
-
-        if (width <= 10)
-            hspacing = HSPACING_SMALL;
-
-        if (height <= 12)
-            vspacing = VSPACING_MIDDLE;
-
-        if (height <= 10)
-            vspacing = VSPACING_SMALL;
-
-        renderimageframe(rp, LEFTIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        right--;
-        bottom--;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        SetAPen(rp, getbgpen(state, pens));
-        RectFill(rp, left, top, right, bottom);
-
-        left += hspacing;
-        top += vspacing;
-        width -= hspacing * 2;
-        height -= vspacing * 2;
-
-        right = left + width - 1;
-        bottom = top + height - 1;
-
-        cy = (height + 1) / 2;
-
-        SetAPen(rp, pens[SHADOWPEN]);
-
-        for(i = 0; i < cy; i++)
-        {
-            RectFill(rp, left + (cy - i - 1) * width / cy,
-                     top + i,
-                     right - i * width / cy / 2,
-                     top + i);
-            RectFill(rp, left + (cy - i - 1) * width / cy,
-                     bottom - i,
-                     right - i * width / cy / 2,
-                     bottom - i);
-        }
+    default:    /* LEFTIMAGE, UPIMAGE, RIGHTIMAGE, DOWNIMAGE */
+        drawarrowimage(rp, msg->wdp_Which, pens[SHADOWPEN], left + hspacing, top + vspacing,
+                       width - hspacing * 2, height - vspacing * 2, IntuitionBase);
         break;
-    }
-
-    case UPIMAGE:
-    {
-        UWORD hspacing,vspacing;
-        WORD  cx, i;
-
-        hspacing = HSPACING;
-        vspacing = VSPACING;
-
-        if (width <= 12)
-            hspacing = HSPACING_MIDDLE;
-    
-        if (width <= 10)
-            hspacing = HSPACING_SMALL;
-
-        if (height <= 12)
-            vspacing = VSPACING_MIDDLE;
-    
-        if (height <= 10)
-            vspacing = VSPACING_SMALL;
-
-        renderimageframe(rp, UPIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        right--;
-        bottom--;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        SetAPen(rp, getbgpen(state, pens));
-        RectFill(rp, left, top, right, bottom);
-
-        left += hspacing;
-        top += vspacing;
-        width -= hspacing * 2;
-        height -= vspacing * 2;
-
-        right = left + width - 1;
-        bottom = top + height - 1;
-
-        cx = (width + 1) / 2;
-
-        SetAPen(rp, pens[SHADOWPEN]);
-
-        for(i = 0; i < cx; i++)
-        {
-            RectFill(rp, left + i,
-                     top + (cx - i - 1) * height / cx,
-                     left + i,
-                     bottom - i * height / cx / 2);
-            RectFill(rp, right - i,
-                     top + (cx - i - 1) * height / cx,
-                     right - i,
-                     bottom - i * height / cx / 2);
-        }
-
-        break;
-    }
-
-    case RIGHTIMAGE:
-    {
-        UWORD hspacing,vspacing;
-        WORD  cy, i;
-
-        hspacing = HSPACING;
-        vspacing = VSPACING;
-
-        if (width <= 12)
-            hspacing = HSPACING_MIDDLE;
-
-        if (width <= 10)
-            hspacing = HSPACING_SMALL;
-
-        if (height <= 12)
-            vspacing = VSPACING_MIDDLE;
-
-        if (height <= 10)
-            vspacing = VSPACING_SMALL;
-
-        renderimageframe(rp, RIGHTIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        right--;
-        bottom--;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        SetAPen(rp, getbgpen(state, pens));
-        RectFill(rp, left, top, right, bottom);
-
-        left += hspacing;
-        top += vspacing;
-        width -= hspacing * 2;
-        height -= vspacing * 2;
-
-        right = left + width - 1;
-        bottom = top + height - 1;
-
-        cy = (height + 1) / 2;
-
-        SetAPen(rp, pens[SHADOWPEN]);
-
-        for(i = 0; i < cy; i++)
-        {
-            RectFill(rp, left + i * width / cy / 2,
-                     top + i,
-                     right - (cy - i - 1) * width / cy,
-                     top + i);
-            RectFill(rp, left + i * width / cy / 2,
-                     bottom - i,
-                     right - (cy - i - 1) * width / cy,
-                     bottom - i);
-        }
-        break;
-    }
-
-    case DOWNIMAGE:
-    {
-        UWORD hspacing,vspacing;
-        WORD  cx, i;
-
-        hspacing = HSPACING;
-        vspacing = VSPACING;
-
-        if (width <= 12)
-            hspacing = HSPACING_MIDDLE;
-
-        if (width <= 10)
-            hspacing = HSPACING_SMALL;
-
-        if (height <= 12)
-            vspacing = VSPACING_MIDDLE;
-
-        if (height <= 10)
-            vspacing = VSPACING_SMALL;
-
-        renderimageframe(rp, DOWNIMAGE, state, pens,
-                         left, top, width, height, IntuitionBase);
-        left++;
-        top++;
-        right--;
-        bottom--;
-        width -= (frameh << 1);
-        height -= (framev << 1);
-
-        SetAPen(rp, getbgpen(state, pens));
-        RectFill(rp, left, top, right, bottom);
-
-        left += hspacing;
-        top += vspacing;
-        width -= hspacing * 2;
-        height -= vspacing * 2;
-
-        right = left + width - 1;
-        bottom = top + height - 1;
-
-        cx = (width + 1) / 2;
-
-        SetAPen(rp, pens[SHADOWPEN]);
-
-        for(i = 0; i < cx; i++)
-        {
-            RectFill(rp, left + i,
-                     top + i * height / cx / 2,
-                     left + i,
-                     bottom - (cx - i - 1) * height / cx);
-            RectFill(rp, right - i,
-                     top + i * height / cx / 2,
-                     right -  i,
-                     bottom - (cx - i - 1) * height / cx);
-        }
-        break;
-    }
-
-    default:
-        return FALSE;
     }
 
     return TRUE;
@@ -900,43 +517,47 @@ IPTR WinDecorClass__WDM_DRAW_WINBORDER(Class *cl, Object *obj, struct wdpDrawWin
     UWORD                *pens = DRI(msg->wdp_Dri)->dri_Pens;
     LONG                  left, right;
     LONG unit = (WindowFrameScale(window) + 50) / 100;
+    /* The window's size and border sizes do not change while it is drawn */
+    WORD                  width = window->Width, height = window->Height;
+    BYTE                  borderleft = window->BorderLeft, bordertop = window->BorderTop;
+    BYTE                  borderright = window->BorderRight, borderbottom = window->BorderBottom;
 
     SetDrMd(rp, JAM1);
     SetAPen(rp, pens[SHINEPEN]);
 
-    if (window->BorderTop > 0)
+    if (bordertop > 0)
     {
         /* Outer shine edge on top side */
 
-        CheckRectFill(rp, 0, 0, window->Width - 1, unit - 1, IntuitionBase);
+        CheckRectFill(rp, 0, 0, width - 1, unit - 1, IntuitionBase);
     }
 
     if (!(msg->wdp_Flags & WDF_DWB_TOP_ONLY))
     {
-        if (window->BorderLeft > 0)
+        if (borderleft > 0)
         {
             /* Outer shine edge on left side */
 
-            CheckRectFill(rp, 0, 0, unit - 1, window->Height - 1, IntuitionBase);
+            CheckRectFill(rp, 0, 0, unit - 1, height - 1, IntuitionBase);
         }
 
-        if (window->BorderRight > unit)
+        if (borderright > unit)
         {
             /* Inner shine edge on right side */
 
             CheckRectFill(rp,
-                      window->Width - window->BorderRight, window->BorderTop,
-                          window->Width - window->BorderRight + unit - 1, window->Height - window->BorderBottom + unit - 1,
+                      width - borderright, bordertop,
+                          width - borderright + unit - 1, height - borderbottom + unit - 1,
                           IntuitionBase);
         }
 
-        if (window->BorderBottom > unit)
+        if (borderbottom > unit)
         {
             /* Inner shine edge on bottom side */
 
             CheckRectFill(rp,
-                          window->BorderLeft, window->Height - window->BorderBottom,
-                          window->Width - window->BorderRight + unit - 1, window->Height - window->BorderBottom + unit - 1,
+                          borderleft, height - borderbottom,
+                          width - borderright + unit - 1, height - borderbottom + unit - 1,
                           IntuitionBase);
         }
     }
@@ -945,73 +566,73 @@ IPTR WinDecorClass__WDM_DRAW_WINBORDER(Class *cl, Object *obj, struct wdpDrawWin
 
     if (!(msg->wdp_Flags & WDF_DWB_TOP_ONLY))
     {
-        if (window->BorderRight > 0)
+        if (borderright > 0)
         {
             /* Outer shadow edge on right side */
 
-            CheckRectFill(rp, window->Width - unit, unit,
-                      window->Width - 1, window->Height - 1, IntuitionBase);
+            CheckRectFill(rp, width - unit, unit,
+                      width - 1, height - 1, IntuitionBase);
         }
 
-        if (window->BorderBottom > 0)
+        if (borderbottom > 0)
         {
             /* Outer shadow edge on bottom side */
 
-            CheckRectFill(rp, unit, window->Height - unit,
-                  window->Width - 1, window->Height - 1, IntuitionBase);
+            CheckRectFill(rp, unit, height - unit,
+                  width - 1, height - 1, IntuitionBase);
         }
 
-        if (window->BorderLeft > unit)
+        if (borderleft > unit)
         {
             /* Inner shadow edge on left side */
 
-            CheckRectFill(rp, window->BorderLeft - unit, window->BorderTop - unit,
-                      window->BorderLeft - 1, window->Height - window->BorderBottom + unit - 1,
+            CheckRectFill(rp, borderleft - unit, bordertop - unit,
+                      borderleft - 1, height - borderbottom + unit - 1,
                       IntuitionBase);
         }
     }
 
-    if (window->BorderTop > unit)
+    if (bordertop > unit)
     {
         /* Inner shadow edge on top side */
 
-        CheckRectFill(rp, window->BorderLeft - unit, window->BorderTop - unit,
-                      window->Width - window->BorderRight + unit - 1, window->BorderTop - 1,
+        CheckRectFill(rp, borderleft - unit, bordertop - unit,
+                      width - borderright + unit - 1, bordertop - 1,
                       IntuitionBase);
     }
 
     SetAPen(rp, pens[(window->Flags & WFLG_WINDOWACTIVE) ? FILLPEN : BACKGROUNDPEN]);
 
-    if (window->BorderTop > unit * 2)
+    if (bordertop > unit * 2)
     {
         /* Fill on top side */
 
-        CheckRectFill(rp, unit, unit, window->Width - unit - 1, window->BorderTop - unit - 1, IntuitionBase);
+        CheckRectFill(rp, unit, unit, width - unit - 1, bordertop - unit - 1, IntuitionBase);
     }
 
     if (!(msg->wdp_Flags & WDF_DWB_TOP_ONLY))
     {
-        if (window->BorderLeft > unit * 2)
+        if (borderleft > unit * 2)
         {
             /* Fill on left side */
 
-            CheckRectFill(rp, unit, unit, window->BorderLeft - unit - 1, window->Height - unit - 1, IntuitionBase);
+            CheckRectFill(rp, unit, unit, borderleft - unit - 1, height - unit - 1, IntuitionBase);
         }
 
-        if (window->BorderRight > unit * 2)
+        if (borderright > unit * 2)
         {
             /* Fill on right side */
 
-            CheckRectFill(rp, window->Width - window->BorderRight + unit, unit,
-                      window->Width - unit - 1, window->Height - unit - 1, IntuitionBase);
+            CheckRectFill(rp, width - borderright + unit, unit,
+                      width - unit - 1, height - unit - 1, IntuitionBase);
         }
 
-        if (window->BorderBottom > unit * 2)
+        if (borderbottom > unit * 2)
         {
             /* Fill on bottom side */
 
-            CheckRectFill(rp, unit, window->Height - window->BorderBottom + unit,
-                          window->Width - unit - 1, window->Height - unit - 1, IntuitionBase);
+            CheckRectFill(rp, unit, height - borderbottom + unit,
+                          width - unit - 1, height - unit - 1, IntuitionBase);
         }
     }
 
@@ -1022,15 +643,15 @@ IPTR WinDecorClass__WDM_DRAW_WINBORDER(Class *cl, Object *obj, struct wdpDrawWin
         /* Left edge of title area */
 
         SetAPen(rp, pens[SHINEPEN]);
-        CheckRectFill(rp, left, unit, left + unit - 1, window->BorderTop - unit - 1, IntuitionBase);
+        CheckRectFill(rp, left, unit, left + unit - 1, bordertop - unit - 1, IntuitionBase);
     }
 
-    if (right != window->Width - 1)
+    if (right != width - 1)
     {
         /* Right edges of title area */
 
         SetAPen(rp, pens[SHADOWPEN]);
-        CheckRectFill(rp, right - unit + 1, unit, right, window->BorderTop - unit - 1, IntuitionBase);
+        CheckRectFill(rp, right - unit + 1, unit, right, bordertop - unit - 1, IntuitionBase);
     }
 
     if (window->Title) INTERNAL_WDM_DRAW_WINTITLE(cl, obj, msg);

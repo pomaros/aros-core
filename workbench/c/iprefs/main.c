@@ -2,7 +2,7 @@
  * This file is distributed under the AROS Public License, version 1.1.
  */
 /*
-    Copyright (C) 1995-2020, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
         
     Desc: Iprefs
 */
@@ -292,10 +292,10 @@ static void PreparePatches(void)
 
     InitSemaphore(&sem->sem);
     sem->sem.ss_Link.ln_Name = sem->semname;
-    strcpy(sem->semname, IPREFS_SEM_NAME);
+    strcpy(sem->semname, IPREFS_SEMAPHORE_NAME);
 
     Forbid();
-    if(!(iprefssem = (struct IPrefsSem *)FindSemaphore(IPREFS_SEM_NAME)))
+    if(!(iprefssem = (struct IPrefsSem *)FindSemaphore(IPREFS_SEMAPHORE_NAME)))
     {
         iprefssem = sem;
         AddSemaphore(&iprefssem->sem);
@@ -368,7 +368,7 @@ static void HandleAll(void)
 
 
 int __nocommandline = 1;
-STRPTR __detached_name = IPREFS_SEM_NAME;
+STRPTR __detached_name = IPREFS_SEMAPHORE_NAME;
 
 int main(void)
 {
@@ -383,11 +383,14 @@ int main(void)
 
     /* Register first, then read explicitly: changes during the initial pass
        remain queued. Initial notification delivery has no synchronous order. */
+    ObtainSemaphore(&iprefssem->sem);
     oldwindowptr = myproc->pr_WindowPtr;
     myproc->pr_WindowPtr = (APTR)-1;
     ReadInitialPreferences();
     HandleNotify();
     myproc->pr_WindowPtr = oldwindowptr;
+
+    ReleaseSemaphore(&iprefssem->sem);
 
     /* The startup Shell may proceed to G4Ready only after initial prefs. */
     Detach();  // No more console I/O beyond this point.

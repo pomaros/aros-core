@@ -112,9 +112,9 @@
         Always returns 0. No error is reported.
 
     NOTES
-        On AROS, temporarily sets the calling Exec task's priority to -10
-        and then restores its previous priority. The call does not
-        guarantee that another task runs before it returns.
+        On AROS this yields through the scheduler at the task's current
+        priority. The call does not guarantee that another
+        task runs before it returns.
 
     SEE ALSO
         sched_get_priority_max(),
@@ -148,11 +148,22 @@
     if (KernelBase != NULL)
         KrnSwitch();
 #else
-    BYTE oldpri;
-    struct Task *task = FindTask(NULL);
+    /*
+     * A reschedule that keeps the task's priority. Lowering it to -10 and
+     * restoring it afterwards (the old way) left the task at -10 whenever a
+     * task of its old priority was ready: that one ran instead, and the
+     * restore never got the CPU back (two GL programs starved each other in
+     * turn, 2026-11-07). SetTaskPri() to the same priority does not
+     * reschedule, so the kernel is asked directly.
+     */
+    static APTR KernelBase;
 
-    oldpri = SetTaskPri(task, -10);
-    SetTaskPri(task, oldpri);
+    D(bug("%s()\n", __FUNCTION__));
+
+    if (!KernelBase)
+        KernelBase = OpenResource("kernel.resource");
+    if (KernelBase)
+        KrnSchedule();
 #endif
 
     return 0;

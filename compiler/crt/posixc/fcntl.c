@@ -36,6 +36,9 @@
                          file descriptor greater or equal to the operation
                          argument.
 
+        F_DUPFD_CLOEXEC (int) - As F_DUPFD, with FD_CLOEXEC set on the new
+                         file descriptor.
+
         F_GETFD (void) - Read the file descriptor flags
 
         F_SETFD (int)  - Set the file descriptor flags to value given in
@@ -74,6 +77,8 @@
         The return value of the function depends on the performed operation:
 
         F_DUPFD  - New duplicated file descriptor
+
+        F_DUPFD_CLOEXEC - New duplicated file descriptor
 
         F_GETFD  - File descriptor flags
 

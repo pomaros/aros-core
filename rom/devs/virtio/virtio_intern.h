@@ -200,6 +200,7 @@ struct virtio_queue {
     struct Task             *q_IOTask;
 
     struct SignalSemaphore  q_Lock;
+    struct List             q_Pending;
 };
 
 struct virtio_Controller
@@ -210,6 +211,7 @@ struct virtio_Controller
     struct Interrupt    ac_ResetHandler;
     device_t            ac_dev;
     OOP_Object          *ac_Bus;
+    char                ac_BusName[40];
     UWORD               ac_PCICommand;
     BOOL                ac_Activated;
 };
