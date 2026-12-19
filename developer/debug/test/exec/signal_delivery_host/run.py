@@ -26,6 +26,10 @@ equal = '(targetPri == thisTask->tc_Node.ln_Pri)'
 for needle in (publish, late, shortcut, terminal, equal):
     assert body.count(needle) == 1, needle
 assert callback.count('args[2] = 0;') == 1
+armed = '!__atomic_load_n(&iet->iet_WaitArmed, __ATOMIC_SEQ_CST) &&'
+except_bits = '!(task->tc_SigRecvd & task->tc_SigExcept);'
+for needle in (armed, except_bits):
+    assert callback.count(needle) == 1, needle
 variants = {'production': body,
             # Publish the bits only on the path that does not forward.
             'delayed-bits': body.replace(publish, 'pending = task->tc_SigRecvd;')
@@ -40,6 +44,15 @@ variants = {'production': body,
             'equal-wake-silent': body.replace(equal, '0')}
 callbacks = {name: callback for name in variants}
 callbacks['redeliver-cleared-bits'] = callback.replace('args[2] = 0;', 'args[2] = task->tc_SigRecvd;')
+# Interrupt a running task that is not about to wait.
+variants['interrupt-running'] = body
+callbacks['interrupt-running'] = callback.replace(armed, '0 &&')
+# Send nothing to a task that is about to wait.
+variants['skip-armed'] = body
+callbacks['skip-armed'] = callback.replace(armed, '')
+# Send nothing for exception bits.
+variants['skip-exception'] = body
+callbacks['skip-exception'] = callback.replace(except_bits, '1;')
 for name in variants:
     if name != 'production':
         assert (variants[name], callbacks[name]) != (body, callback), name
@@ -47,7 +60,10 @@ expected = {'delayed-bits': 'task.tc_SigRecvd == mask',
             'redeliver-cleared-bits': '!task.tc_SigRecvd && task.tc_State == TS_WAIT',
             'forward-pending': '!queued && task.tc_SigRecvd == (mask | other)',
             'forward-terminal': '!queued && task.tc_SigRecvd == mask',
-            'equal-wake-silent': 'preempted == 0 && switch_asked == 1'}
+            'equal-wake-silent': 'preempted == 0 && switch_asked == 1',
+            'interrupt-running': 'task.tc_SigRecvd == mask && !queued && !disables',
+            'skip-armed': 'queued == 1 && !disables',
+            'skip-exception': 'queued == 1 && task.tc_SigRecvd == mask && !(task.tc_Flags & TF_EXCEPT)'}
 rows = []
 for name, tested in variants.items():
     file = args.output / (name + '.c')

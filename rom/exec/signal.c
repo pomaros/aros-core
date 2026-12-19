@@ -80,6 +80,24 @@ AROS_UFH3(IPTR, signal_hook,
 }
 
 /*
+ * A task that runs on another CPU and is not in Wait() has nothing sent to
+ * it. Its bits are set, and it tests them before it can wait: Wait() says
+ * that it is about to (iet_WaitArmed) and then reads the bits, Signal() sets
+ * the bits and then reads that, with a full barrier in between on both
+ * sides, so one of the two sees the other. A call sent to such a task only
+ * interrupts it, and a task that many requests reach while it works spends
+ * its time in the handler. Exception bits are raised on the task's CPU, so
+ * those are sent.
+ */
+static inline BOOL signal_TargetBusy(struct Task *task)
+{
+    struct IntETask *iet = IntETask(task->tc_UnionETask.tc_ETask);
+
+    return !__atomic_load_n(&iet->iet_WaitArmed, __ATOMIC_SEQ_CST) &&
+           !(task->tc_SigRecvd & task->tc_SigExcept);
+}
+
+/*
  * Have a CPU that owns the task carry the Signal() out. The bits are in the
  * task already: the call that goes there adds none, it makes the test for
  * waking the task on the CPU that can tell. FALSE if that CPU turns out to
@@ -274,6 +292,13 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
             return;
         }
 
+        /* Running there, and not about to wait */
+        if ((state == TS_RUN) && signal_TargetBusy(task))
+        {
+            Enable();
+            return;
+        }
+
         if (signal_Forward(task, state, cpunum, SysBase))
         {
             Enable();
@@ -306,6 +331,12 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
         (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
         (IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuNumber != cpunum))
     {
+        if (signal_TargetBusy(task))
+        {
+            Enable();
+            return;
+        }
+
         if (signal_Forward(task, state, cpunum, SysBase))
         {
             Enable();

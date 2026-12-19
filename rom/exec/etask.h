@@ -98,6 +98,7 @@ struct IntETask
 #endif
     UBYTE               iet_FrozenState;        /* tc_State before FreezeTasks() stopped it  */
     UBYTE               iet_FreezeFlags;        /* IETF_FREEZE_*                             */
+    UBYTE               iet_WaitArmed;          /* in Wait(), between its test and its return */
 #ifdef DEBUG_ETASK
     STRPTR              iet_Me;
 #endif

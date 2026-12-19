@@ -15,7 +15,7 @@ typedef int BOOL;
 #define FALSE 0
 enum { TS_RUN, TS_WAIT, TS_READY, TS_INVALID, TS_REMOVED, TS_TOMBSTONED };
 enum { TF_EXCEPT = 1, EXECF_CPUAffinity = 1 };
-struct IntETask { int iet_CpuNumber; void *iet_CpuAffinity; };
+struct IntETask { int iet_CpuNumber; void *iet_CpuAffinity; unsigned char iet_WaitArmed; };
 struct Task {
     int tc_State;
     ULONG tc_SigRecvd, tc_SigWait, tc_SigExcept;
@@ -111,6 +111,7 @@ static void reset(struct Task *task, int state, ULONG recvd, ULONG wait, ULONG e
     task->tc_SigWait = wait;
     task->tc_SigExcept = except;
     task->tc_Flags = 0;
+    task->tc_UnionETask.tc_ETask->iet_WaitArmed = 0;
     queued = rescheduled = preempted = resched_task = switch_asked = 0;
 }
 
@@ -118,13 +119,20 @@ int main(void)
 {
     struct ExecBase sys = { EXECF_CPUAffinity };
     /* The target runs, or may run, on CPU 1 only; the sender is on CPU 0. */
-    struct IntETask et = { 1, (void *)2 };
+    struct IntETask et = { 1, (void *)2, 0 };
     struct Task task = { .tc_UnionETask.tc_ETask = &et, .tc_Node = { 0 } };
     const ULONG mask = 1UL << 7, other = 1UL << 9;
 
-    /* A remote RUN target: the bits are in the task when Signal() returns,
-     * and the owning CPU is asked to look. */
+    /* A remote RUN target that is not in Wait(): the bits are in the task
+     * when Signal() returns, and nothing interrupts it. */
     reset(&task, TS_RUN, 0, 0, 0);
+    Exec_Signal(&task, mask, &sys);
+    assert(task.tc_SigRecvd == mask && !queued && !disables);
+
+    /* The same in Wait(), between its test and the switch: the bits are in
+     * the task, and the owning CPU is asked to look. */
+    reset(&task, TS_RUN, 0, 0, 0);
+    et.iet_WaitArmed = 1;
     Exec_Signal(&task, mask, &sys);
     assert(task.tc_SigRecvd == mask);
     assert(queued == 1 && !disables);
@@ -135,6 +143,7 @@ int main(void)
     /* Bits that are all pending already: whoever set them has forwarded, so
      * nothing more is sent. */
     reset(&task, TS_RUN, mask | other, 0, 0);
+    et.iet_WaitArmed = 1;
     Exec_Signal(&task, mask, &sys);
     assert(!queued && task.tc_SigRecvd == (mask | other) && !disables);
 
@@ -188,6 +197,6 @@ int main(void)
     Exec_Signal(&task, mask, &sys);
     assert(!queued && task.tc_SigRecvd == mask && !disables);
 
-    puts("signal-delivery PASS: publication before forward, already-pending bits not forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks");
+    puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, already-pending bits not forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks");
     return 0;
 }

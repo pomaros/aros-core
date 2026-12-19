@@ -64,6 +64,9 @@
 
     struct Task *thisTask = GET_THIS_TASK;
     ULONG rcvd;
+#if defined(__AROSEXEC_SMP__)
+    struct IntETask *iet = GetIntETask(thisTask);
+#endif
 
     D(bug("[Exec] Wait(%08lX)\n", signalSet);)
     Disable();
@@ -77,7 +80,15 @@
          * state; we were made TS_RUN and now look at the bits. One of the
          * two must see the other's write, which takes a full barrier on
          * both sides.
+         *
+         * The same holds for iet_WaitArmed. It says that this task has
+         * tested its bits, or is about to, and may wait. A Signal() that
+         * finds a task running on another CPU and not armed sends nothing
+         * there: the task tests its bits before it can wait, and finds
+         * them. One that finds it armed sends the call that wakes it.
          */
+        if (iet)
+            __atomic_store_n(&iet->iet_WaitArmed, 1, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
         if (thisTask->tc_SigRecvd & signalSet)
@@ -125,6 +136,11 @@
         /* Restore TDNestCnt. */
         TDNESTCOUNT_SET(thisTask->tc_TDNestCnt);
     }
+#if defined(__AROSEXEC_SMP__)
+    /* No longer about to wait */
+    if (iet)
+        __atomic_store_n(&iet->iet_WaitArmed, 0, __ATOMIC_RELEASE);
+#endif
     /* Get active signals. */
     rcvd = (thisTask->tc_SigRecvd & signalSet);
 
