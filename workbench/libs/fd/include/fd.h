@@ -7,6 +7,10 @@
 */
 
 #include <exec/types.h>
+#include <exec/nodes.h>
+#include <aros/types/timeval_s.h>
+
+struct Task;
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,7 +23,65 @@ typedef UBYTE fd_owner_t;
 #define FD_OWNER_BSDSOCKET ((fd_owner_t)2)
 #define FD_OWNER_NATIVE_SOCKET ((fd_owner_t)3) /* task-independent sockets */
 #define FD_OWNER_BUFFER    ((fd_owner_t)5) /* retained native buffer */
+#define FD_OWNER_EVENT     ((fd_owner_t)6) /* event counter (eventfd) */
 #define FD_OWNER_MAX       ((fd_owner_t)16)   /* size of the owner-hooks table */
+
+/*
+    Readiness (version 54). The bits have the values of <poll.h>, so a
+    struct pollfd array can be handed over as it is.
+*/
+#define FD_POLLIN     0x0001
+#define FD_POLLPRI    0x0002
+#define FD_POLLOUT    0x0004
+#define FD_POLLERR    0x0008
+#define FD_POLLHUP    0x0010
+#define FD_POLLNVAL   0x0020
+#define FD_POLLRDNORM 0x0040
+#define FD_POLLRDBAND 0x0080
+#define FD_POLLWRNORM 0x0100
+#define FD_POLLWRBAND 0x0200
+
+/*
+    A notification a readiness provider arms for one FD_Poll() entry.
+
+    FD_Poll() fills in fpa_Task, fpa_Signals and fpa_Events and clears the
+    rest before it asks a provider to arm. The provider then makes sure that
+    any later change of the object's state that can concern fpa_Events, or
+    an error or hangup, does Signal(fpa_Task, fpa_Signals) at least once,
+    and sets fpa_Disarm. The readiness the hook returns must be computed
+    after the notification is in place (or under the lock the notifier
+    takes), so that no change can fall between the two. Signals are hints:
+    they may be spurious and may coalesce; FD_Poll() scans again.
+
+    FD_Poll() calls fpa_Disarm exactly once, from the polling task, before
+    it releases the entry. When fpa_Disarm returns the provider must no
+    longer signal the task or touch the structure. fpa_Node and
+    fpa_Private belong to the provider. A provider that cannot arm sets
+    fpa_Error to an errno value and leaves fpa_Disarm NULL; the wait then
+    fails with that error.
+*/
+struct fd_poll_arm
+{
+    struct MinNode fpa_Node;
+    struct Task *fpa_Task;
+    ULONG fpa_Signals;
+    UWORD fpa_Events;   /* FD_POLLIN, FD_POLLPRI and/or FD_POLLOUT */
+    UWORD fpa_Reserved;
+    LONG fpa_Error;
+    void (*fpa_Disarm)(struct fd_poll_arm *arm);
+    APTR fpa_Private[2];
+};
+
+/*
+    A readiness provider: scan the object, and arm a notification when arm
+    is not NULL. events holds only FD_POLLIN, FD_POLLPRI and FD_POLLOUT.
+    The result is the current state: any of those three bits the object
+    is ready for, plus FD_POLLERR and FD_POLLHUP whether asked or not.
+    FD_POLLHUP and FD_POLLOUT exclude each other. FD_POLLNVAL alone means
+    fd no longer leads to data (closed meanwhile); arm is then left
+    unarmed. It must not block.
+*/
+typedef UWORD (*fd_poll_fn)(APTR data, LONG fd, UWORD events, struct fd_poll_arm *arm);
 
 /*
     Per-owner operation hooks.  Each owner (posixc.library for filesystem
@@ -56,9 +118,13 @@ struct fd_hooks
        The hook reserves newfd with its owner in fd.library.  Returns 0 on
        success, -1 (with *perror) on failure. */
     LONG    (*fdh_dup)(APTR data, LONG fd, LONG newfd, LONG *perror);
+    /* Version 2: readiness, see fd_poll_fn. NULL when the owner cannot
+       report readiness; FD_Poll() then fails with EOPNOTSUPP rather than
+       inventing a state. */
+    fd_poll_fn fdh_poll;
 };
 
-#define FD_HOOKS_VERSION 1
+#define FD_HOOKS_VERSION 2
 
 /* An operation lease is zero-initialized, non-copyable and owned by one
    caller. Keep fd.library open until release. Its binding is coherent and
@@ -129,6 +195,64 @@ struct fd_buffer_range {
    until the last access. No address or active lease is returned on error. */
 LONG FD_AcquireBufferMapping(LONG fd, const struct fd_buffer_range *range,
                              struct fd_lease *lease, APTR *address);
+
+/*
+    Version 54. Wait until one of several descriptors is ready, the timeout
+    passes or one of the caller's signals arrives.
+
+    An entry with fd_Poll NULL names a registry descriptor: FD_Poll() leases
+    it for the whole call, so a concurrent close cannot redirect the wait to
+    another object; it does not cancel the wait either. A negative fd is
+    skipped (revents 0). A number that leads nowhere reports FD_POLLNVAL,
+    and the call then only scans the other entries once. An entry with
+    fd_Poll set names an object its caller resolved and keeps alive (a
+    C library's own descriptors); fd and fd_Object are passed to fd_Poll.
+
+    revents holds the requested bits that are ready (FD_POLLRDNORM and
+    FD_POLLWRNORM follow FD_POLLIN and FD_POLLOUT, FD_POLLRDBAND
+    follows FD_POLLPRI) plus FD_POLLERR, FD_POLLHUP and FD_POLLNVAL.
+
+    timeout NULL waits without limit; zero scans once. One deadline spans
+    all spurious wakes. The task sleeps in Exec Wait() on a signal of its
+    own, which every armed provider and the timer send; nothing polls.
+
+    signals, when not NULL, holds Exec signals that also end the wait, as
+    in WaitSelect(). On return it holds those that arrived (they are
+    cleared from the task); the entries are scanned once more first.
+
+    The result is an errno value, or 0 with *ready set to the number of
+    entries whose revents is not zero. EINVAL: bad arguments or more than
+    FD_POLL_MAX entries. EOPNOTSUPP: an owner without a readiness hook.
+    EAGAIN: the task has no free signal. ENOMEM.
+*/
+#define FD_POLL_MAX 65536
+struct fd_pollsource
+{
+    LONG fd_Fd;
+    UWORD fd_Events;
+    UWORD fd_Revents;
+    fd_poll_fn fd_Poll;
+    APTR fd_Object;
+};
+LONG FD_Poll(struct fd_pollsource *sources, ULONG count,
+             const struct timeval *timeout, ULONG *signals, LONG *ready);
+
+/*
+    Version 54. An event counter descriptor (Linux eventfd semantics). A read
+    of 8 bytes or more returns the counter and resets it to zero, or with
+    FD_EVENT_SEMAPHORE returns 1 and decrements it; a read of a zero counter
+    waits, or fails with EAGAIN when non-blocking. A write of an 8-byte
+    value adds it; it waits (EAGAIN) while the sum would pass
+    0xfffffffffffffffe, and the value ~0 is EINVAL. FD_POLLIN while the
+    counter is not zero, FD_POLLOUT while one more can be added. A write
+    from any task wakes every task polling for it at once.
+    F_SETFL O_NONBLOCK and FIONBIO change the open description (shared by
+    duplicates); FD_CLOEXEC belongs to each number.
+*/
+#define FD_EVENT_SEMAPHORE 0x1
+#define FD_EVENT_NONBLOCK  0x2
+#define FD_EVENT_CLOEXEC   0x4
+LONG FD_CreateEvent(ULONG initval, ULONG flags, LONG *outfd);
 
 LONG FD_Alloc(LONG startfd, fd_owner_t owner, APTR data, LONG *outfd);
 LONG FD_Reserve(LONG fd, fd_owner_t owner, APTR data);

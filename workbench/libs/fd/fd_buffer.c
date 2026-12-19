@@ -129,9 +129,18 @@ static LONG buffer_dup(APTR data, LONG fd, LONG newfd, LONG *error)
     return *error ? -1 : 0;
 }
 
+/* A buffer never makes its user wait: nothing is ever armed. */
+static UWORD buffer_poll(APTR data, LONG fd, UWORD events, struct fd_poll_arm *arm)
+{
+    struct buffer_binding *b = data;
+    (void)fd; (void)events; (void)arm;
+    return FD_POLLIN | (b->file->buffer.writable ? FD_POLLOUT : 0);
+}
+
 const struct fd_hooks fd_buffer_hooks = {
     .fdh_Version = FD_HOOKS_VERSION, .fdh_close = buffer_close,
-    .fdh_lseek = buffer_seek, .fdh_fcntl = buffer_fcntl, .fdh_dup = buffer_dup
+    .fdh_lseek = buffer_seek, .fdh_fcntl = buffer_fcntl, .fdh_dup = buffer_dup,
+    .fdh_poll = buffer_poll
 };
 
 static LONG export_buffer(struct fd_base *libBase, const struct fd_buffer *buffer,

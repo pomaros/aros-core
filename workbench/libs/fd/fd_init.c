@@ -24,6 +24,7 @@ static int FD_Init(LIBBASETYPEPTR LIBBASE)
     }
 
     LIBBASE->fd_OwnerHooks[FD_OWNER_BUFFER] = &fd_buffer_hooks;
+    LIBBASE->fd_OwnerHooks[FD_OWNER_EVENT] = &fd_event_hooks;
     return TRUE;
 }
 

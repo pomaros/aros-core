@@ -54,7 +54,8 @@
 {
     AROS_LIBFUNC_INIT
 
-    if (owner == FD_OWNER_NONE || owner >= FD_OWNER_MAX || owner == FD_OWNER_BUFFER)
+    if (owner == FD_OWNER_NONE || owner >= FD_OWNER_MAX || owner == FD_OWNER_BUFFER ||
+        owner == FD_OWNER_EVENT)
         return EINVAL;
 
     ObtainSemaphore(&FDBase->fd_Lock);

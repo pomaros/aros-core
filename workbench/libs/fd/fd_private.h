@@ -30,5 +30,6 @@ struct fd_base {
 };
 
 extern const struct fd_hooks fd_buffer_hooks;
+extern const struct fd_hooks fd_event_hooks;
 
 #endif /* FD_PRIVATE_H */
