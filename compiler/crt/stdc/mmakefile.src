@@ -912,9 +912,18 @@ USER_CPPFLAGS := \
         -Dlint '-D__FBSDID(x)='
 #USER_CPPFLAGS += -DDEBUG=1
 
+# The static subset carries no errno accessor. Its members that set errno
+# (strtod, strtof, powl, log10l) reference __stdc_geterrnoptr, which the
+# link resolves from -lstdc: the per-task cell of stdc.library, the same one
+# the program's own errno and every disk library use. A private cell here
+# would win the link (stdc.static comes first on hosted) and hide every
+# library error from the program. A freestanding link without -lstdc that
+# needs errno fails to link instead of writing an errno nobody reads.
+STDC_STATIC_COMMON := $(filter-out __stdc_geterrnoptr,$(STDC_LINKLIB_COMMON))
+
 #MM- core-linklibs : linklibs-stdc-static
 %build_linklib mmake=linklibs-stdc-static libname=stdc.static \
-    files="$(STDC_STATIC) $(STDC_LINKLIB_COMMON) $(STDC_CHAR_LIBSTUBS) $(STDC_WCHAR_LIBSTUBS)" objdir=$(GENDIR)/$(CURDIR)/static
+    files="$(STDC_STATIC) $(STDC_STATIC_COMMON) $(STDC_CHAR_LIBSTUBS) $(STDC_WCHAR_LIBSTUBS)" objdir=$(GENDIR)/$(CURDIR)/static
 
 #MM- linklibs-romhack : compiler-stdc
 # FIXME: The next romhack linklib is a temporary hack and has to be
