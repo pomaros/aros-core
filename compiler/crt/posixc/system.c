@@ -105,7 +105,8 @@ no_memory:
         string - Command string to execute, or NULL to check for shell support.
 
     RESULT
-        On success, returns the command's exit status.
+        On success, returns the command's wait status: WIFEXITED() is true
+        and WEXITSTATUS() gives the command's return code (its low 8 bits).
         On error, returns -1 and sets `errno` appropriately.
         If `string` is NULL, returns 1 (indicating a shell is available).
 
@@ -222,7 +223,8 @@ static int system_no_sh(const char *string, char **environment)
         errno = error ? __stdc_ioerr2errno((LONG)error) : EIO;
         goto done;
     }
-    ret = (int)result;
+    /* A wait status, as from the shell path */
+    ret = (int)((result & 0xff) << 8);
 done:
     saved_errno = errno;
     for (unsigned i = 0; i < 3; i++) if (files[i]) __releasefcb(files[i]);

@@ -19,7 +19,7 @@ int main()
         int status = -1;
         printf("I'm parent, I have a child with pid %d\n", (int) pid);
         waitpid(pid, &status, 0);
-        if (status != 1)
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 1)
             return RETURN_FAIL;
     }
     else if(pid == 0)
@@ -42,7 +42,7 @@ int main()
             int status = -1;
             printf("I'm parent, I have a second child with pid %d\n", (int) pid2);
             waitpid(pid2, &status, 0);
-            if (status != 2)
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 2)
                 return RETURN_FAIL;
         }
         else if(pid2 == 0)
@@ -61,7 +61,7 @@ int main()
             printf("I'm child, I have my child with pid2 %d\n", (int) pid2);
             int status = -1;
             waitpid(pid2, &status, 0);
-            if (status != 4)
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 4)
                 retval = RETURN_FAIL;
         }
         else if(pid2 == 0)

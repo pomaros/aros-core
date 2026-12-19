@@ -81,7 +81,7 @@ static void expect(pid_t pid, int options, pid_t result, int error, int called)
     int status = 777;
     assert(fixture_waitpid(pid,&status,options) == result);
     assert(!error || errno == error);
-    assert(status == (result > 0 ? 123 : 777));
+    assert(status == (result > 0 ? 123 << 8 : 777));
     assert(waits == called && frees == called && !locks && !forbidden);
 }
 int main(void)

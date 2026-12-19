@@ -26,7 +26,7 @@ int main()
         wait_pid = wait(&status);
         TEST((wait_pid == pid));
         printf("Child %d exited with exit status %d\n", (int) wait_pid, status);
-        TEST((status == EXIT_STATUS));
+        TEST((WIFEXITED(status) && WEXITSTATUS(status) == EXIT_STATUS));
     }
     else if(pid == 0)
     {
@@ -46,7 +46,7 @@ int main()
         wait_pid = wait(&status);
         TEST((wait_pid == pid));
         printf("Child %d exited with exit status %d\n", (int) wait_pid, status);
-        TEST((status == 0));
+        TEST((WIFEXITED(status) && WEXITSTATUS(status) == 0));
     }
     else if(pid == 0)
     {

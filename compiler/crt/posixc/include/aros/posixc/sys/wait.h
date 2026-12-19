@@ -17,13 +17,18 @@
 #define WCONTINUED      0x00000008
 /* NOTIMPL #define WNOWAIT */
 
-#define WEXITSTATUS(status)     (status & 0xff)
-#define WIFCONTINUED(status)    0
-#define WIFEXITED(status)       1
-#define WIFSIGNALED(status)     0
-#define WIFSTOPPED(status)      0
-#define WSTOPSIG(status)        0
-#define WTERMSIG(status)        0
+/* The usual Unix encoding: an exit code in bits 8-15, a terminating signal
+   in bits 0-6, 0x7f in the low byte for a stopped child, 0xffff for a
+   continued one. AROS processes only exit: waitpid() reports
+   (code & 0xff) << 8. */
+#define WEXITSTATUS(status)     (((status) >> 8) & 0xff)
+#define WIFCONTINUED(status)    ((status) == 0xffff)
+#define WIFEXITED(status)       (((status) & 0x7f) == 0)
+#define WIFSIGNALED(status)     (((status) & 0x7f) != 0 && ((status) & 0x7f) != 0x7f)
+#define WIFSTOPPED(status)      (((status) & 0xff) == 0x7f)
+#define WSTOPSIG(status)        WEXITSTATUS(status)
+#define WTERMSIG(status)        ((status) & 0x7f)
+#define WCOREDUMP(status)       ((status) & 0x80)
 
 /* NOTIMPL
 typedef enum {

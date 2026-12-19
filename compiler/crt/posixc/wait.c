@@ -1,5 +1,6 @@
 /*
     Copyright (C) 2004-2021, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026 John KNIPPER <code@jkn.me>.
 */
 
 #include <aros/debug.h>
@@ -56,10 +57,8 @@
         occurred, the global variable errno is set.
 
     NOTES
-        This function will work only for child processes notifying parent
-        process of their death, for example processes created by vfork() call.
-        If you want to use it for other processes, remember to set the
-        NP_NotifyOnDeath tag value to TRUE during child process creation.
+        Same as waitpid(-1, status, 0): see waitpid() for which children can
+        be waited for and how their status is encoded.
 
     EXAMPLE
 
@@ -69,38 +68,10 @@
         waitpid()
 
     INTERNALS
-        Since POSIX signals are not yet implemented, WIFSIGNALED, WIFSTOPPED
-        and WIFCONTINUED macros always return 0. WIFEXITED always returns 1.
-
-        The et_UniqueID field of the ETask structure is used as process id.
 
 ******************************************************************************/
 {
-    pid_t ret = -1;
-    struct ETask *et;
-
     D(bug("wait()\n"));
 
-    et = GetETask(FindTask(NULL));
-    if(!et)
-    {
-        /* only ETasks are fertile */
-        errno = ECHILD;
-        return -1;
-    }
-
-    et = (struct ETask *)ChildWait(0);
-    if (et != (struct ETask *)CHILD_NOTNEW)
-    {
-        if(status)
-        {
-            *status = et->et_Result1;
-        }
-        ret = et->et_UniqueID;
-        ChildFree(et->et_UniqueID);
-    }
-    else
-        errno = ECHILD;
-
-    return ret;
+    return waitpid(-1, status, 0);
 }

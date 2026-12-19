@@ -71,6 +71,10 @@
         If you want to use it for other processes, remember to set the
         NP_NotifyOnDeath tag value to TRUE during child process creation.
 
+        The status of a child that exited has WIFEXITED() true and
+        WEXITSTATUS() equal to the low eight bits of its return code
+        (RETURN_WARN, RETURN_ERROR and RETURN_FAIL are 5, 10 and 20).
+
     EXAMPLE
 
     BUGS
@@ -79,8 +83,8 @@
         wait()
 
     INTERNALS
-        Since POSIX signals are not yet implemented, WIFSIGNALED, WIFSTOPPED
-        and WIFCONTINUED macros always return 0. WIFEXITED always returns 1.
+        AROS cannot stop or kill a process, so every status reports an exit:
+        WIFSIGNALED, WIFSTOPPED and WIFCONTINUED are false.
 
         The et_UniqueID field of the ETask structure is used as process id.
 
@@ -135,7 +139,7 @@
     {
         if(status)
         {
-            *status = et->et_Result1;
+            *status = (int)((et->et_Result1 & 0xff) << 8);
         }
         ret = et->et_UniqueID;
         ChildFree(et->et_UniqueID);

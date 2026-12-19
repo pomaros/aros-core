@@ -16,7 +16,7 @@ int main()
     pid_t pid;
     pid_t wait_pid;
     int status;
-    char *argv[] = { "Delay", "50", NULL };
+    char *argv[] = { "Wait", "1", NULL };
     char *envp[] = { NULL };
 
     wait_pid = waitpid(666, NULL, 0);
@@ -31,7 +31,7 @@ int main()
         wait_pid = waitpid(pid, &status, 0);
         TEST((wait_pid == pid));
         printf("Child %d exited with exit status %d\n", (int) wait_pid, status);
-        TEST((status == EXIT_STATUS));
+        TEST((WIFEXITED(status) && WEXITSTATUS(status) == EXIT_STATUS));
     }
     else if(pid == 0)
     {
@@ -51,7 +51,7 @@ int main()
         wait_pid = waitpid(-1, &status, 0);
         TEST((wait_pid == pid));
         printf("Child %d exited with exit status %d\n", (int) wait_pid, status);
-        TEST((status == EXIT_STATUS));
+        TEST((WIFEXITED(status) && WEXITSTATUS(status) == EXIT_STATUS));
     }
     else if(pid == 0)
     {
@@ -73,7 +73,7 @@ int main()
             wait_pid = waitpid(-1, &status, 0);
         TEST((wait_pid == pid));
         printf("Child %d exited with exit status %d\n", (int) wait_pid, status);
-        TEST((status == EXIT_STATUS));
+        TEST((WIFEXITED(status) && WEXITSTATUS(status) == EXIT_STATUS));
     }
     else if(pid == 0)
     {
@@ -96,12 +96,12 @@ int main()
         wait_pid = waitpid(-1, &status, 0);
         TEST((wait_pid == pid));
         printf("Child %d exited with exit status %d\n", (int) wait_pid, status);
-        TEST((status == 0));
+        TEST((WIFEXITED(status) && WEXITSTATUS(status) == 0));
 
     }
     else if(pid == 0)
     {
-        execve("C:Delay", argv, envp);
+        execve("C:Wait", argv, envp);
         _exit(-1);
     }
     else
