@@ -33,6 +33,7 @@
 #include "__reclock.h"
 #include "__dos64.h"
 #include "__upath.h"
+#include "__posixc_children.h"
 
 static struct __fd_namespace *__fd_space(struct PosixCIntBase *base)
 {
@@ -734,10 +735,15 @@ struct __fd_namespace *__fd_namespace_capture(void)
     return __fd_namespace_retain(space) ? space : NULL;
 }
 
+static void finalize_namespace(struct __fd_namespace *space)
+{
+    __posixc_reclock_release_namespace(space);
+    __posixc_children_release_namespace(space);
+}
+
 void __fd_namespace_drop(struct __fd_namespace *space)
 {
-    __fd_namespace_release(space, dispose_descriptor,
-                           __posixc_reclock_release_namespace);
+    __fd_namespace_release(space, dispose_descriptor, finalize_namespace);
 }
 
 static void stderrlogic(struct Process *me, fcb *fcb)

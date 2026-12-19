@@ -63,6 +63,15 @@ static IPTR ChildWait(ULONG id)
     return (IPTR)e;
 }
 static void ChildFree(ULONG id) { assert(id == 41 || id == 42); frees++; }
+/* No posix_spawn() children here: waitpid() falls through to Exec's. */
+typedef int BOOL;
+#define FALSE 0
+#define TRUE 1
+#define SIGF_CHILD (1UL << 16)
+static ULONG SetSignal(ULONG n, ULONG m) { (void)n; (void)m; return 0; }
+static pid_t __posixc_children_wait(pid_t pid, int *status, ULONG also, BOOL block, BOOL *running)
+{ (void)pid; (void)status; (void)also; (void)block; *running = FALSE; return 0; }
+static int __posixc_exit_status(long code) { return (int)((code & 0xff) << 8); }
 #include "waitpid-production.c"
 static void reset(void)
 {

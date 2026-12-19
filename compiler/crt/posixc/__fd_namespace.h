@@ -7,6 +7,7 @@
 
 struct _fdesc;
 struct Library;
+struct __posixc_children;
 /* No creator Task, Process, library base, or private allocation pool is
  * borrowed. Each attached runtime owns a reference. A pre-creation admission
  * must retain its reference before publishing the context to a new Task. */
@@ -17,6 +18,7 @@ struct __fd_namespace {
     int slots;
     struct _fdesc **array;
     struct Library *registry;
+    struct __posixc_children *children; /* posix_spawn() children, lazily */
 };
 struct __fd_namespace *__fd_namespace_create(ULONG process_id);
 BOOL __fd_namespace_retain(struct __fd_namespace *space);

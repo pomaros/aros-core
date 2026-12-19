@@ -1,0 +1,80 @@
+/*
+    Copyright (C) 2026 John KNIPPER <code@jkn.me>.
+    Licensed under the AROS Public License (APL), Version 1.1.
+
+    POSIX.1-2008 function posix_spawn().
+*/
+
+#include "__spawn.h"
+
+/*****************************************************************************
+
+    NAME */
+#include <spawn.h>
+
+        int posix_spawn(
+
+/*  SYNOPSIS */
+        pid_t *__restrict pid,
+        const char *__restrict path,
+        const posix_spawn_file_actions_t *file_actions,
+        const posix_spawnattr_t *__restrict attrp,
+        char *const argv[__restrict],
+        char *const envp[__restrict])
+
+/*  FUNCTION
+        Starts the program path as a new process, with the arguments argv and
+        the environment envp, and stores its process id in *pid. The child gets
+        a copy of the caller's descriptors (descriptors marked FD_CLOEXEC are
+        closed before the program runs), its current directory, umask,
+        credentials and signal mask. The file actions are then applied in order
+        in the child, followed by the attributes.
+
+        posix_spawn() returns once the program has been found and loaded. Every
+        failure up to that point, including a missing or non-executable program,
+        is its return value; no child is left behind then.
+
+    INPUTS
+        pid - where the child's process id is stored, or NULL
+        path - the program
+        file_actions - descriptor and directory changes for the child, or NULL
+        attrp - spawn attributes, or NULL
+        argv - the arguments, argv[0] being the program name, NULL terminated
+        envp - the environment, NULL terminated; NULL keeps the caller's
+
+    RESULT
+        0 on success, else an error number (errno is not changed): EINVAL,
+        ENOENT, EACCES, ENOEXEC, ENOMEM, EBADF and others from the file actions,
+        ENOTSUP for an attribute flag that cannot be honoured, EAGAIN when no
+        process can be created, ENOSYS when the caller is not a DOS Process.
+
+    NOTES
+        Any thread of a program may spawn, several at the same time. The child
+        is waited for with waitpid() from any thread of the program; its exit
+        status has WIFEXITED() true and WEXITSTATUS() equal to the low eight bits
+        of the program's return code.
+
+        Honoured flags: POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETSIGMASK and
+        POSIX_SPAWN_SETSIGDEF (a new program starts with every signal at its
+        default action). POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSID,
+        POSIX_SPAWN_SETSCHEDPARAM and POSIX_SPAWN_SETSCHEDULER fail with ENOTSUP:
+        AROS has no process groups or sessions and no scheduling policy for a
+        process.
+
+        The program gets the larger of the caller's stack, the caller's CLI
+        stack and 1 MB.
+
+    EXAMPLE
+
+    BUGS
+
+    SEE ALSO
+        posix_spawnp(), posix_spawn_file_actions_init(), posix_spawnattr_init(),
+        waitpid(), kill()
+
+    INTERNALS
+
+******************************************************************************/
+{
+    return __posix_spawn(pid, path, 0, file_actions, attrp, argv, envp);
+} /* posix_spawn() */

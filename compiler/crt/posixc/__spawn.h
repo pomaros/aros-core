@@ -1,0 +1,36 @@
+/* Copyright (C) 2026 John KNIPPER <code@jkn.me>
+ * Distributed under the AROS Public License 1.1. */
+#ifndef POSIXC_SPAWN_H
+#define POSIXC_SPAWN_H
+#include <spawn.h>
+
+/* One posix_spawn_file_actions_t entry, applied in order by the child. */
+enum {
+    __SPAWN_CLOSE,
+    __SPAWN_DUP2,
+    __SPAWN_OPEN,
+    __SPAWN_CHDIR,
+    __SPAWN_FCHDIR
+};
+
+struct __posix_spawn_action {
+    struct __posix_spawn_action *next;
+    int kind;
+    int fd;      /* the descriptor acted upon (CLOSE, DUP2 target, OPEN, FCHDIR) */
+    int source;  /* DUP2 */
+    int oflag;   /* OPEN */
+    mode_t mode; /* OPEN */
+    char path[]; /* OPEN, CHDIR */
+};
+
+/* The flags posix_spawn() honours; setflags() accepts all POSIX ones. */
+#define __SPAWN_HONOURED (POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETSIGDEF | \
+                          POSIX_SPAWN_SETSIGMASK)
+#define __SPAWN_KNOWN    (__SPAWN_HONOURED | POSIX_SPAWN_SETPGROUP | \
+                          POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER | \
+                          POSIX_SPAWN_SETSID)
+
+int __posix_spawn(pid_t *pid, const char *path, int search,
+    const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr,
+    char *const argv[], char *const envp[]);
+#endif

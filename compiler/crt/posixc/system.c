@@ -24,6 +24,7 @@
 #include "__upath.h"
 #include "__cwd_runtime.h"
 #include "__posixc_env.h"
+#include "__posixc_children.h"
 
 static int system_sh(const char *string, char **environment);
 static int system_no_sh(const char *string, char **environment);
@@ -224,7 +225,7 @@ static int system_no_sh(const char *string, char **environment)
         goto done;
     }
     /* A wait status, as from the shell path */
-    ret = (int)((result & 0xff) << 8);
+    ret = __posixc_exit_status((LONG)result);
 done:
     saved_errno = errno;
     for (unsigned i = 0; i < 3; i++) if (files[i]) __releasefcb(files[i]);

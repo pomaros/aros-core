@@ -11,6 +11,8 @@
 
 #include <errno.h>
 
+#include "__posixc_children.h"
+
 /*****************************************************************************
 
     NAME */
@@ -66,10 +68,10 @@
         occurred, the global variable errno is set.
 
     NOTES
-        This function will work only for child processes notifying parent
-        process of their death, for example processes created by vfork() call.
-        If you want to use it for other processes, remember to set the
-        NP_NotifyOnDeath tag value to TRUE during child process creation.
+        A child started with posix_spawn() can be waited for by any thread of
+        the program that started it. A child of vfork() can only be waited
+        for by the Task that called vfork(); this also holds for any Exec
+        child created with NP_NotifyOnDeath set to TRUE.
 
         The status of a child that exited has WIFEXITED() true and
         WEXITSTATUS() equal to the low eight bits of its return code
@@ -87,6 +89,8 @@
         WIFSIGNALED, WIFSTOPPED and WIFCONTINUED are false.
 
         The et_UniqueID field of the ETask structure is used as process id.
+        Spawned children are kept in a list shared by the program's threads
+        (__posixc_children.c); vfork() children are Exec children.
 
 ******************************************************************************/
 {
@@ -94,6 +98,7 @@
     ULONG tid = pid;
     pid_t ret = -1;
     ULONG child_status;
+    BOOL running;
 
     D(bug("waitpid(%d, %p, %d)\n", pid, status, options));
 
@@ -121,7 +126,36 @@
         errno = EINVAL;
         return -1;
     }
-    
+
+    /* Spawned children first, from any thread of the program. A wildcard
+       wait that has running spawned children also takes an Exec child that
+       exits first; SIGF_CHILD then ends the wait as well. */
+    for (;;)
+    {
+        ULONG also = 0;
+
+        ret = __posixc_children_wait(pid, status, 0, FALSE, &running);
+        if (ret > 0)
+            return ret;
+        if (!running)
+            break;
+        if (pid == -1)
+        {
+            SetSignal(0, SIGF_CHILD);
+            child_status = ChildStatus(0);
+            if (child_status == CHILD_EXITED)
+                break;
+            if (child_status == CHILD_ACTIVE)
+                also = SIGF_CHILD;
+        }
+        if (options & WNOHANG)
+            return 0;
+        ret = __posixc_children_wait(pid, status, also, TRUE, &running);
+        if (ret > 0)
+            return ret;
+    }
+    ret = -1;
+
     /* Exec snapshots both active and exited children under their native
        locks. Do not inspect its message list from the C runtime. */
     child_status = ChildStatus(tid);
@@ -139,7 +173,7 @@
     {
         if(status)
         {
-            *status = (int)((et->et_Result1 & 0xff) << 8);
+            *status = __posixc_exit_status(et->et_Result1);
         }
         ret = et->et_UniqueID;
         ChildFree(et->et_UniqueID);
