@@ -124,6 +124,8 @@ struct fd_hooks
     fd_poll_fn fdh_poll;
 };
 
+/* Versions only append members. A consumer accepts any version >= 1 and
+   reads a member only when fdh_Version says it is there. */
 #define FD_HOOKS_VERSION 2
 
 /* An operation lease is zero-initialized, non-copyable and owned by one

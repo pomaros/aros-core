@@ -1047,7 +1047,10 @@ SIPTR __fdhook(int fd, int operation, IPTR a, IPTR b, IPTR c, LONG *error)
     }
     hooks = lease.hooks;
     *error = EBADF;
-    if (!hooks || hooks->fdh_Version!=FD_HOOKS_VERSION) {
+    /* Every hook used here exists since version 1; later versions only
+       append members, so an owner built against an older or newer
+       <libraries/fd.h> keeps working. */
+    if (!hooks || hooks->fdh_Version < 1) {
         FD_Release(&lease);CloseLibrary(FDBase);return -1;
     }
     if (lease.owner != FD_OWNER_POSIXC) switch (operation) {
