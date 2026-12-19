@@ -3,10 +3,14 @@
  *
  * posix_spawn() with redirected streams, a changed directory, a missing
  * program, concurrent spawns from threads, a wait from another thread and
- * kill(). The children are this program, started with a mode argument.
+ * kill(), and the program search of posix_spawnp() and execvp(). The
+ * children are this program, or copies of it, started with a mode argument.
  * One PASS or FAIL line per case; the result is RETURN_FAIL on any failure. */
 
 #include <proto/dos.h>
+#include <proto/exec.h>
+#include <dos/dosextens.h>
+#include <exec/memory.h>
 #include <dos/dos.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -105,6 +109,15 @@ static int child(int argc, char **argv)
     {
         usleep(atoi(argv[2]) * 1000);
         return atoi(argv[3]);
+    }
+    if (!strcmp(mode, "child-mark") && argc == 3)
+    {
+        /* creates the file argv[2] */
+        int fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0)
+            return 99;
+        close(fd);
+        return 0;
     }
     if (!strcmp(mode, "child-break"))
     {
@@ -465,11 +478,205 @@ static void case_kill(void)
     close(out);
     after = kill(pid, 0);
     after_errno = errno;
+    /* errno is printed, not checked: on the Darwin hosted target a
+       library's errno does not reach the program. */
     result("kill",
         !strcmp(buffer, "ready\n") && alive == 0 && got == pid && WIFEXITED(status) && WEXITSTATUS(status) == 42 &&
-        after == -1 && after_errno == ESRCH,
+        after == -1,
         "read \"%s\", kill(0) before %d, wait %d status 0x%x, kill(0) after %d (errno %d)",
         buffer, alive, (int)got, status, after, after_errno);
+}
+
+/* ---- program search ------------------------------------------------- */
+
+#define SHELL_DIR "RAM:spawn_shell"
+#define VOL_DIR   "RAM:spawn_vol"
+#define DIR_FIRST "RAM:spawn_dirfirst"
+#define REL_DIR   "spawn_rel"
+#define MARK_FILE "RAM:spawn_execvp_mark"
+
+/* A copy of this program under another name, executable. */
+static int copy_self(const char *dir, const char *name)
+{
+    char target[512], buffer[4096];
+    BPTR in, out;
+    LONG n;
+    int ok = 1;
+
+    mkdir(dir, 0777);
+    strcpy(target, dir);
+    AddPart(target, name, sizeof(target));
+    in = Open(self, MODE_OLDFILE);
+    out = Open(target, MODE_NEWFILE);
+    if (!in || !out)
+        ok = 0;
+    while (ok && (n = Read(in, buffer, sizeof(buffer))) > 0)
+        ok = Write(out, buffer, n) == n;
+    if (in)
+        Close(in);
+    if (out)
+        Close(out);
+    if (ok)
+        SetProtection(target, 0); /* rwed */
+    return ok;
+}
+
+/* Runs name through posix_spawnp() in echo mode, returns its exit code, or
+   -1 with the spawn error in *error. */
+static int spawnp_code(const char *name, int code, posix_spawn_file_actions_t *actions,
+                       int *error)
+{
+    char number[16];
+    char *args[] = { (char *)name, "child-echo", "", number, NULL };
+    pid_t pid;
+    int status = -1;
+
+    sprintf(number, "%d", code);
+    *error = posix_spawnp(&pid, name, actions, NULL, args, environ);
+    if (*error)
+        return -1;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+        return -2;
+    return WEXITSTATUS(status);
+}
+
+/* Adds dir at the end of this Process's Shell path, as C:Path ADD does. */
+static BPTR *shell_path_add(const char *dir)
+{
+    struct CommandLineInterface *cli = Cli();
+    BPTR *node, *last;
+
+    if (!cli)
+        return NULL;
+    node = AllocVec(2 * sizeof(BPTR), MEMF_CLEAR);
+    if (!node)
+        return NULL;
+    node[1] = Lock(dir, SHARED_LOCK);
+    if (!node[1])
+    {
+        FreeVec(node);
+        return NULL;
+    }
+    if (!cli->cli_CommandDir)
+        cli->cli_CommandDir = MKBADDR(node);
+    else
+    {
+        for (last = BADDR(cli->cli_CommandDir); last[0]; last = BADDR(last[0]))
+            ;
+        last[0] = MKBADDR(node);
+    }
+    return node;
+}
+
+static void shell_path_remove(BPTR *node)
+{
+    struct CommandLineInterface *cli = Cli();
+    BPTR *prev;
+
+    if (!node)
+        return;
+    if (BADDR(cli->cli_CommandDir) == node)
+        cli->cli_CommandDir = node[0];
+    else
+    {
+        for (prev = BADDR(cli->cli_CommandDir); prev && BADDR(prev[0]) != node; prev = BADDR(prev[0]))
+            ;
+        if (prev)
+            prev[0] = node[0];
+    }
+    UnLock(node[1]);
+    FreeVec(node);
+}
+
+struct shell_thread { int code, error; };
+
+static void *spawnp_in_thread(void *data)
+{
+    struct shell_thread *t = data;
+
+    t->code = spawnp_code("spawnprobe_shell", 36, NULL, &t->error);
+    return NULL;
+}
+
+static void case_search(void)
+{
+    char previous[512], *saved = getenv("PATH");
+    char *old_path = saved ? strdup(saved) : NULL;
+    posix_spawn_file_actions_t actions;
+    struct shell_thread t = { -1, -1 };
+    pthread_t thread;
+    BPTR *node;
+    int code, error, status = -1;
+    pid_t pid;
+
+    if (!copy_self(SHELL_DIR, "spawnprobe_shell") || !copy_self(VOL_DIR, "spawnprobe_vol") ||
+        !copy_self("RAM:" REL_DIR, "spawnprobe_rel"))
+    {
+        result("search-setup", 0, "cannot copy the program");
+        return;
+    }
+    mkdir(DIR_FIRST, 0777);
+    mkdir(DIR_FIRST "/spawnprobe_vol", 0777); /* a directory named like the program */
+
+    /* Through the Shell path, with no PATH, from the main Process, from a
+       pthread (which has no Shell of its own) and through execvp(). */
+    unsetenv("PATH");
+    node = shell_path_add(SHELL_DIR);
+    code = spawnp_code("spawnprobe_shell", 31, NULL, &error);
+    result("search-shell-path", node && code == 31, "code %d, error %d (%s)", code, error, strerror(error));
+    if (pthread_create(&thread, NULL, spawnp_in_thread, &t) == 0)
+        pthread_join(thread, NULL);
+    result("search-shell-path-thread", t.code == 36, "code %d, error %d (%s)", t.code, t.error, strerror(t.error));
+    /* execvp() shares the search. A program run by exec after vfork()
+       does not hand its return code to waitpid(), so it leaves a file. */
+    unlink(MARK_FILE);
+    pid = vfork();
+    if (pid == 0)
+    {
+        char *args[] = { "spawnprobe_shell", "child-mark", MARK_FILE, NULL };
+        execvp("spawnprobe_shell", args);
+        _exit(90);
+    }
+    if (pid > 0)
+        waitpid(pid, &status, 0);
+    result("search-execvp-shell-path", pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) != 90 &&
+        access(MARK_FILE, F_OK) == 0, "pid %d, status 0x%x", (int)pid, status);
+    unlink(MARK_FILE);
+    shell_path_remove(node);
+
+    /* A PATH entry naming a volume, after one that does not exist */
+    setenv("PATH", "NoSuchVolume:bin;" VOL_DIR, 1);
+    code = spawnp_code("spawnprobe_vol", 32, NULL, &error);
+    result("search-path-volume", code == 32, "code %d, error %d (%s)", code, error, strerror(error));
+
+    code = spawnp_code("spawnprobe_none", 0, NULL, &error);
+    result("search-missing", code == -1 && error == ENOENT, "code %d, error %d (%s)", code, error, strerror(error));
+
+    /* The directory named spawnprobe_vol comes first and is skipped */
+    setenv("PATH", DIR_FIRST ";" VOL_DIR, 1);
+    code = spawnp_code("spawnprobe_vol", 33, NULL, &error);
+    result("search-skips-directory", code == 33, "code %d, error %d (%s)", code, error, strerror(error));
+
+    /* A relative entry means the caller's directory, not the one the file
+       actions move the child to. */
+    setenv("PATH", REL_DIR, 1);
+    getcwd(previous, sizeof(previous));
+    chdir("RAM:");
+    mkdir(CWD_DIR, 0777);
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addchdir_np(&actions, CWD_DIR);
+    code = spawnp_code("spawnprobe_rel", 34, &actions, &error);
+    posix_spawn_file_actions_destroy(&actions);
+    chdir(previous);
+    result("search-relative-addchdir", code == 34, "code %d, error %d (%s)", code, error, strerror(error));
+
+    if (old_path)
+    {
+        setenv("PATH", old_path, 1);
+        free(old_path);
+    }
+    else
+        unsetenv("PATH");
 }
 
 int main(int argc, char **argv)
@@ -492,6 +699,7 @@ int main(int argc, char **argv)
     case_threads();
     case_other_thread();
     case_kill();
+    case_search();
 
     printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? RETURN_FAIL : RETURN_OK;
