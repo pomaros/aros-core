@@ -25,6 +25,7 @@ struct pipewait
   { BYTE    *buf;        /* the next position for read/write */
     ULONG   len;         /* the remaining length t read/write */
     IOTYPE  reqtype;     /* PIPEREAD or PIPEWRITE only */
+    int     nonblock;    /* a write that returns with what fitted */
   };
 
 

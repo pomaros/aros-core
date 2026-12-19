@@ -128,9 +128,24 @@ SPIOEXIT:
       InsertTail (&pipe->readerlist, (PIPELISTNODE *)wd);
     }
   else     /* PIPEWRITE */
-    InsertTail (&pipe->writerlist, (PIPELISTNODE *)wd);
+    { /* Non-blocking write: would-block when nothing fits now (a full
+         buffer, or earlier writes still queued); otherwise it takes what
+         fits and returns with that count. A write to a pipe whose reader
+         is gone still fails through CheckWaiting. */
+      if (pipekey->nonblock && (! (pipe->flags & READER_GONE)) &&
+          (PipebufFull (pipe->buf) || (FirstItem (&pipe->writerlist) != NULL)))
+        { FreeMem (wd, sizeof (WAITINGDATA));
+          pkt->dp_Res1= -1;
+          pkt->dp_Res2= ERROR_PIPE_WOULD_BLOCK;
+          QuickReplyPkt (pkt);
+          return;
+        }
+
+      InsertTail (&pipe->writerlist, (PIPELISTNODE *)wd);
+    }
 
   wd->pkt= pkt;
+  wd->pktinfo.pipewait.nonblock= pipekey->nonblock;
   wd->pktinfo.pipewait.reqtype= iotype;
   wd->pktinfo.pipewait.buf= (BYTE *) pkt->dp_Arg2;     /* buffer */
   wd->pktinfo.pipewait.len= (ULONG)  pkt->dp_Arg3;     /* length */
@@ -293,7 +308,9 @@ PIPEKEY  *pipekey;
 
 /*---------------------------------------------------------------------------
 ** ACTION_PIPE_SET_NONBLOCK: set (Arg2 != 0) or clear non-blocking mode on a
-** pipe handle -- the pipe analogue of IoctlSocket(FIONBIO).
+** pipe handle -- the pipe analogue of IoctlSocket(FIONBIO). A read of an
+** empty pipe or a write to a full one then fails with ERROR_PIPE_WOULD_BLOCK;
+** a write that partly fits returns the count that fitted.
 */
 
 void  PipeSetNonblock (pkt)
@@ -363,7 +380,8 @@ PIPEDATA  *pipe;
               change= TRUE;
             }
 
-          if (wd->pktinfo.pipewait.len == 0L)     /* then finished with request */
+          if ((wd->pktinfo.pipewait.len == 0L) ||     /* then finished with request */
+              wd->pktinfo.pipewait.nonblock)          /* or with what fitted */
             EndPipeIO (pipe, wd);
         }     /* end of writerlist loop */
     }

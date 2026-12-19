@@ -5,9 +5,11 @@
 #define DOS_PIPE_H
 
 /* PIPE: handler extensions. Send to fh_Type with fh_Arg1 in Arg1.
- * SET_NONBLOCK: Arg2 != 0 enables non-blocking reads on this handle.
- * Empty reads fail with ERROR_PIPE_WOULD_BLOCK while a writer is open;
- * EOF and zero-length reads still return zero. Writes remain blocking.
+ * SET_NONBLOCK: Arg2 != 0 makes reads and writes on this handle
+ * non-blocking. Empty reads fail with ERROR_PIPE_WOULD_BLOCK while a writer
+ * is open; EOF and zero-length reads still return zero. A write to a full
+ * pipe fails with ERROR_PIPE_WOULD_BLOCK; one that partly fits returns the
+ * count that fitted.
  */
 #define ACTION_PIPE_SET_NONBLOCK 0x50534e42L /* 'PSNB' */
 #define ERROR_PIPE_WOULD_BLOCK   0x50574f42L /* 'PWOB' */
