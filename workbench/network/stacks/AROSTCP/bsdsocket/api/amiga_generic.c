@@ -805,9 +805,12 @@ void selwakeup(struct newselitem **hdr)
  * engine: one select buffer per armed socket, whose selwakeup() signals
  * the polling task instead of waking a sleeper. It is always queued on the
  * receive buffer, which every error, shutdown and urgent-data event wakes
- * (sorwakeup() and sohasoutofband()), and on the send buffer only when
- * AROS_POLL_OUT is asked for: otherwise each ACK that frees send space
- * would wake a reader for nothing.
+ * (sorwakeup() and sohasoutofband()). It is on the send buffer too when
+ * AROS_POLL_OUT is asked for, and when AROS_POLL_IN is not: a stream whose
+ * peer has finished becomes HUP when this end shuts down, and
+ * socantsendmore() wakes the send buffer alone. A reader needs neither: the
+ * peer's end of file already makes it readable, and each ACK that frees
+ * send space would wake it for nothing.
  */
 struct newselbuf *socket_poll_arm(struct socket *so, UWORD events,
                                   struct Task *task, ULONG signals)
@@ -823,7 +826,7 @@ struct newselbuf *socket_poll_arm(struct socket *so, UWORD events,
     sb->s_signals = signals;
     w.sb = sb;
     sbselqueue(&so->so_rcv, &w);
-    if(events & AROS_POLL_OUT)
+    if((events & AROS_POLL_OUT) || !(events & AROS_POLL_IN))
         sbselqueue(&so->so_snd, &w);
     return sb;
 }

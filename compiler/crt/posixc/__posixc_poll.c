@@ -49,6 +49,15 @@
 
 #define POLL_STACK_ENTRIES 8
 
+/* A readiness answer is DOSPOLL_OK and state bits, nothing else: DOSTRUE
+   from a handler that says yes to every packet is not one. */
+static BOOL handler_answered(SIPTR state)
+{
+    return (state & DOSPOLL_OK) &&
+        !((IPTR)state & ~(IPTR)(DOSPOLL_OK | DOSPOLL_IN | DOSPOLL_OUT |
+                                DOSPOLL_ERR | DOSPOLL_HUP));
+}
+
 static ULONG fcb_kind(fcb *file)
 {
     struct FileHandle *fh = BADDR(file->handle);
@@ -60,8 +69,14 @@ static ULONG fcb_kind(fcb *file)
     if (!fh->fh_Type)
         state = 0; /* NIL: has no handler */
     else
+    {
         state = DoPkt(fh->fh_Type, ACTION_POLL, fh->fh_Arg1, 0, DOSPOLL_QUERY, 0, 0);
-    kind = (state & DOSPOLL_OK) ? _FCB_POLL_HANDLER : _FCB_POLL_PLAIN;
+        /* Only "I do not know this packet" says what the handle is for
+           good; any other failure may not come back the next time. */
+        if (!state && IoErr() != ERROR_ACTION_NOT_KNOWN)
+            return _FCB_POLL_PLAIN;
+    }
+    kind = handler_answered(state) ? _FCB_POLL_HANDLER : _FCB_POLL_PLAIN;
     __atomic_or_fetch(&file->privflags, kind, __ATOMIC_RELAXED);
     return kind;
 }
@@ -108,7 +123,7 @@ static UWORD handler_poll(fcb *file, UWORD events, struct fd_poll_arm *arm)
     }
     state = DoPkt(fh->fh_Type, ACTION_POLL, fh->fh_Arg1, ha ? (SIPTR)&ha->poll : 0,
                   arm ? DOSPOLL_ARM : DOSPOLL_QUERY, 0, 0);
-    if (!(state & DOSPOLL_OK))
+    if (!handler_answered(state))
     {
         FreeVec(ha);
         if (arm)
@@ -127,7 +142,8 @@ BOOL __fcb_set_pipe_nonblock(fcb *file, BOOL nonblock)
 {
     struct FileHandle *fh = BADDR(file->handle);
 
-    /* Only PIPE: knows the packet; a console answers it with an error. */
+    /* Only PIPE: knows the packet; a console answers it with an error, and
+       its mode is then changed with ChangeMode(). */
     if ((file->privflags & _FCB_ISDIR) || !file->handle || fcb_kind(file) != _FCB_POLL_HANDLER)
         return FALSE;
     return DoPkt(fh->fh_Type, ACTION_PIPE_SET_NONBLOCK, fh->fh_Arg1, nonblock, 0, 0, 0) != 0;

@@ -12,8 +12,8 @@
  * handler that supports it (PIPE:, CON:/RAW:, the sshd and pty consoles).
  * Send to fh_Type with fh_Arg1 in Arg1.
  * Arg2 = struct DosPoll *, Arg3 = DOSPOLL_QUERY, _ARM or _DISARM.
- * Res1 = DOSPOLL_OK | the handle's state; 0 with Res2 set on failure
- * (ERROR_ACTION_NOT_KNOWN from a handler without readiness).
+ * Res1 = DOSPOLL_OK | the handle's state and no other bit; 0 with Res2 set
+ * on failure (ERROR_ACTION_NOT_KNOWN from a handler without readiness).
  * State, with the values of <poll.h>: IN when a read would return at once
  * with data; OUT when a write would progress; HUP on a read handle when the
  * other end is gone (a read returns end of file); ERR on a write handle
@@ -23,10 +23,14 @@
  * Signal(dpl_Task, dpl_Signals), and the state returned is taken after the
  * arming, so no change falls between. Any number of handles and tasks may
  * be armed on one object. Signals are hints. DISARM unqueues it; after the
- * reply the handler no longer signals or touches it. Closing a handle
- * disarms what was armed through it. The structure belongs to the caller
- * and must stay valid while armed; dpl_Node and dpl_Key are the handler's.
- * A QUERY may pass a NULL DosPoll.
+ * reply the handler no longer signals or touches it. The structure belongs
+ * to the caller; dpl_Node and dpl_Key are the handler's. While it is armed
+ * the caller keeps the structure, the task and the handle it armed through:
+ * it disarms before it closes the handle. The open handle is what keeps the
+ * handler and its port there for the DISARM.
+ * A QUERY changes nothing that can be seen (a console does not open its
+ * window for it; an ARM, the start of a wait, does) and may pass a NULL
+ * DosPoll.
  */
 #define ACTION_POLL         0x504f4c4cL /* 'POLL' */
 #define DOSPOLL_QUERY       0

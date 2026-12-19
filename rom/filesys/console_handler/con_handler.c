@@ -1018,8 +1018,11 @@ static void do_poll(struct filehandle *fh, struct DosPacket *dp)
             }
         }
         /* As for ACTION_WAIT_CHAR: input only comes with a window open
-         * and a console read outstanding. A sink reads end of file. */
-        if (!MakeSureWinIsOpen(fh) && !(fh->flags & FHFLG_NOWINDOW)) {
+         * and a console read outstanding. A sink reads end of file.
+         * Only a wait opens the window: a query changes nothing that
+         * can be seen, and so cannot fail. */
+        if (dp->dp_Arg3 == DOSPOLL_ARM &&
+            !MakeSureWinIsOpen(fh) && !(fh->flags & FHFLG_NOWINDOW)) {
             replypkt2(dp, 0, ERROR_NO_FREE_STORE);
             break;
         }
