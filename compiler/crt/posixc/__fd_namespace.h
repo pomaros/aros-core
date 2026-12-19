@@ -18,6 +18,11 @@ struct __fd_namespace {
     int slots;
     struct _fdesc **array;
     struct Library *registry;
+    /* fd.library is looked for once, at the first need: while registry is
+       set, every slot above 2 holding a descriptor or a reservation holds
+       one fd.library reference of its own (__getfdslot()), which close()
+       and the table's disposal release. */
+    BOOL registry_tried;
     struct __posixc_children *children; /* posix_spawn() children, lazily */
 };
 struct __fd_namespace *__fd_namespace_create(ULONG process_id);
