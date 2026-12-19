@@ -495,6 +495,9 @@ struct Task *core_Dispatch(void)
             if (CORE_SCHEDULER_PARK(newtask, TRUE))
             {
                 Remove(&newtask->tc_Node);
+                /* It waits again: no longer a task that has just woken */
+                if (GetIntETask(newtask))
+                    __atomic_fetch_and(&GetIntETask(newtask)->iet_FreezeFlags, (UBYTE)~IETF_WOKEN, __ATOMIC_RELEASE);
                 KrnSpinLock(&PrivExecBase(SysBase)->TaskWaitSpinLock, NULL,
                             SPINLOCK_MODE_WRITE);
                 newtask->tc_State = TS_WAIT;
