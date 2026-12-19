@@ -47,6 +47,7 @@ int main(void)
     LONG signal = -1;
     ULONG mask = 0;
     LONG result = RETURN_FAIL;
+    struct PipePoll poll = {0}, wpoll = {0};
     TEXT name[128], data[64];
     const char path[] = "SYS:PIPEHDLR";
     unsigned int i;
@@ -77,19 +78,25 @@ int main(void)
     CHECK(signal >= 0, "signal allocation");
     mask = 1UL << signal;
     SetSignal(0, mask);
-    CHECK(packet(reader, ACTION_PIPE_READ_NOTIFY, mask, (IPTR)FindTask(NULL)), "register");
-    CHECK(!packet(writer, ACTION_PIPE_READ_NOTIFY, mask, (IPTR)FindTask(NULL)), "reject writer registration");
-    CHECK(!packet(reader, ACTION_PIPE_READ_NOTIFY, mask, 0), "reject missing recipient");
+    poll.pp_Task = FindTask(NULL);
+    poll.pp_Signals = mask;
+    poll.pp_Events = PIPE_POLL_IN;
+    CHECK(packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_ARM) == PIPE_POLL_OK, "arm, not ready");
+    CHECK(!packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_ARM), "reject double arming");
+    CHECK(packet(writer, ACTION_PIPE_POLL, (IPTR)&wpoll, PIPE_POLL_QUERY) == (PIPE_POLL_OK | PIPE_POLL_OUT),
+          "writer has room");
     CHECK(Write(writer, "A", 1) == 1 && notified(mask), "notify on data");
+    CHECK(packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_QUERY) == (PIPE_POLL_OK | PIPE_POLL_IN),
+          "readable");
     CHECK(Read(reader, data, sizeof(data)) == 1 && data[0] == 'A', "nonblocking partial read");
-    CHECK(packet(reader, ACTION_PIPE_READ_NOTIFY, 0, 0), "unregister");
+    CHECK(packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_DISARM) == PIPE_POLL_OK, "disarm");
     SetSignal(0, mask);
     CHECK(Write(writer, "B", 1) == 1, "control write");
     Delay(2);
-    CHECK(!(SetSignal(0, mask) & mask), "unregistered signal");
-    logline("[PX3] (control) unregistered: signals=0\n");
-    CHECK(packet(reader, ACTION_PIPE_READ_NOTIFY, mask, (IPTR)FindTask(NULL)) && notified(mask),
-          "notify if already readable");
+    CHECK(!(SetSignal(0, mask) & mask), "disarmed signal");
+    logline("[PX3] (control) disarmed: signals=0\n");
+    CHECK(packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_ARM) == (PIPE_POLL_OK | PIPE_POLL_IN),
+          "arm reports existing data");
     CHECK(Read(reader, data, sizeof(data)) == 1 && data[0] == 'B', "read existing data");
     CHECK(packet(reader, ACTION_PIPE_SET_NONBLOCK, 0, 0), "clear nonblocking");
     CHECK(Write(writer, "C", 1) == 1, "blocking-mode write");
@@ -98,16 +105,18 @@ int main(void)
     SetSignal(0, mask);
     Close(writer); writer = BNULL;
     CHECK(notified(mask) && Read(reader, data, sizeof(data)) == 0, "EOF readiness");
-    CHECK(packet(reader, ACTION_PIPE_READ_NOTIFY, 0, 0), "final unregister");
+    CHECK(packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_QUERY) == (PIPE_POLL_OK | PIPE_POLL_HUP),
+          "hangup after the writer closed");
+    CHECK(packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_DISARM) == PIPE_POLL_OK, "final disarm");
     result = RETURN_OK;
 out:
-    if (reader) { packet(reader, ACTION_PIPE_READ_NOTIFY, 0, 0); Close(reader); }
+    if (reader) { packet(reader, ACTION_PIPE_POLL, (IPTR)&poll, PIPE_POLL_DISARM); Close(reader); }
     if (writer) Close(writer);
     if (signal >= 0) { SetSignal(0, mask); FreeSignal(signal); }
     /* A live handler owns its mount; removing it would leave a dangling node. */
     if (!mounted) { if (mount) FreeDosEntry(mount); if (handler) FreeVec(handler); }
     if (result == RETURN_OK)
-        logline("[PX3] PASS pipe: nonblock-empty=would-block notify-on-data=1 notify-if-already-readable=1 partial-read-returns=1 interactive=1\n");
+        logline("[PX3] PASS pipe: nonblock-empty=would-block notify-on-data=1 arm-reports-ready=1 hup=1 partial-read-returns=1 interactive=1\n");
     return result;
 #undef CHECK
 }

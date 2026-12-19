@@ -29,8 +29,8 @@ def serial_failure(text):
     return False
 
 
-PROOF = '[PX3] PASS pipe: nonblock-empty=would-block notify-on-data=1 notify-if-already-readable=1 partial-read-returns=1 interactive=1'
-CONTROL = '[PX3] (control) unregistered: signals=0'
+PROOF = '[PX3] PASS pipe: nonblock-empty=would-block notify-on-data=1 arm-reports-ready=1 hup=1 partial-read-returns=1 interactive=1'
+CONTROL = '[PX3] (control) disarmed: signals=0'
 START = '[PX3] begin real DOS pipe readiness'
 
 def inspect(serial, host, trace, elapsed, exitcode, orderly, timedout):

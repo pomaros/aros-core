@@ -159,52 +159,134 @@ SPIOEXIT:
 */
 
 /*---------------------------------------------------------------------------
-** TRUE if a new reader could make progress right now: the buffer holds data,
-** or the pipe is at EOF (empty, no writer, not open for write) so a read would
-** return 0 immediately. This is the readiness the notify signal reports.
+** The readiness of a handle (dos/pipe.h, ACTION_PIPE_POLL), with the values
+** of <poll.h>. A reader sees IN when the buffer holds data and HUP when no
+** writer is left; a writer sees OUT while the buffer has room, ERR once its
+** reader is gone.
 */
 
-int  PipeReadable (pipe)
+static ULONG  PipePollState (pipekey)
 
-PIPEDATA  *pipe;
+PIPEKEY  *pipekey;
 
-{
-  return (! PipebufEmpty (pipe->buf)) ||
-         ((! (pipe->flags & OPEN_FOR_WRITE)) && (FirstItem (&pipe->writerlist) == NULL));
+{ PIPEDATA  *pipe= pipekey->pipe;
+  ULONG     state= 0;
+
+  if ((pipekey->iotype == PIPEREAD) || (pipekey->iotype == PIPERW))
+    { if (! PipebufEmpty (pipe->buf))
+        state |= PIPE_POLL_IN;
+
+      if ((! (pipe->flags & OPEN_FOR_WRITE)) && (FirstItem (&pipe->writerlist) == NULL))
+        state |= PIPE_POLL_HUP;
+    }
+
+  if ((pipekey->iotype == PIPEWRITE) || (pipekey->iotype == PIPERW))
+    { if (pipe->flags & READER_GONE)
+        state |= PIPE_POLL_ERR;
+      else if ((! PipebufFull (pipe->buf)) && (! (state & PIPE_POLL_HUP)))
+        state |= PIPE_POLL_OUT;
+    }
+
+  return state;
 }
 
 
 
 /*---------------------------------------------------------------------------
-** ACTION_PIPE_READ_NOTIFY: register (or clear) the signal a reader wants when
-** the pipe becomes readable. Level-triggered, so if the pipe is already readable
-** the signal is sent at once (no lost wakeup for data that arrived first).
+** ACTION_PIPE_POLL: query, arm or disarm. The handler is the only task that
+** changes a pipe, so the state returned after arming cannot miss a change.
 */
 
-void  PipeReadNotify (pkt)
+void  PipePoll (pkt)
 
 struct DosPacket  *pkt;
 
-{ PIPEKEY   *pipekey;
-  PIPEDATA  *pipe;
+{ PIPEKEY          *pipekey= (PIPEKEY *) pkt->dp_Arg1;
+  struct PipePoll  *poll= (struct PipePoll *) pkt->dp_Arg2;
 
   pkt->dp_Res1= 0;
-  pkt->dp_Res2= ERROR_INVALID_LOCK;
+  pkt->dp_Res2= ERROR_REQUIRED_ARG_MISSING;
 
-  if ((pipekey= (PIPEKEY *) pkt->dp_Arg1) != NULL && (pipe= pipekey->pipe) != NULL &&
-      (pipekey->iotype == PIPEREAD || pipekey->iotype == PIPERW) &&
-      (pkt->dp_Arg2 == 0 || pkt->dp_Arg3 != 0))
-    { pipe->rdnotify_sig  = (ULONG) pkt->dp_Arg2;
-      pipe->rdnotify_task = pkt->dp_Arg2 ? (struct Task *) pkt->dp_Arg3 : NULL;
+  switch (pkt->dp_Arg3)
+    { case PIPE_POLL_DISARM:
+        /* the handle may be closed already, which disarmed it */
+        if (poll != NULL)
+          { if (poll->pp_Key != NULL)
+              { Remove ((struct Node *) &poll->pp_Node);
+                poll->pp_Key= NULL;
+              }
+            pkt->dp_Res1= PIPE_POLL_OK;
+            pkt->dp_Res2= 0;
+          }
+        break;
 
-      pkt->dp_Res1= 1;
-      pkt->dp_Res2= 0;
+      case PIPE_POLL_ARM:
+        if ((pipekey == NULL) || (poll == NULL) || (poll->pp_Task == NULL))
+          break;
+        if (poll->pp_Key != NULL)
+          { pkt->dp_Res2= ERROR_OBJECT_IN_USE;
+            break;
+          }
+        poll->pp_Key= pipekey;
+        AddTail ((struct List *) &pipekey->pipe->pollers, (struct Node *) &poll->pp_Node);
+        /* fall through: the state, after arming */
 
-      if (pipe->rdnotify_task && PipeReadable (pipe))
-        Signal (pipe->rdnotify_task, pipe->rdnotify_sig);
+      case PIPE_POLL_QUERY:
+        if (pipekey == NULL)
+          break;
+        pkt->dp_Res1= PIPE_POLL_OK | PipePollState (pipekey);
+        pkt->dp_Res2= 0;
+        break;
+
+      default:
+        pkt->dp_Res2= ERROR_BAD_NUMBER;
+        break;
     }
 
   QuickReplyPkt (pkt);
+}
+
+
+
+/*---------------------------------------------------------------------------
+** After any change of a pipe: signal the armed polls it concerns.
+*/
+
+void  PipePollNotify (pipe)
+
+PIPEDATA  *pipe;
+
+{ struct MinNode  *node;
+
+  for (node= pipe->pollers.mlh_Head; node->mln_Succ; node= node->mln_Succ)
+    { struct PipePoll  *poll= (struct PipePoll *) node;
+      ULONG            state= PipePollState ((PIPEKEY *) poll->pp_Key);
+
+      if (state & (poll->pp_Events | PIPE_POLL_ERR | PIPE_POLL_HUP))
+        Signal (poll->pp_Task, poll->pp_Signals);
+    }
+}
+
+
+
+/*---------------------------------------------------------------------------
+** A handle is being closed: whatever was armed through it is let go.
+*/
+
+void  PipePollDrop (pipekey)
+
+PIPEKEY  *pipekey;
+
+{ struct MinNode  *node, *next;
+
+  for (node= pipekey->pipe->pollers.mlh_Head; (next= node->mln_Succ) != NULL; node= next)
+    { struct PipePoll  *poll= (struct PipePoll *) node;
+
+      if (poll->pp_Key == pipekey)
+        { Remove ((struct Node *) node);
+          poll->pp_Key= NULL;
+        }
+    }
 }
 
 
@@ -297,11 +379,9 @@ PIPEDATA  *pipe;
        (wd->pktinfo.pipewait.len != (ULONG) wd->pkt->dp_Arg3)             )
     EndPipeIO (pipe, wd);
 
-  /* Read-readiness notify (level-triggered): if a reader registered a signal and
-     a would-be reader could make progress now -- data buffered, or EOF -- send it.
-     Done here so it fires after any write, open or close that changes the state. */
-  if (pipe->rdnotify_task && PipeReadable (pipe))
-    Signal (pipe->rdnotify_task, pipe->rdnotify_sig);
+  /* Readiness (ACTION_PIPE_POLL): after any write, read, open or close that
+     changes the state, before the pipe may be discarded below. */
+  PipePollNotify (pipe);
 
 
   if ( PipebufEmpty (pipe->buf)                &&

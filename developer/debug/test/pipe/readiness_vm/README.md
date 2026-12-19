@@ -1,16 +1,16 @@
 # PIPE readiness / PX3
 
 The generic handler implements the packet API in `<dos/pipe.h>`:
-`ACTION_PIPE_SET_NONBLOCK`, `ACTION_PIPE_READ_NOTIFY`, and
-`ERROR_PIPE_WOULD_BLOCK`. Nonblocking mode affects reads only. Reads return
-available data rather than waiting for the entire requested buffer. Existing
-interactive-handle behavior is preserved.
+`ACTION_PIPE_SET_NONBLOCK`, `ACTION_PIPE_POLL`, and `ERROR_PIPE_WOULD_BLOCK`.
+Nonblocking mode affects reads only. Reads return available data rather than
+waiting for the entire requested buffer. Existing interactive-handle behavior
+is preserved.
 
-The signal recipient is a borrowed task pointer. Clients must synchronously
-unregister before freeing its signal or exiting; closing the reader unregisters
-as well. Signals coalesce, so clients must recheck readiness with nonblocking
-reads. Registration immediately rechecks buffered data or EOF. This API does
-not implement POSIX `fcntl`/`poll` wrappers or task-lifetime tracking.
+`ACTION_PIPE_POLL` queries a handle's readiness or arms and disarms a
+caller-owned `struct PipePoll`; any number of handles and tasks may be armed on
+one pipe, and closing a handle disarms what was armed through it. posixc's
+`poll()` and `select()` use it through fd.library's `FD_Poll()`. It replaced
+the earlier single-registrant `ACTION_PIPE_READ_NOTIFY`.
 
 The production changes originate in graft commits
 `ed9dd99db6d44cb1919d340c6b50614ce4c3aaab` and
@@ -33,9 +33,9 @@ python3 developer/debug/test/pipe/readiness_vm/run.py --selftest
 
 The `readiness` executable mounts the candidate handler `SYS:PIPEHDLR` as its
 own `PX3PIPE:` device, then tests actual DOS packets and reads/writes. It verifies
-empty nonblocking reads, zero-length reads, interactive handles, notification on
-new/already-buffered data, partial blocking reads, EOF, invalid registrations,
-and a control which writes after unregistering and receives no signal. The
+empty nonblocking reads, zero-length reads, interactive handles, poll arming
+on new/already-buffered data, partial blocking reads, EOF and hangup, double
+arming, and a control which writes after disarming and receives no signal. The
 mount remains resident until guest shutdown because this handler has no
 `ACTION_DIE`; this fixture should run once in a disposable VM.
 
@@ -59,6 +59,10 @@ and orderly QMP exit status zero. It rejects timeout, late faults, duplicates
 and missing evidence. Verifier self-tests alone are not guest evidence.
 
 ## Recorded native result
+
+This record predates `ACTION_PIPE_POLL`; it qualified the retired
+`ACTION_PIPE_READ_NOTIFY` packet.
+
 
 `evidence/attempt-002/verdict.json` records an actual one-CPU HVF AROS run:
 PX3 and its unregister control passed, DOS returned success, startup reached

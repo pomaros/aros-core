@@ -278,8 +278,8 @@ LOOP:
             StartPipeIO (pkt, PIPEWRITE);
             break;
 
-          case ACTION_PIPE_READ_NOTIFY:
-            PipeReadNotify (pkt);
+          case ACTION_PIPE_POLL:
+            PipePoll (pkt);
             break;
 
           case ACTION_PIPE_SET_NONBLOCK:

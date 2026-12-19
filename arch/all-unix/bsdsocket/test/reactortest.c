@@ -3,8 +3,8 @@
 
     Desc: Prove an async reactor can wait on a socket AND a pipe in a single
           WaitSelect. WaitSelect is socket-only, so pipe read-readiness is
-          delivered as an exec signal via the pipe handler's ACTION_PIPE_READ_NOTIFY
-          (level-triggered). That signal rides in WaitSelect's sigmask beside socket
+          delivered as an exec signal armed with the pipe handler's
+          ACTION_PIPE_POLL (dos/pipe.h). That signal rides in WaitSelect's sigmask beside socket
           readiness, so one Wait wakes for whichever is ready first -- and the
           reactor then does the read itself, exactly the epoll/mio shape.
 
@@ -26,11 +26,9 @@
 typedef struct fd_set fd_set;            /* opaque, for the WaitSelect macro */
 #include <defines/bsdsocket.h>
 
-/* Must match pipe-handler.h. Arg1 = read fh's fh_Arg1, Arg2 = signal mask,
-   Arg3 = task to signal (Arg2 = 0 deregisters). */
-#define ACTION_PIPE_READ_NOTIFY  0x50524E31L
-#define ACTION_PIPE_SET_NONBLOCK 0x50534E42L
-#define ERROR_PIPE_WOULD_BLOCK   0x50574F42L
+#include <dos/pipe.h>
+
+static struct PipePoll pipePoll;
 
 struct Library *SocketBase;
 
@@ -79,11 +77,14 @@ int main(void)
     if (sigbit == -1) { Printf("[RCT] FAIL: AllocSignal\n"); Close(rfh); Close(wfh); return 20; }
     pipeSig = 1UL << sigbit;
 
-    /* Register read-readiness notify: the handler signals pipeSig whenever the
-       pipe is readable (and immediately if it already is). */
-    rc = DoPkt(rh->fh_Type, ACTION_PIPE_READ_NOTIFY,
-               (SIPTR)rh->fh_Arg1, (SIPTR)pipeSig, (SIPTR)FindTask(NULL), 0, 0);
-    if (rc != 1) { Printf("[RCT] FAIL: register notify rc=%ld err=%ld\n", (long)rc, (long)IoErr()); fail = 1; }
+    /* Arm read readiness: from now on the handler signals pipeSig after each
+       change that leaves the pipe readable; the reply holds the state now. */
+    pipePoll.pp_Task = FindTask(NULL);
+    pipePoll.pp_Signals = pipeSig;
+    pipePoll.pp_Events = PIPE_POLL_IN;
+    rc = DoPkt(rh->fh_Type, ACTION_PIPE_POLL,
+               (SIPTR)rh->fh_Arg1, (SIPTR)&pipePoll, PIPE_POLL_ARM, 0, 0);
+    if (!(rc & PIPE_POLL_OK)) { Printf("[RCT] FAIL: register notify rc=%ld err=%ld\n", (long)rc, (long)IoErr()); fail = 1; }
     else           Printf("[RCT] PASS: registered pipe read-readiness notify\n");
 
     /* Put the read handle in non-blocking mode (the pipe FIONBIO). */
@@ -139,7 +140,7 @@ int main(void)
     }
 
     CloseSocket(sock);
-    DoPkt(rh->fh_Type, ACTION_PIPE_READ_NOTIFY, (SIPTR)rh->fh_Arg1, 0, 0, 0, 0);  /* deregister */
+    DoPkt(rh->fh_Type, ACTION_PIPE_POLL, (SIPTR)rh->fh_Arg1, (SIPTR)&pipePoll, PIPE_POLL_DISARM, 0, 0);
     FreeSignal(sigbit);
     Close(rfh); Close(wfh);
     CloseLibrary(SocketBase);

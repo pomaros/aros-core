@@ -87,8 +87,7 @@ typedef struct pipedata
     PIPELISTHEADER    readerlist;            /* list of waiting read requests */
     PIPELISTHEADER    writerlist;            /* list of waiting write requests */
     BPTR              tapfh;                 /* file handle of tap, 0 if none */
-    struct Task       *rdnotify_task;        /* signal on read-readiness, 0 = none */
-    ULONG             rdnotify_sig;          /* the signal mask to send */
+    struct MinList    pollers;               /* armed struct PipePoll */
 #if    PIPEDIR
     ULONG             lockct;                /* number of extant locks */
     struct FileLock   *lock;                 /* this pipe's lock - see note above */
@@ -148,8 +147,9 @@ extern struct MsgPort     *TapReplyPort;
 
 extern void      handler        ( struct DosPacket *StartPkt );
 extern PIPEDATA  *FindPipe      ( char *name );
-extern int       PipeReadable   ( PIPEDATA *pipe );
-extern void      PipeReadNotify ( struct DosPacket *pkt );
+extern void      PipePoll       ( struct DosPacket *pkt );
+extern void      PipePollNotify ( PIPEDATA *pipe );
+extern void      PipePollDrop   ( PIPEKEY *pipekey );
 extern void      PipeSetNonblock( struct DosPacket *pkt );
 
 

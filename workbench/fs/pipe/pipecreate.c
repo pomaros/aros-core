@@ -204,8 +204,7 @@ OPENMEMERR1:
       InitList (&pipe->writerlist);
 
       pipe->tapfh= tapfh;
-      pipe->rdnotify_task= NULL;
-      pipe->rdnotify_sig=  0;
+      NEWLIST ((struct List *) &pipe->pollers);
 
 #if PIPEDIR
       pipe->lockct= 0;
@@ -353,9 +352,9 @@ struct DosPacket  *pkt;
   if ((pipekey->iotype == PIPEREAD) || (pipekey->iotype == PIPERW))
     { pipe->flags &= ~OPEN_FOR_READ;
       pipe->flags |= READER_GONE;
-      pipe->rdnotify_task= NULL;     /* the reader is gone; drop its notify */
-      pipe->rdnotify_sig= 0;
     }
+
+  PipePollDrop (pipekey);     /* what was armed through this handle */
 
   if ((pipekey->iotype == PIPEWRITE) || (pipekey->iotype == PIPERW))
     pipe->flags &= ~OPEN_FOR_WRITE;
