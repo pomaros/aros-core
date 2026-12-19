@@ -114,7 +114,23 @@ static SIPTR __attribute__((noinline)) __startup_entry_body(STRPTR argstr, ULONG
     DOSBase = (struct DosLibrary *)OpenLibrary((CONST_STRPTR)DOSNAME, 0);
     if (!DOSBase) return RETURN_FAIL;
     if (((struct Library *)DOSBase)->lib_Version < __aros_libreq_DOSBase)
+    {
+        /* Too early to print anything: leave the reason with whoever started
+           the program (resources/task_refusal.h). */
+        if (TaskResBase && ((struct Library *)TaskResBase)->lib_Version >= 3)
+        {
+            /* Static: no C library is open yet to copy a structure with. */
+            static struct TaskRefusal note =
+            {
+                TRK_LIBRARY, 0, 0, 0, 0, 0, DOSNAME
+            };
+
+            note.tr_Arg1 = __aros_libreq_DOSBase;
+            note.tr_Arg2 = ((struct Library *)DOSBase)->lib_Version;
+            NoteTaskRefusal(&note);
+        }
         return RETURN_FAIL;
+    }
 
     __argstr  = (char *)argstr;
     __argsize = argsize;
