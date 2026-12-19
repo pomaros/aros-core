@@ -385,6 +385,15 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
                 */
                 signal_Preempt(SysBase);
             }
+            else if (thisTask && (targetPri == thisTask->tc_Node.ln_Pri) && (thisTask->tc_State == TS_RUN))
+            {
+                /*
+                    An equal. The scheduler decides, by how long this task
+                    has had the CPU, whether the woken one runs now; it is
+                    asked when task switching is next allowed.
+                */
+                FLAG_SCHEDSWITCH_SET;
+            }
         }
 #else
         if (state == TS_WAIT)

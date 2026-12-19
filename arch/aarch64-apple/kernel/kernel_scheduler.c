@@ -130,7 +130,8 @@ static int restricted_park_control(struct Task *task,struct ExceptionContext *co
                 unsigned cpu;
                 Remove(&task->tc_Node);
                 task->tc_State=TS_READY;
-                Enqueue(&base->TaskReady,&task->tc_Node);
+                /* It waited: before the ready tasks of its priority */
+                core_EnqueueWoken(task);
                 /* An interrupt costs its target a forced switch and, in a
                  * virtual machine, several exits to the hypervisor, so it
                  * goes to one CPU that has a use for it: an idle one that

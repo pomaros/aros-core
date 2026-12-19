@@ -152,6 +152,45 @@ static inline BOOL core_HigherPriorityReady(struct Task *task, uint32_t cpumask)
     return FALSE;
 }
 
+/*
+ * Wake-up preemption. A task that left Wait (IETF_WOKEN) is first among the
+ * ready tasks of its priority; it also takes the CPU from a running task of
+ * the same priority that has had it for this long, instead of waiting for
+ * that task's quantum to end. Without it a handler woken by a request waits
+ * tens of milliseconds whenever every CPU computes. The preempted task
+ * keeps what is left of its quantum for its next turn, and the woken one
+ * runs on what is left of its own, so tasks that wake each other do not
+ * keep the CPU from the ones that compute.
+ */
+#define CORE_SCHEDULER_WAKE_PREEMPT_US 500
+static UQUAD core_dispatched_us[32];
+
+static inline BOOL core_WakePreempts(struct Task *next, struct Task *running, int cpunum)
+{
+    struct IntETask *iet = GetIntETask(next);
+
+    return iet && (cpunum < 32) &&
+        (next->tc_Node.ln_Pri == running->tc_Node.ln_Pri) &&
+        (__atomic_load_n(&iet->iet_FreezeFlags, __ATOMIC_ACQUIRE) & IETF_WOKEN) &&
+        CORE_SCHEDULER_TIME_AVAILABLE() &&
+        (CORE_SCHEDULER_TIME_US() - core_dispatched_us[cpunum] >= CORE_SCHEDULER_WAKE_PREEMPT_US);
+}
+
+/*
+ * A task that leaves Wait goes before the ready tasks of its priority,
+ * marked until it has run. The caller holds the TaskReady lock for writing.
+ */
+static inline void core_EnqueueWoken(struct Task *task)
+{
+    if (GetIntETask(task))
+    {
+        __atomic_fetch_or(&GetIntETask(task)->iet_FreezeFlags, IETF_WOKEN, __ATOMIC_RELEASE);
+        core_EnqueueReadyFirst(task);
+    }
+    else
+        Enqueue(&SysBase->TaskReady, &task->tc_Node);
+}
+
 /* Check if the currently running task on this cpu should be rescheduled */
 BOOL core_Schedule(void)
 {
@@ -211,7 +250,7 @@ BOOL core_Schedule(void)
                         (nexttask->tc_Node.ln_Pri <= task->tc_Node.ln_Pri))
                     {
                         /* If the running task did not used it's whole quantum yet, let it work */
-                        if (!FLAG_SCHEDQUANTUM_ISSET)
+                        if (!FLAG_SCHEDQUANTUM_ISSET && !core_WakePreempts(nexttask, task, cpunum))
                             corereschedule = FALSE;
                     }
                     break;
@@ -520,6 +559,10 @@ struct Task *core_Dispatch(void)
 
             SysBase->DispCount++;
             IDNESTCOUNT_SET(newtask->tc_IDNestCnt);
+            if (GetIntETask(newtask))
+                __atomic_fetch_and(&GetIntETask(newtask)->iet_FreezeFlags, (UBYTE)~IETF_WOKEN, __ATOMIC_RELEASE);
+            if ((cpunum < 32) && CORE_SCHEDULER_TIME_AVAILABLE())
+                core_dispatched_us[cpunum] = CORE_SCHEDULER_TIME_US();
             /* Only a fresh slice when the task changes or used its own,
              * or a fast-dispatching core never expires a quantum. */
             {
@@ -876,7 +919,11 @@ void core_ReschedTask(struct Task *task, ULONG newState)
     if (toList)
     {
         task->tc_State = newState;
-        Enqueue(toList, &task->tc_Node);
+        /* A task that waited runs before the ready ones of its priority */
+        if ((newState == TS_READY) && (oldState == TS_WAIT))
+            core_EnqueueWoken(task);
+        else
+            Enqueue(toList, &task->tc_Node);
     }
     else
     {
