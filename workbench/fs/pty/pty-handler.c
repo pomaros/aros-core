@@ -86,7 +86,7 @@ struct pty {
     struct MsgPort *port;           /* the clients' port */
     struct DosPacket *create;       /* the open that created the unit */
     BOOL ready, failed;             /* reported in by the unit's process */
-    struct Task *starter;
+    struct Task *starter;           /* the dispatcher, told with start_mask */
 
     struct ptyld ld;
     struct ptyld_hooks hooks;
@@ -118,6 +118,9 @@ struct pty {
 
 static struct SignalSemaphore units_lock;
 static struct MinList units;
+/* A unit tells the dispatcher it runs. Not SIGF_SINGLE: a stray one would
+   end the dispatcher's next wait for units_lock. */
+static ULONG start_mask;
 
 /* --- Packets ------------------------------------------------------------ */
 
@@ -1081,13 +1084,13 @@ static void unit_run(struct pty *pty)
         pty->failed = TRUE;
         /* The dispatcher frees the unit once it runs again. */
         Forbid();
-        Signal(starter, SIGF_SINGLE);
+        Signal(starter, start_mask);
         return;
     }
     port_mask = 1UL << pty->port->mp_SigBit;
     timer_mask = 1UL << pty->timer_port->mp_SigBit;
     pty->ready = TRUE;
-    Signal(starter, SIGF_SINGLE);
+    Signal(starter, start_mask);
 
     for (;;) {
         struct Message *mn;
@@ -1201,7 +1204,7 @@ static void create_unit(struct DosPacket *dp)
         name[i] = 0;
     }
 
-    SetSignal(0, SIGF_SINGLE);
+    SetSignal(0, start_mask);
     pty->proc = CreateNewProcTags(
         NP_Entry,       (IPTR)unit_entry,
         NP_Name,        (IPTR)name,
@@ -1217,7 +1220,7 @@ static void create_unit(struct DosPacket *dp)
         TAG_DONE);
     if (pty->proc)
         while (!pty->ready && !pty->failed)
-            Wait(SIGF_SINGLE);
+            Wait(start_mask);
     if (!pty->proc || pty->failed) {
         FreeMem(pty, sizeof(*pty));
         replypkt2(dp, DOSFALSE, ERROR_NO_FREE_STORE);
@@ -1315,6 +1318,16 @@ __startup static AROS_PROCH(pty_main, argstr, argsize, sysBase)
     }
     InitSemaphore(&units_lock);
     NEWLIST((struct List *)&units);
+    {
+        BYTE sig = AllocSignal(-1);
+
+        if (sig == -1) {
+            CloseLibrary((struct Library *)DOSBase);
+            replypkt2(dp, DOSFALSE, ERROR_NO_FREE_STORE);
+            return RETURN_FAIL;
+        }
+        start_mask = 1UL << sig;
+    }
 
     /* Every open of PTY: comes here from now on. */
     dn = BADDR(dp->dp_Arg3);
