@@ -19,6 +19,10 @@
 
 #include <workbench/workbench.h>
 #include <workbench/startup.h>
+#include <proto/task.h>
+#include <resources/task_refusal.h>
+#include <dos/dostags.h>
+#include <intuition/intuition.h>
 
 #include "workbench_intern.h"
 #include "support.h"
@@ -269,6 +273,221 @@ static VOID __Deinitialize_WB
     if (hc->hc_StartupReplyPort != NULL) DeleteMsgPort(hc->hc_StartupReplyPort);
 }
 
+/*
+ * Telling the user why a program did not start.
+ *
+ * A program started from an icon has no console. When its file cannot be
+ * loaded, or when it ends in failure right after its start, nothing would
+ * show: the icon is clicked and nothing happens. Both cases put up a
+ * requester with the reason, taken from the DOS error and from what the
+ * system refused to the program (resources/task_refusal.h).
+ */
+
+/* A program that fails within this time did not start, for its user. */
+#define LAUNCH_FAILED_TICKS (15 * TICKS_PER_SECOND)
+
+struct LaunchReport                 /* owned by the process that shows it */
+{
+    struct WorkbenchBase   *lr_Base;
+    ULONG                   lr_Used;
+    TEXT                    lr_Text[700];
+};
+
+struct LaunchWatch                  /* NP_ExitData of a started program */
+{
+    struct WorkbenchBase   *lw_Base;
+    struct DateStamp        lw_Started;
+    TEXT                    lw_Name[108];
+};
+
+static void launch_put(struct LaunchReport *report, CONST_STRPTR text)
+{
+    for (; *text && report->lr_Used + 1 < sizeof(report->lr_Text); text++)
+        report->lr_Text[report->lr_Used++] = *text;
+    report->lr_Text[report->lr_Used] = 0;
+}
+
+/* A requester does not wrap its text: break the lines of the report from
+ * start onwards at a width that fits a small screen. */
+#define LAUNCH_REPORT_WIDTH 64
+
+static void launch_wrap(struct LaunchReport *report, ULONG start)
+{
+    ULONG i, line = start, space = 0;
+
+    for (i = start; i < report->lr_Used; i++)
+    {
+        if (report->lr_Text[i] == '\n')
+        {
+            line = i + 1;
+            space = 0;
+        }
+        else if (report->lr_Text[i] == ' ')
+            space = i;
+        if (i - line >= LAUNCH_REPORT_WIDTH && space > line)
+        {
+            report->lr_Text[space] = '\n';
+            line = space + 1;
+            space = 0;
+        }
+    }
+}
+
+static void launch_put_number(struct LaunchReport *report, LONG value)
+{
+    TEXT digits[12];
+    ULONG i = sizeof(digits), magnitude = value < 0 ? -(ULONG)value : (ULONG)value;
+
+    digits[--i] = 0;
+    do
+    {
+        digits[--i] = '0' + magnitude % 10;
+        magnitude /= 10;
+    } while (magnitude);
+    if (value < 0)
+        digits[--i] = '-';
+    launch_put(report, &digits[i]);
+}
+
+static APTR launch_refusals(void)
+{
+    APTR TaskResBase = OpenResource("task.resource");
+
+    return (TaskResBase && ((struct Library *)TaskResBase)->lib_Version >= 3) ? TaskResBase : NULL;
+}
+
+/* Adds the last thing the system refused to the calling process, as a
+ * sentence of its own. FALSE when it was refused nothing. */
+static BOOL launch_put_refusal(struct LaunchReport *report)
+{
+    APTR TaskResBase = launch_refusals();
+    struct TaskRefusal refusals[TASK_REFUSAL_COUNT];
+    ULONG count, start;
+
+    if (!TaskResBase)
+        return FALSE;
+    count = ReadTaskRefusals(refusals, TASK_REFUSAL_COUNT, TRRF_CLEAR);
+    if (count > TASK_REFUSAL_COUNT)
+        count = TASK_REFUSAL_COUNT;
+    if (!count)
+        return FALSE;
+
+    launch_put(report, "\n");
+    start = report->lr_Used;
+    report->lr_Used += DescribeTaskRefusal(&refusals[count - 1], &report->lr_Text[start],
+                                           sizeof(report->lr_Text) - start - 2);
+    if (report->lr_Used > sizeof(report->lr_Text) - 3)
+        report->lr_Used = sizeof(report->lr_Text) - 3;
+    if (report->lr_Text[start] >= 'a' && report->lr_Text[start] <= 'z')
+        report->lr_Text[start] -= 'a' - 'A';
+    launch_put(report, ".");
+
+    return TRUE;
+}
+
+static struct LaunchReport *launch_report(CONST_STRPTR name, struct WorkbenchBase *WorkbenchBase)
+{
+    struct LaunchReport *report = AllocVec(sizeof(struct LaunchReport), MEMF_ANY);
+
+    if (report)
+    {
+        report->lr_Base = WorkbenchBase;
+        report->lr_Used = 0;
+        report->lr_Text[0] = 0;
+        launch_put(report, "\"");
+        launch_put(report, name);
+        launch_put(report, "\" ");
+    }
+
+    return report;
+}
+
+static void launch_show_entry(void)
+{
+    struct LaunchReport *report = FindTask(NULL)->tc_UserData;
+    struct WorkbenchBase *WorkbenchBase = report->lr_Base;
+    struct EasyStruct es =
+    {
+        sizeof(struct EasyStruct), 0, "Program not started", "%s", "OK"
+    };
+
+    EasyRequest(NULL, &es, NULL, (IPTR)report->lr_Text);
+    FreeVec(report);
+}
+
+/* The requester waits for the user in a process of its own: neither the
+ * handler nor an exiting program may block on it. Takes the report over. */
+static void launch_show(struct LaunchReport *report, struct WorkbenchBase *WorkbenchBase)
+{
+    const struct TagItem tags[] =
+    {
+        {NP_Entry,      (IPTR)launch_show_entry         },
+        {NP_Name,       (IPTR)"Workbench launch report" },
+        {NP_UserData,   (IPTR)report                    },
+        {NP_StackSize,  32768                           },
+        {NP_Input,      (IPTR)BNULL                     },
+        {NP_Output,     (IPTR)BNULL                     },
+        {NP_CurrentDir, (IPTR)BNULL                     },
+        {NP_HomeDir,    (IPTR)BNULL                     },
+        {TAG_DONE,      0                               }
+    };
+
+    launch_wrap(report, 0);
+    if (!CreateNewProc(tags))
+        FreeVec(report);
+}
+
+/* The program could not be loaded or started: error is the DOS error. */
+static void launch_failed(CONST_STRPTR name, LONG error, struct WorkbenchBase *WorkbenchBase)
+{
+    struct LaunchReport *report = launch_report(name, WorkbenchBase);
+    TEXT fault[96];
+
+    if (!report)
+        return;
+    launch_put(report, "could not be started");
+    if (error && Fault(error, NULL, fault, sizeof(fault)) > 0)
+    {
+        launch_put(report, ": ");
+        launch_put(report, fault);
+    }
+    launch_put(report, ".");
+    launch_put_refusal(report);
+    launch_show(report, WorkbenchBase);
+}
+
+/* Runs on the program's process when its entry has returned. */
+#if defined(__mc68000__) || defined(__m68k__)
+static void launch_exited(IPTR data, IPTR result)
+#else
+static void launch_exited(IPTR result, IPTR data)
+#endif
+{
+    struct LaunchWatch *watch = (struct LaunchWatch *)data;
+    struct WorkbenchBase *WorkbenchBase = watch->lw_Base;
+    struct LaunchReport *report;
+    struct DateStamp now;
+    LONG code = (LONG)result, ticks;
+
+    DateStamp(&now);
+    ticks = (now.ds_Days - watch->lw_Started.ds_Days) * (24 * 60 * 60 * TICKS_PER_SECOND)
+          + (now.ds_Minute - watch->lw_Started.ds_Minute) * (60 * TICKS_PER_SECOND)
+          + (now.ds_Tick - watch->lw_Started.ds_Tick);
+
+    if (code >= RETURN_ERROR && ticks >= 0 && ticks < LAUNCH_FAILED_TICKS
+        && (report = launch_report(watch->lw_Name, WorkbenchBase)) != NULL)
+    {
+        launch_put(report, "stopped right after it started, with return code ");
+        launch_put_number(report, code);
+        launch_put(report, ".");
+        if (!launch_put_refusal(report))
+            launch_put(report, "\nIt gave no reason. Started from a Shell, it may print one.");
+        launch_show(report, WorkbenchBase);
+    }
+
+    FreeVec(watch);
+}
+
 static VOID __HandleLaunch_WB
 (
     struct WBCommandMessage *message,
@@ -285,7 +504,9 @@ static VOID __HandleLaunch_WB
     BPTR              cd;
     IPTR              stacksize = WorkbenchBase->wb_DefaultStackSize;
     LONG              priority = 0;
+    LONG              error = 0;
     struct Process   *process;
+    struct LaunchWatch *watch = NULL;
 
     D(bug("[WBLIB] __HandleLaunch_WB('%s')\n", name));
 
@@ -311,12 +532,41 @@ static VOID __HandleLaunch_WB
     
     /* Load the program from disk */
     if (startup->sm_Segment == BNULL)
+    {
+        /* What the loader refuses from here on is about this file. */
+        APTR TaskResBase = launch_refusals();
+
+        if (TaskResBase)
+            ReadTaskRefusals(NULL, 0, TRRF_CLEAR);
         startup->sm_Segment = LoadSeg(name);
-    if (startup->sm_Segment == BNULL) goto error;
+    }
+    if (startup->sm_Segment == BNULL)
+    {
+        error = IoErr();
+        goto error;
+    }
     
     /* Duplicate lock for NP_HomeDir */
     home = DupLock(lock);
-    if (home == BNULL) goto error;
+    if (home == BNULL)
+    {
+        error = IoErr();
+        goto error;
+    }
+
+    /* Lets the program's own process report a failed start. Without it the
+       program still runs. */
+    watch = AllocVec(sizeof(struct LaunchWatch), MEMF_ANY);
+    if (watch)
+    {
+        ULONG i;
+
+        watch->lw_Base = WorkbenchBase;
+        DateStamp(&watch->lw_Started);
+        for (i = 0; i < sizeof(watch->lw_Name) - 1 && name[i]; i++)
+            watch->lw_Name[i] = name[i];
+        watch->lw_Name[i] = 0;
+    }
 
     const struct TagItem tags[]=
     {
@@ -328,6 +578,8 @@ static VOID __HandleLaunch_WB
         {NP_Input,      (IPTR)BNULL                     },
         {NP_Output,     (IPTR)BNULL                     },
         {NP_CurrentDir, (IPTR)BNULL                     },
+        {watch ? NP_ExitCode : TAG_IGNORE, (IPTR)launch_exited },
+        {watch ? NP_ExitData : TAG_IGNORE, (IPTR)watch  },
         {TAG_DONE,      0                               }
     };
 
@@ -347,11 +599,16 @@ static VOID __HandleLaunch_WB
         /* Send startup message to program */
         PutMsg(startup->sm_Process, (struct Message *) startup);
     }
+    else
+    {
+        launch_failed(name, IoErr(), WorkbenchBase);
+        FreeVec(watch);
+    }
     
     goto done;
     
 error:
-    //FIXME: report error somehow?
+    launch_failed(name, error, WorkbenchBase);
     D(bug("[WBLIB] __HandleLaunch_WB: Failed to launch program. Deallocating resources.\n"));
     if (startup->sm_Segment != BNULL) UnLoadSeg(startup->sm_Segment);
     DestroyWBS(startup);
