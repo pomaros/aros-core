@@ -35,9 +35,13 @@ typedef int BOOL;
 #define MAP_Readable 1
 #define MAP_Executable 4
 struct KernelBase { int unused; };
-struct hunk { uint32_t size; BPTR next; char data[]; } __attribute__((packed));
-#define BPTR2HUNK(value) ((struct hunk *)((char *)(value) - offsetof(struct hunk, next)))
-#define HUNK2BPTR(value) ((BPTR)&(value)->next)
+/* The 64-bit segment of dos/bptr.h. */
+struct AROSSegment { uint32_t seg_Pad; uint32_t seg_Size; BPTR seg_Next; char seg_Data[]; } __attribute__((packed));
+#define BPTR2HUNK(value) ((struct AROSSegment *)((char *)(value) - offsetof(struct AROSSegment, seg_Next)))
+#define HUNK2BPTR(value) ((BPTR)&(value)->seg_Next)
+/* The hosted branch of the protector: the host protects the mapping itself. */
+#define AROS_FLAVOUR_STANDALONE 1
+#define AROS_FLAVOUR 2
 static unsigned protects;
 static void *last_address;
 static uint32_t last_length;
@@ -69,20 +73,21 @@ static void check(unsigned later_page)
     uint8_t *code = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     uint8_t *data = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     assert(code != MAP_FAILED && data != MAP_FAILED);
-    struct hunk *h = (void *)code, *d = (void *)data;
-    h->size = (uint32_t)length; h->next = 0;
-    d->size = (uint32_t)page; d->next = HUNK2BPTR(h);
-    void *payload = code + (later_page ? 2 * page : 28);
+    struct AROSSegment *h = (void *)code, *d = (void *)data;
+    h->seg_Size = (uint32_t)length; h->seg_Next = 0;
+    d->seg_Size = (uint32_t)page; d->seg_Next = HUNK2BPTR(h);
+    /* Behind the stub and its literal when it shares their page. */
+    void *payload = later_page ? (void *)(code + 2 * page) : (void *)(h->seg_Data + 16);
     const uint32_t body[] = {0x52800920, 0xd65f03c0}; /* mov w0,#73; ret */
     const uint32_t jump[] = {0x58000050, 0xd61f0200}; /* ldr x16,literal; br x16 */
     memcpy(payload, body, sizeof body);
-    memcpy(h->data, jump, sizeof jump);
-    memcpy(h->data + sizeof jump, &payload, sizeof payload);
-    assert(!executable(h->data));
+    memcpy(h->seg_Data, jump, sizeof jump);
+    memcpy(h->seg_Data + sizeof jump, &payload, sizeof payload);
+    assert(!executable(h->seg_Data));
     if (later_page) {
         /* Protecting only a page-aligned payload still misses the entry stub. */
         assert(mprotect(payload, sizeof body, PROT_READ | PROT_EXEC) == 0);
-        assert(executable(payload) && !executable(h->data));
+        assert(executable(payload) && !executable(h->seg_Data));
     } else {
         /* The previous raw payload call is rejected by the real host. */
         errno = 0;
@@ -94,9 +99,9 @@ static void check(unsigned later_page)
     assert(protects == before);
     assert(protect_elf_code_hunk(HUNK2BPTR(d), payload, sizeof body, NULL));
     assert(protects == before + 1 && last_address == code && last_length == length);
-    assert(executable(h->data) && executable(payload) && !executable(data));
-    assert(((int (*)(void))h->data)() == 73);
-    d->data[0] = 42; assert(d->data[0] == 42); /* independent data stays R/W */
+    assert(executable(h->seg_Data) && executable(payload) && !executable(data));
+    assert(((int (*)(void))h->seg_Data)() == 73);
+    d->seg_Data[0] = 42; assert(d->seg_Data[0] == 42); /* independent data stays R/W */
     assert(munmap(code, length) == 0 && munmap(data, page) == 0);
 }
 int main(void)
