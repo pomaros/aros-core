@@ -557,6 +557,7 @@ char *getcwd(char *buf, size_t size);
 long pathconf(const char *path, int name);
 long sysconf(int name);
 char *ttyname(int fd);
+int ttyname_r(int fd, char *buf, size_t len);
 int getopt(int argc, char *const argv[], const char *optstring);
 extern char *optarg;
 extern int optind, opterr, optopt;

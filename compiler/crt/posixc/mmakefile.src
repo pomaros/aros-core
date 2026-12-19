@@ -203,6 +203,7 @@ POSIXC := \
     pread64 \
     pthread_atfork \
     ptsname \
+    ptsname_r \
     pwrite \
     pwrite64 \
     popen \
@@ -311,6 +312,7 @@ POSIXC := \
     tmpnam \
     truncate \
     ttyname \
+    ttyname_r \
     umask \
     uname \
     ungetc \

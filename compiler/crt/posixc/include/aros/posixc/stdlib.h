@@ -81,6 +81,7 @@ char *mkdtemp(char *);
 int grantpt(int);
 int posix_openpt(int);
 char *ptsname(int);
+int ptsname_r(int, char *, size_t);
 int unlockpt(int);
 #endif
 

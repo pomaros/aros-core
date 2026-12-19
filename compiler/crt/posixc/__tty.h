@@ -85,6 +85,9 @@ static inline int __tty_info(int fd, struct TTYInfo *info)
     return __tty_packet(fd, ACTION_TTY_INFO, (SIPTR)info, 0, NULL);
 }
 
+/* Room for any terminal name: "/dev/pts/" and ten digits */
+#define __TTY_NAME_MAX 24
+
 /* The name of a pseudo-terminal's slave in the caller's path convention:
    /dev/pts/<unit> when Unix paths are on, PTY:<unit> otherwise. */
 static inline void __tty_slave_name(char *buf, LONG unit, int unix_paths)

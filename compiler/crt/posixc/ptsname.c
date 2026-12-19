@@ -9,7 +9,6 @@
 
 #include "__posixc_intbase.h"
 #include "__cwd_runtime.h"
-#include "__tty.h"
 
 /*****************************************************************************
 
@@ -41,22 +40,15 @@
     BUGS
 
     SEE ALSO
-        posix_openpt(), grantpt(), unlockpt(), ptsname(), openpty()
+        ptsname_r(), posix_openpt(), grantpt(), unlockpt(), openpty()
 
     INTERNALS
 
 ******************************************************************************/
 {
     struct PosixCIntBase *PosixCBase = __cwd_runtime_base();
-    struct TTYInfo info;
 
-    if (__tty_info(fd, &info) != 0)
+    if (ptsname_r(fd, PosixCBase->tty_name, sizeof(PosixCBase->tty_name)) != 0)
         return NULL;
-    if (!(info.ti_Flags & TTYF_MASTER))
-    {
-        errno = ENOTTY;
-        return NULL;
-    }
-    __tty_slave_name(PosixCBase->tty_name, info.ti_Unit, __cwd_runtime_conversion());
     return PosixCBase->tty_name;
 } /* ptsname() */
