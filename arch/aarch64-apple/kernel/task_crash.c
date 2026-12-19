@@ -189,7 +189,7 @@ static int crash_object(const void *address, uint64_t size)
     return 1;
 }
 
-static void crash_read_name(const char *name, char *out, uint32_t capacity)
+void AROSAppleReadTaskName(const char *name, char *out, uint32_t capacity)
 {
     uint64_t address = (uint64_t)(uintptr_t)name;
     uint32_t n = 0;
@@ -333,7 +333,7 @@ static int crash_place_seglist(struct Task *task, uint64_t address,
             struct AROSAppleCrashText t;
 
             crash_place_clear(p, address);
-            crash_read_name(task->tc_Node.ln_Name, p->module, sizeof(p->module));
+            AROSAppleReadTaskName(task->tc_Node.ln_Name, p->module, sizeof(p->module));
             crash_text_init(&t, p->section, sizeof(p->section));
             crash_text_str(&t, "seg");
             crash_text_dec(&t, index);
@@ -445,7 +445,7 @@ static void crash_report(const struct AROSAppleRuntimeFrame *frame,
     e->task_type = 0;
     e->td_nest = -1;
     e->id_nest = -1;
-    crash_read_name(task != NULL ? task->tc_Node.ln_Name : NULL,
+    AROSAppleReadTaskName(task != NULL ? task->tc_Node.ln_Name : NULL,
         e->task_name, sizeof(e->task_name));
     if (task != NULL) {
         e->task_type = task->tc_Node.ln_Type;

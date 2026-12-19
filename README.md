@@ -35,6 +35,8 @@ wrapping or reusing identifiers; callers use the API from task context.
 
 ## Generic diagnostics
 
+- [StallTrace](developer/debug/test/kernel/stalltrace/README.md) records AArch64 SMP scheduling decisions, measures wake latency and timer reads, and exports a Perfetto timeline.
+
 - [Executable segment ownership](developer/debug/test/dos/seglist_owner_host/README.md): generated segments across initial and borrowed pages, protected release, bootstrap and allocation-failure controls.
 
 - [Buffered stdio positions](developer/debug/test/crt/stdio_seek_host/README.md): large-file seek/tell, preserved buffers and output-flush error propagation with compiling negative controls.

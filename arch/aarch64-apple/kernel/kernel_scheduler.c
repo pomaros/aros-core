@@ -15,6 +15,8 @@
 static int restricted_park(struct Task *, int);
 #define CORE_SCHEDULER_PARK(task, commit) restricted_park(task, commit)
 static int resume_cpu(struct Task *);
+extern void AROSAppleReadTaskName(const char *, char *, uint32_t);
+#define CORE_SCHEDULER_READ_NAME AROSAppleReadTaskName
 #define CORE_SCHEDULER_RESUME_CPU(task) resume_cpu(task)
 #define CORE_SCHEDULER_TIME_US() AROSAppleSMPTimeUS()
 #define CORE_SCHEDULER_TIME_AVAILABLE() 1
@@ -110,6 +112,7 @@ static int restricted_park_control(struct Task *task,struct ExceptionContext *co
             /* Still ready: a RemTask() takes the ready lock alone. */
             if (task->tc_State==TS_READY) {
                 Remove(&task->tc_Node);
+                core_Trace(STALL_CANCEL, task, TS_WAIT, 0);
                 execution->park_flags|=AROS_TASK_PARKED;
                 task->tc_SigWait=0;
                 __atomic_store_n(&task->tc_State,TS_WAIT,__ATOMIC_SEQ_CST);

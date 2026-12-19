@@ -58,6 +58,10 @@ struct KernelBase;
 extern int AROS_SLIB_ENTRY(KrnIsSuper, Kernel, 13)(void);
 #endif
 
+#if defined(__AROSEXEC_SMP__)
+#include "stalltrace.h"
+#endif
+
 /* When the last CPU-usage window was closed (microseconds). */
 static ULONG core_TaskUsageStamp = 0;
 
@@ -189,6 +193,7 @@ static inline void core_EnqueueWoken(struct Task *task)
     }
     else
         Enqueue(&SysBase->TaskReady, &task->tc_Node);
+    core_Trace(STALL_WAKE, task, TS_READY, GetIntETask(task) ? STALL_FIRST : 0);
 }
 
 /* Check if the currently running task on this cpu should be rescheduled */
@@ -426,9 +431,15 @@ void core_Switch(void)
          */
         if ((newState == TS_READY) && !FLAG_SCHEDQUANTUM_ISSET &&
             core_HigherPriorityReady(task, 1U << cpunum))
+        {
             core_EnqueueReadyFirst(task);
+            core_Trace(STALL_SWITCH, task, newState, STALL_FIRST);
+        }
         else
+        {
             Enqueue(toList, &task->tc_Node);
+            core_Trace(STALL_SWITCH, task, newState, FLAG_SCHEDQUANTUM_ISSET ? STALL_QUANTUM : 0);
+        }
         KrnSpinUnLock(toLock);
     }
     else
@@ -495,6 +506,7 @@ struct Task *core_Dispatch(void)
             if (CORE_SCHEDULER_PARK(newtask, TRUE))
             {
                 Remove(&newtask->tc_Node);
+                core_Trace(STALL_CANCEL, newtask, TS_WAIT, 0);
                 /* It waits again: no longer a task that has just woken */
                 if (GetIntETask(newtask))
                     __atomic_fetch_and(&GetIntETask(newtask)->iet_FreezeFlags, (UBYTE)~IETF_WOKEN, __ATOMIC_RELEASE);
@@ -511,6 +523,7 @@ struct Task *core_Dispatch(void)
                 GetIntETask(newtask)->iet_CpuNumber = cpunum;
             __atomic_store_n(&newtask->tc_State, TS_RUN, __ATOMIC_RELEASE);
             SET_THIS_TASK_LOCKED(newtask);
+            core_Trace(STALL_RUN, newtask, TS_RUN, 0);
             FLAG_SCHEDEVICT_CLEAR;
             fromReady = TRUE;
             break;
@@ -616,6 +629,7 @@ struct Task *core_Dispatch(void)
          * Idle counter is incremented every time when we enter here,
          * not only once. This is correct.
          */
+        core_Trace(STALL_IDLE, NULL, 0, 0);
         SysBase->IdleCount++;
         FLAG_SCHEDSWITCH_SET;
     }
@@ -679,6 +693,7 @@ static void core_FreezeLocked(struct Task *task, struct Task *all)
     {
         case TS_READY:
             Remove(&task->tc_Node);
+            core_Trace(STALL_CANCEL, task, TS_FROZEN, 0);
             iet->iet_FrozenState = TS_READY;
             __atomic_store_n(&task->tc_State, TS_FROZEN, __ATOMIC_SEQ_CST);
             Enqueue(&SysBase->TaskWait, &task->tc_Node);
@@ -930,6 +945,8 @@ void core_ReschedTask(struct Task *task, ULONG newState)
     }
     else
     {
+        if (oldState == TS_READY)
+            core_Trace(STALL_CANCEL, task, TS_REMOVED, 0);
         /* TS_REMOVED: on no list from here */
         task->tc_State = TS_TOMBSTONED;
     }

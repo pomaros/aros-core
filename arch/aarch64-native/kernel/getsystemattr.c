@@ -11,6 +11,7 @@
 */
 
 #include <aros/kernel.h>
+#include <aros/stalltrace.h>
 #include <exec/execbase.h>
 #include <proto/exec.h>
 
@@ -112,6 +113,13 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
 
     switch (id)
     {
+#if defined(__AROSEXEC_SMP__)
+    case KATTR_StallTrace:
+    {
+        extern const struct StallControl core_StallControl;
+        return (intptr_t)&core_StallControl;
+    }
+#endif
     case KATTR_Architecture:
         return (intptr_t)"aarch64-raspi";
 

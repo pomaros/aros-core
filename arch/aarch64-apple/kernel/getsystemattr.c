@@ -8,6 +8,7 @@
 
 #include <aros/config.h>
 #include <aros/kernel.h>
+#include <aros/stalltrace.h>
 #include <aros/libcall.h>
 #include <aros/apple/platformtimer.h>
 #include <aros/apple/startup.h>
@@ -42,6 +43,13 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
 
     switch (id)
     {
+#if defined(__AROSEXEC_SMP__)
+    case KATTR_StallTrace:
+    {
+        extern const struct StallControl core_StallControl;
+        return (intptr_t)&core_StallControl;
+    }
+#endif
     case AROS_RESTRICTED_KATTR_API:
         return (intptr_t)&AROSRestrictedAPI;
     case KATTR_PageProtect:

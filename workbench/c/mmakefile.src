@@ -60,6 +60,10 @@ FILES := \
     WaitForPort \
     Which
 
+ifeq ($(AROS_TARGET_CPU)-$(AROS_TARGET_VARIANT),aarch64-smp)
+    FILES += StallTrace
+endif
+
 FILESSHRD := \
     Eval
 
