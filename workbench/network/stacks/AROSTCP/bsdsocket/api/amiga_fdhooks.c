@@ -339,7 +339,7 @@ static UWORD fdh_sock_poll(APTR data, LONG fd, UWORD events, struct fd_poll_arm 
         level = splnet();
         if (arm)
         {
-            if ((sb = socket_poll_arm(so, arm->fpa_Task, arm->fpa_Signals)) == NULL)
+            if ((sb = socket_poll_arm(so, events, arm->fpa_Task, arm->fpa_Signals)) == NULL)
                 arm->fpa_Error = ENOMEM;
             else
             {

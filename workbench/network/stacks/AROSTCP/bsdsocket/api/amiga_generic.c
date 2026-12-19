@@ -751,11 +751,16 @@ unselect(register struct newselbuf *sb)
         register struct newselitem *si = &sb->s_item[i];
 
         /*
-         *	We remove this item from its device chain.
-         *	If selwakeup already got to it, then this is a nop.
+         *	We remove this item from its device chain, and the next
+         *	item's back pointer then leads to our predecessor: without
+         *	that, removing the next item later wrote through a pointer
+         *	into this one, which may be freed by then. If selwakeup
+         *	already got to it (si_prev leads to its own si_next, which
+         *	is NULL), then this is a nop.
          */
 
-        *si->si_prev = si->si_next;
+        if((*si->si_prev = si->si_next) != NULL)
+            si->si_next->si_prev = si->si_prev;
     }
 }
 
@@ -766,16 +771,18 @@ unselect(register struct newselbuf *sb)
  */
 void selwakeup(struct newselitem **hdr)
 {
-    register struct newselitem **sip;
-    register struct newselitem *si;
+    register struct newselitem *si, *next;
 
     ObtainSemaphore(&select_semaphore);
 
-    for(sip = hdr; (si = *sip) != 0; sip = &si->si_next) {
+    for(si = *hdr; si != 0; si = next) {
         register struct newselbuf *sb;
         int old_state;
 
-        /* for when unselect tries to dequeue this item */
+        /* for when unselect tries to dequeue this item: it is off the
+           chain, so it leads nowhere and unselect writes only into it */
+        next = si->si_next;
+        si->si_next = NULL;
         si->si_prev = &si->si_next;
 
         /* check for wakeup */
@@ -795,12 +802,15 @@ void selwakeup(struct newselitem **hdr)
 
 /*
  * Descriptor readiness (fd.library FD_Poll()) over the same selection
- * engine: one select buffer per armed socket, queued on both of its
- * buffers, whose selwakeup() signals the polling task instead of waking a
- * sleeper. Both buffers are queued so that errors and shutdown are seen
- * even when no ordinary event was asked for.
+ * engine: one select buffer per armed socket, whose selwakeup() signals
+ * the polling task instead of waking a sleeper. It is always queued on the
+ * receive buffer, which every error, shutdown and urgent-data event wakes
+ * (sorwakeup() and sohasoutofband()), and on the send buffer only when
+ * AROS_POLL_OUT is asked for: otherwise each ACK that frees send space
+ * would wake a reader for nothing.
  */
-struct newselbuf *socket_poll_arm(struct socket *so, struct Task *task, ULONG signals)
+struct newselbuf *socket_poll_arm(struct socket *so, UWORD events,
+                                  struct Task *task, ULONG signals)
 {
     struct newselbuf *sb;
     struct SocketWaiter w;
@@ -813,7 +823,8 @@ struct newselbuf *socket_poll_arm(struct socket *so, struct Task *task, ULONG si
     sb->s_signals = signals;
     w.sb = sb;
     sbselqueue(&so->so_rcv, &w);
-    sbselqueue(&so->so_snd, &w);
+    if(events & AROS_POLL_OUT)
+        sbselqueue(&so->so_snd, &w);
     return sb;
 }
 

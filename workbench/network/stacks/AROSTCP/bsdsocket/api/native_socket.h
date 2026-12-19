@@ -19,7 +19,7 @@ LONG native_recvfrom(LONG,caddr_t,LONG,LONG,caddr_t,LONG *,struct SocketBase *);
 struct socket;
 struct newselbuf;
 struct Task;
-struct newselbuf *socket_poll_arm(struct socket *, struct Task *, ULONG);
+struct newselbuf *socket_poll_arm(struct socket *, UWORD, struct Task *, ULONG);
 void socket_poll_disarm(struct newselbuf *);
 UWORD socket_poll_state(struct socket *, UWORD);
 #endif
