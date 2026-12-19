@@ -173,7 +173,8 @@ static uint64_t restricted_park_flags(struct Task *task,struct ExceptionContext 
 }
 #else
 /* The single-CPU scheduler has no park point: restricted threads need the
- * SMP build, which every product uses. */
+ * SMP build.  The one-CPU build (the VM product) compiles this file and
+ * answers that it cannot park. */
 static int restricted_park_control(struct Task *task,struct ExceptionContext *context,
     uint64_t set,uint64_t clear)
 { (void)task;(void)context;(void)set;(void)clear;return 0; }

@@ -795,11 +795,16 @@ static int r_debug_stop(struct Restricted *r,struct AROSAppleTaskExecution *exec
  * EL1 itself never steps or breaks: KDE stays clear and the breakpoints
  * match EL0 only, so a return to EL1 leaves the registers as they are. */
 static uint32_t debug_generation;
+#if defined(__AROSEXEC_SMP__)
+#define R_DEBUG_CPUS AROS_APPLE_SMP_MAX_CPUS
+#else
+#define R_DEBUG_CPUS 1
+#endif
 static struct {
     unsigned char step,loaded;
     uint32_t generation;
     const struct RestrictedDomain *domain;
-} debug_cpu[AROS_APPLE_SMP_MAX_CPUS];
+} debug_cpu[R_DEBUG_CPUS];
 static unsigned r_breakpoint_registers(void)
 {
     uint64_t features;
@@ -823,7 +828,7 @@ void AROSAppleRestrictedDebugArm(const struct AROSAppleRuntimeFrame *regs,void *
 #else
     unsigned cpu=0;
 #endif
-    if (cpu>=AROS_APPLE_SMP_MAX_CPUS || (regs->spsr&31)) return;
+    if (cpu>=R_DEBUG_CPUS || (regs->spsr&31)) return;
     const struct RestrictedDomain *d=slot ? ((const struct Restricted *)slot)->domain : NULL;
     unsigned char step=(regs->spsr&UINT64_C(0x200000))!=0;
     uint32_t count=d ? __atomic_load_n(&d->breakpoint_count,__ATOMIC_ACQUIRE) : 0;
