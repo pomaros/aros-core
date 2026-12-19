@@ -234,6 +234,21 @@ static LONG spawn_launcher(void)
     return ret;
 }
 
+/* Frees a path list made by __exec_program_path(). */
+static void free_path(BPTR path)
+{
+    BPTR *node = BADDR(path);
+
+    while (node)
+    {
+        BPTR next = node[0];
+
+        UnLock(node[1]);
+        FreeVec(node);
+        node = BADDR(next);
+    }
+}
+
 int __posix_spawn(pid_t *pid, const char *path, int search,
     const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr,
     char *const argv[], char *const envp[])
@@ -244,7 +259,8 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
     struct spawn_request request;
     struct __cwd_snapshot paths;
     struct Task *process;
-    BPTR cwd = BNULL, home = BNULL;
+    BPTR cwd = BNULL, home = BNULL, command_path = BNULL;
+    char *found = NULL;
     IPTR stack;
     BYTE signal;
     int saved_errno = errno, old_flags, error = 0;
@@ -260,10 +276,22 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
     if (self->tc_Node.ln_Type != NT_PROCESS || !GetETaskID(self))
         return ENOSYS;
 
+    /* posix_spawnp() searches here, before any file action: a relative
+       PATH entry means the caller's directory, as in POSIX. The child gets
+       the full name. */
+    if (search && !strpbrk(path, "/:"))
+    {
+        error = __exec_search(path, &found);
+        errno = saved_errno;
+        if (error)
+            return error;
+        path = found;
+    }
+
     memset(&request, 0, sizeof(request));
     request.parent = self;
     request.path = path;
-    request.search = search;
+    request.search = 0;
     request.argv = argv;
     request.envp = envp;
     request.actions = actions;
@@ -298,6 +326,10 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
 
     stack = (IPTR)self->tc_SPUpper - (IPTR)self->tc_SPLower;
     cli = Cli();
+    /* A thread has no Shell of its own: the child gets the program's path,
+       as a child of the program's Process would. */
+    if (!cli)
+        command_path = __exec_program_path();
     if (cli && cli->cli_DefaultStack * CLI_DEFAULTSTACK_UNIT > stack)
         stack = cli->cli_DefaultStack * CLI_DEFAULTSTACK_UNIT;
     if (stack < SPAWN_MIN_STACK)
@@ -306,6 +338,7 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
     signal = AllocSignal(-1);
     if (signal == -1)
     {
+        free_path(command_path);
         error = EAGAIN;
         goto fail;
     }
@@ -323,6 +356,7 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
             { NP_CloseOutput,   FALSE },
             { NP_CloseError,    FALSE },
             { NP_Cli,           TRUE },
+            { command_path ? NP_Path : TAG_IGNORE, (IPTR)command_path },
             { NP_CurrentDir,    (IPTR)cwd },
             { NP_HomeDir,       (IPTR)home },
             { NP_Name,          (IPTR)"posix_spawn()" },
@@ -342,6 +376,7 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
         if (process)
         {
             cwd = home = BNULL; /* the child owns them now */
+            command_path = BNULL;
             while (!__atomic_load_n(&request.done, __ATOMIC_ACQUIRE))
                 Wait(request.parent_mask);
         }
@@ -366,10 +401,14 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
     __posixc_children_add(request.children, request.child);
     if (pid)
         *pid = child_pid;
+    FreeVec(found);
     errno = saved_errno;
     return 0;
 
 fail:
+    /* A path list given to a failed CreateNewProc() may have been freed
+       with its CLI or not: it is left alone, at worst a leak. */
+    FreeVec(found);
     if (cwd)
         UnLock(cwd);
     if (home)

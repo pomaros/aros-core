@@ -3,6 +3,7 @@
 #ifndef POSIXC_SPAWN_H
 #define POSIXC_SPAWN_H
 #include <spawn.h>
+#include <dos/bptr.h>
 
 /* One posix_spawn_file_actions_t entry, applied in order by the child. */
 enum {
@@ -29,6 +30,12 @@ struct __posix_spawn_action {
 #define __SPAWN_KNOWN    (__SPAWN_HONOURED | POSIX_SPAWN_SETPGROUP | \
                           POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER | \
                           POSIX_SPAWN_SETSID)
+
+/* Program search of execvp(), execlp() and posix_spawnp() (__exec.c): 0 and
+   an AllocVec'd absolute path in the caller's convention, or an error. */
+int __exec_search(const char *name, char **result);
+/* A copy of the program's Shell path for NP_Path, or BNULL. */
+BPTR __exec_program_path(void);
 
 int __posix_spawn(pid_t *pid, const char *path, int search,
     const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr,

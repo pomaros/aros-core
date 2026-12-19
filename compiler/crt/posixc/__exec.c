@@ -30,6 +30,8 @@
 #include "__fdesc.h"
 #include "__cwd_runtime.h"
 #include "__vfork.h"
+#include "__spawn.h"
+#include "__fd_namespace.h"
 
 static BOOL containswhite(const char *str);
 static char *escape(const char *str);
@@ -39,7 +41,7 @@ static void __exec_cleanup(struct PosixCIntBase *PosixCBase);
 
 static void __exec_do_regular(struct PosixCIntBase *PosixCBase);
 static void __exec_do_pretend_child(struct PosixCIntBase *PosixCBase);
-static char * assign_filename(const char *filename, int searchpath, char **environ, struct PosixCIntBase *PosixCBase);
+static char * assign_filename(const char *filename, int searchpath, struct PosixCIntBase *PosixCBase);
 static APTR __exec_prepare_pretend_child(char *filename2, char *const argv[], char *const envp[],
         struct PosixCIntBase *PosixCBase);
 static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *const envp[],
@@ -110,7 +112,7 @@ APTR __exec_prepare(const char *filename, int searchpath, char *const argv[], ch
     /* Remember current stdcbase, child may overwrite it and mess up exiting */
     PosixCBase->exec_oldstdcbase = PosixCBase->PosixCBase.StdCBase;
 
-    filename2 = assign_filename(filename, searchpath, environ, PosixCBase);
+    filename2 = assign_filename(filename, searchpath, PosixCBase);
     if (!filename2)
         goto error;
 
@@ -131,130 +133,285 @@ error:
     return (APTR)NULL;
 }
 
-static char * assign_filename(const char *filename, int searchpath, char **environ, struct PosixCIntBase *PosixCBase)
+/* The Shell of the program: the calling Process's CLI or, for a thread
+   without one (pthreads have none), the CLI of the Process that started the
+   program, whose descriptor namespace the thread shares. That Process
+   outlives the program's threads; its path is read as it stands, so a
+   program that changes its own Shell path meanwhile races with this. */
+static struct CommandLineInterface *program_cli(void)
 {
-    /* Search path if asked and no directory separator is present in the file */
-    if (searchpath && index(filename, '/') == NULL && index(filename, ':') == NULL)
+    struct Task *me = FindTask(NULL), *program;
+    struct __fd_namespace *space;
+    struct CommandLineInterface *cli = NULL;
+
+    if (me->tc_Node.ln_Type == NT_PROCESS && (cli = Cli()) != NULL)
+        return cli;
+    space = __fd_namespace_current();
+    if (!space || !space->process_id)
+        return NULL;
+    Forbid();
+    program = FindTaskByPID(space->process_id);
+    if (program && program->tc_Node.ln_Type == NT_PROCESS)
+        cli = BADDR(((struct Process *)program)->pr_CLI);
+    Permit();
+    return cli;
+}
+
+/* A copy of the program's Shell path for NP_Path, in the layout C:Path and
+   dos.library use (AllocVec'd pairs of next and lock). BNULL if there is
+   none or memory ran out partway: the copy then ends early. */
+BPTR __exec_program_path(void)
+{
+    struct CommandLineInterface *cli = program_cli();
+    BPTR path = BNULL, *tail = &path, *old;
+
+    if (!cli)
+        return BNULL;
+    for (old = BADDR(cli->cli_CommandDir); old; old = BADDR(old[0]))
     {
-        int i, len, size;
-        char *path = NULL, *path_ptr, *path_item, *filename2;
-        const char * filename2_dos;
-        BPTR lock;
-        BOOL found_noexec = FALSE;
-        struct FileInfoBlock *fib;
+        BPTR *node = AllocVec(2 * sizeof(BPTR), MEMF_CLEAR);
 
-        if (environ)
+        if (!node)
+            break;
+        node[1] = DupLock(old[1]);
+        if (!node[1])
         {
-            for (i=0; environ[i]; i++)
-            {
-                if (strncmp(environ[i], "PATH=", 5) == 0)
-                {
-                    path = &environ[i][5];
-                    break;
-                }
-            }
+            FreeVec(node);
+            break;
         }
-
-        if (!path)
-            path = getenv("PATH");
-
-        if (!path)
-            path = ":/bin:/usr/bin";
-
-        D(bug("assign_filename: PATH('%s')\n", path));
-
-        path_ptr = AllocPooled(PosixCBase->exec_pool, strlen(path) + 1);
-        if (!path_ptr)
-        {
-            errno = ENOMEM;
-            return NULL;
-        }
-        strcpy(path_ptr, path);
-        path = path_ptr;
-
-        D(bug("assign_filename: PATH('%s')\n", path));
-
-        size = 128;
-        filename2 = AllocPooled(PosixCBase->exec_pool, size);
-        if (!filename2)
-        {
-            errno = ENOMEM;
-            return NULL;
-        }
-
-        /* Optional: used to skip non-executable matches so that POSIX
-           EACCES vs ENOENT can be reported.  A NULL fib degrades to the
-           previous "first existing file wins" behaviour. */
-        fib = AllocDosObject(DOS_FIB, NULL);
-
-        for(path_ptr = path, lock = (BPTR)NULL, path_item = strsep(&path_ptr, ",:");
-            lock == (BPTR)NULL && path_item != NULL;
-            path_item = strsep(&path_ptr, ",:")
-        )
-        {
-            if(path_item[0] == '\0')
-                path_item = ".";
-
-            len = strlen(path_item) + strlen(filename) + 2;
-
-            if (len > size)
-            {
-                FreePooled(PosixCBase->exec_pool, filename2, size);
-                size = len;
-                filename2 = AllocPooled(PosixCBase->exec_pool, size);
-                if (!filename2)
-                {
-                    if (fib != NULL)
-                        FreeDosObject(DOS_FIB, fib);
-                    errno = ENOMEM;
-                    return NULL;
-                }
-            }
-
-            strcpy(filename2, path_item);
-            strcat(filename2, "/");
-            strcat(filename2, filename);
-            filename2_dos = __path_u2a(filename2);
-            if (!filename2_dos)
-            {
-                if (fib != NULL)
-                    FreeDosObject(DOS_FIB, fib);
-                return NULL;
-            }
-            lock = Lock(filename2_dos, SHARED_LOCK);
-            D(bug("assign_filename: Lock(\"%s\") == %x\n", filename2, (APTR)lock));
-
-            /* POSIX: a file that exists but is not executable must not be
-               selected here; if no executable match is found we report
-               EACCES instead of ENOENT.  (FIBF_EXECUTE is active low.) */
-            if (lock != (BPTR)NULL && fib != NULL)
-            {
-                if (Examine(lock, fib) == DOSTRUE
-                    && fib->fib_DirEntryType < 0
-                    && (fib->fib_Protection & FIBF_EXECUTE))
-                {
-                    found_noexec = TRUE;
-                    UnLock(lock);
-                    lock = (BPTR)NULL;
-                }
-            }
-        }
-
-        if (fib != NULL)
-            FreeDosObject(DOS_FIB, fib);
-
-        if(lock != (BPTR)NULL)
-            UnLock(lock);
-        else
-        {
-            errno = found_noexec ? EACCES : ENOENT;
-            return NULL;
-        }
-
-        return filename2;
+        *tail = MKBADDR(node);
+        tail = &node[0];
     }
-    else
+    return path;
+}
+
+static BOOL search_try(CONST_STRPTR dospath, struct FileInfoBlock *fib,
+                       BOOL *noexec, BPTR *found)
+{
+    BPTR lock = Lock(dospath, SHARED_LOCK);
+
+    if (!lock)
+        return FALSE;
+    /* FIBF_EXECUTE is active low */
+    if (Examine(lock, fib) && fib->fib_DirEntryType < 0)
+    {
+        if (!(fib->fib_Protection & FIBF_EXECUTE))
+        {
+            *found = lock;
+            return TRUE;
+        }
+        *noexec = TRUE;
+    }
+    UnLock(lock);
+    return FALSE;
+}
+
+/* Program search shared by execvp(), execlp() and posix_spawnp().
+
+   A name with no '/' and no ':' is looked up, in this order:
+   1. each entry of PATH, if PATH is set. With Unix path conversion on
+      (programs started by __posixc_nixmain()) entries are Unix paths
+      separated by ':', a volume written /SYS/C, as POSIX and the PATH that
+      __posixc_nixmain() builds from the Shell path. Otherwise entries are
+      AROS paths separated by ';', so that a volume can be named: SYS:C;Work:bin.
+      An empty entry is the current directory; relative entries are
+      relative to the caller's current directory.
+   2. each directory of the program's Shell command path (C:Path): the
+      calling Process's, or for a pthread the program Process's,
+   3. C:,
+   the order in which the Shell looks after its resident list. The current
+   directory is not searched unless PATH names it, as in POSIX. Directories
+   and files without the E protection bit are skipped; when only such files
+   are found the error is EACCES, otherwise ENOENT.
+
+   On success *result is an absolute path in the caller's path convention,
+   allocated with AllocVec(). */
+int __exec_search(const char *name, char **result)
+{
+    POSIXC_CWD_SCOPE_OR_RETURN(ENOMEM);
+    char ***environptr = __posixc_get_environptr();
+    char **env = environptr ? *environptr : NULL;
+    const char *path = NULL;
+    BOOL unix_paths = __cwd_runtime_conversion();
+    struct CommandLineInterface *cli = NULL;
+    struct FileInfoBlock *fib;
+    BPTR found = BNULL;
+    BOOL noexec = FALSE;
+    char *copy = NULL, *buf = NULL, *rest, *entry;
+    size_t namelen = strlen(name), size = 0;
+    int error = 0, i;
+
+    *result = NULL;
+    if (env)
+        for (i = 0; env[i]; i++)
+            if (strncmp(env[i], "PATH=", 5) == 0)
+            {
+                path = env[i] + 5;
+                break;
+            }
+    if (!path)
+        path = getenv("PATH");
+
+    fib = AllocDosObject(DOS_FIB, NULL);
+    if (!fib)
+        return ENOMEM;
+
+    if (path)
+    {
+        copy = AllocVec(strlen(path) + 1, MEMF_ANY);
+        if (!copy)
+        {
+            error = ENOMEM;
+            goto done;
+        }
+        strcpy(copy, path);
+        for (rest = copy; !found && (entry = strsep(&rest, unix_paths ? ":" : ";")); )
+        {
+            size_t need = strlen(entry) + namelen + 3;
+            const char *dospath;
+
+            if (need > size)
+            {
+                FreeVec(buf);
+                size = need;
+                buf = AllocVec(size, MEMF_ANY);
+                if (!buf)
+                {
+                    error = ENOMEM;
+                    goto done;
+                }
+            }
+            if (unix_paths)
+            {
+                strcpy(buf, *entry ? entry : ".");
+                strcat(buf, "/");
+                strcat(buf, name);
+                dospath = __path_u2a(buf);
+                if (!dospath)
+                    continue;
+            }
+            else
+            {
+                strcpy(buf, entry);
+                if (!AddPart(buf, name, size))
+                    continue;
+                dospath = buf;
+            }
+            search_try((CONST_STRPTR)dospath, fib, &noexec, &found);
+        }
+    }
+
+    if (!found)
+        cli = program_cli();
+    if (!found && cli)
+    {
+        BPTR *dir;
+
+        /* By full name: posixc resolves relative names against its own
+           current directory, whatever CurrentDir() says. */
+        FreeVec(buf);
+        size = 1024 + namelen;
+        buf = AllocVec(size, MEMF_ANY);
+        if (!buf)
+        {
+            error = ENOMEM;
+            goto done;
+        }
+        for (dir = BADDR(cli->cli_CommandDir); !found && dir; dir = BADDR(dir[0]))
+        {
+            if (NameFromLock(dir[1], (STRPTR)buf, size - namelen - 2) &&
+                AddPart((STRPTR)buf, name, size))
+                search_try((CONST_STRPTR)buf, fib, &noexec, &found);
+        }
+    }
+
+    if (!found)
+    {
+        FreeVec(buf);
+        size = namelen + 3;
+        buf = AllocVec(size, MEMF_ANY);
+        if (!buf)
+        {
+            error = ENOMEM;
+            goto done;
+        }
+        strcpy(buf, "C:");
+        strcat(buf, name);
+        search_try((CONST_STRPTR)buf, fib, &noexec, &found);
+    }
+
+    if (!found)
+    {
+        error = noexec ? EACCES : ENOENT;
+        goto done;
+    }
+
+    /* The full name, so that the caller's directory no longer matters. */
+    for (size = 256; ; size *= 2)
+    {
+        FreeVec(buf);
+        buf = AllocVec(size, MEMF_ANY);
+        if (!buf)
+        {
+            error = ENOMEM;
+            goto done;
+        }
+        if (NameFromLock(found, (STRPTR)buf, size))
+            break;
+        if (IoErr() != ERROR_LINE_TOO_LONG || size >= 65536)
+        {
+            error = ENAMETOOLONG;
+            goto done;
+        }
+    }
+    if (unix_paths)
+    {
+        const char *upath = __path_a2u(buf);
+        char *converted = upath ? AllocVec(strlen(upath) + 1, MEMF_ANY) : NULL;
+
+        if (!converted)
+        {
+            error = upath ? ENOMEM : (errno ? errno : ENOENT);
+            goto done;
+        }
+        strcpy(converted, upath);
+        FreeVec(buf);
+        buf = converted;
+    }
+    *result = buf;
+    buf = NULL;
+
+done:
+    if (found)
+        UnLock(found);
+    FreeVec(buf);
+    FreeVec(copy);
+    FreeDosObject(DOS_FIB, fib);
+    return error;
+}
+
+static char * assign_filename(const char *filename, int searchpath, struct PosixCIntBase *PosixCBase)
+{
+    char *found, *copy;
+    int error;
+
+    /* Search only for a bare name */
+    if (!searchpath || index(filename, '/') != NULL || index(filename, ':') != NULL)
         return (char *)filename;
+
+    error = __exec_search(filename, &found);
+    if (error)
+    {
+        errno = error;
+        return NULL;
+    }
+    copy = AllocPooled(PosixCBase->exec_pool, strlen(found) + 1);
+    if (copy)
+        strcpy(copy, found);
+    else
+        errno = ENOMEM;
+    FreeVec(found);
+    return copy;
 }
 
 static APTR __exec_prepare_pretend_child(char *filename2, char *const argv[], char *const envp[],

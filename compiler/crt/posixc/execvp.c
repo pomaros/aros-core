@@ -27,8 +27,13 @@
         char *const argv[])
         
 /*  FUNCTION
-        Executes a file with given name. The search paths for the executed
-        file are paths specified in the PATH environment variable.
+        Executes a file with given name. A name without '/' or ':' is
+        searched for: in the directories of PATH if it is set, then in the
+        program's Shell command path (C:Path), then in C:. PATH holds Unix
+        paths separated by ':' when Unix path conversion is on, AROS paths
+        separated by ';' otherwise (SYS:Tools;Work:bin). Empty and relative
+        entries are relative to the current directory. Directories and
+        files without the E protection bit are skipped.
 
     INPUTS
         file - Name of the file to execute.
