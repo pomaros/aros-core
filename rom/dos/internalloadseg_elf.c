@@ -22,6 +22,7 @@
 #include <dos/dosasl.h>
 #include <libraries/debug.h>
 #include <resources/processor.h>
+#include <resources/task_refusal.h>
 
 #include <string.h>
 #include <stddef.h>
@@ -335,6 +336,18 @@ static int load_header(BPTR file, struct elfheader *eh, SIPTR *funcarray, struct
         D(bug("[ELF Loader] type       is %d - should be %d\n", eh->type             , ET_REL         ));
         D(bug("[ELF Loader] EI_DATA    is %d - should be %d\n", eh->ident[EI_DATA]   , AROS_ELF_DATA  ));
         D(bug("[ELF Loader] machine    is %d - should be %d\n", eh->machine          , AROS_ELF_MACHINE));
+
+        /* The error code says "not executable"; keep which of these it was. */
+        if (eh->machine != AROS_ELF_MACHINE)
+            ils_Refuse(TRL_MACHINE, eh->machine, AROS_ELF_MACHINE, NULL);
+        else if (eh->ident[EI_CLASS] != AROS_ELF_CLASS)
+            ils_Refuse(TRL_CLASS, eh->ident[EI_CLASS], AROS_ELF_CLASS, NULL);
+        else if (eh->ident[EI_DATA] != AROS_ELF_DATA)
+            ils_Refuse(TRL_ENDIAN, eh->ident[EI_DATA], AROS_ELF_DATA, NULL);
+        else if (eh->type != ET_REL)
+            ils_Refuse(TRL_TYPE, eh->type, ET_REL, NULL);
+        else
+            ils_Refuse(TRL_DAMAGED, 0, 0, NULL);
 
         SetIoErr(ERROR_NOT_EXECUTABLE);
         return 0;
@@ -812,6 +825,7 @@ static int relocate
                    ) {
                     bug("[ELF Loader] Undefined symbol '%s'\n",
                         (STRPTR)sh[shsymtab->link].addr + sym->name);
+                    ils_Refuse(TRL_SYMBOL, 0, 0, (STRPTR)sh[shsymtab->link].addr + sym->name);
                     SetIoErr(ERROR_BAD_HUNK);
                     return 0;
                 }
@@ -1768,6 +1782,7 @@ static int relocate
 
             default:
                 bug("[ELF Loader] Unknown relocation #%d type %d\n", i, ELF_R_TYPE(rel->info));
+                ils_Refuse(TRL_RELOCATION, ELF_R_TYPE(rel->info), 0, NULL);
                 SetIoErr(ERROR_BAD_HUNK);
                 return 0;
         }

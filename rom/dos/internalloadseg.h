@@ -56,6 +56,10 @@ BPTR InternalLoadSeg_ELF(BPTR file,
 
 int read_block(BPTR file, APTR buffer, ULONG size, SIPTR * funcarray, struct DosLibrary * DOSBase);
 
+/* Keeps why a file recognised as a program is refused, for whoever started
+   the load: code is a TRL_* of resources/task_refusal.h. */
+void ils_Refuse(UWORD code, IPTR arg1, IPTR arg2, CONST_STRPTR name);
+
 /* AllocVec() simulation using allocation function from the supplied array */
 APTR _ilsAllocVec(SIPTR *funcarray, ULONG size, ULONG flags);
 void _ilsFreeVec(SIPTR *funcarray, void *buf);

@@ -9,9 +9,34 @@
 #include <proto/exec.h>
 #include <proto/kernel.h>
 #include <resources/kernel.h>
+#include <proto/task.h>
+#include <resources/task_refusal.h>
 
 #include "dos_intern.h"
 #include "internalloadseg.h"
+
+void ils_Refuse(UWORD code, IPTR arg1, IPTR arg2, CONST_STRPTR name)
+{
+    APTR TaskResBase = OpenResource("task.resource");
+    struct TaskRefusal refusal;
+    ULONG i = 0;
+
+    if (!TaskResBase || ((struct Library *)TaskResBase)->lib_Version < 3)
+        return;
+
+    refusal.tr_Kind = TRK_LOAD;
+    refusal.tr_Repeat = 0;
+    refusal.tr_Code = code;
+    refusal.tr_Flags = 0;
+    refusal.tr_Arg1 = arg1;
+    refusal.tr_Arg2 = arg2;
+    if (name)
+        for (; i < TASK_REFUSAL_NAME - 1 && name[i]; i++)
+            refusal.tr_Name[i] = name[i];
+    for (; i < TASK_REFUSAL_NAME; i++)
+        refusal.tr_Name[i] = 0;
+    NoteTaskRefusal(&refusal);
+}
 
 static char *getname(BPTR file, char **bufferp, struct DosLibrary *DOSBase)
 {
