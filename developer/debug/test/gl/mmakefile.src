@@ -34,4 +34,12 @@ EXEDIR      := $(AROS_TESTS)/graphics/gl
     targetdir=$(EXEDIR) \
     files="eglsurfaces eglwindow" uselibs="EGL GL"
 
+#MM- test-gl-egl : test-gl-egl-programs
+
+#MM test-gl-egl-programs : includes linklibs workbench-libs-gl-includes workbench-libs-egl
+
+%build_progs mmake=test-gl-egl-programs \
+    targetdir=$(EXEDIR) \
+    files="eglprograms" uselibs="EGL GL pthread"
+
 %common
