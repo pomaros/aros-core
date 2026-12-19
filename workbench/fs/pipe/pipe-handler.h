@@ -87,7 +87,7 @@ typedef struct pipedata
     PIPELISTHEADER    readerlist;            /* list of waiting read requests */
     PIPELISTHEADER    writerlist;            /* list of waiting write requests */
     BPTR              tapfh;                 /* file handle of tap, 0 if none */
-    struct MinList    pollers;               /* armed struct PipePoll */
+    struct MinList    pollers;               /* armed struct DosPoll */
 #if    PIPEDIR
     ULONG             lockct;                /* number of extant locks */
     struct FileLock   *lock;                 /* this pipe's lock - see note above */

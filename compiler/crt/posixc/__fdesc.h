@@ -15,7 +15,6 @@
 #include <exec/lists.h>
 
 struct __flock_file;
-struct __fcb_ttywatch;
 struct __fcb_pidfd;
 
 /* file control block - one per file handle */
@@ -52,9 +51,6 @@ typedef struct _fcb
        zero-filled when data is written there; reads at the position see
        EOF. Maintained by the __dos64 helpers under io_lock. */
     QUAD seekpastend;
-    /* poll()/select() on a console handle: its outstanding wait packet
-       (__posixc_poll.c), NULL when none was ever needed. */
-    struct __fcb_ttywatch *ttywatch;
     /* pidfd_open(): the child this descriptor watches (_FCB_PIDFD) */
     struct __fcb_pidfd *pidfd;
 
@@ -93,10 +89,9 @@ void __releasefcb(fcb *file);
 #define _FCB_FLUSHONREAD  ((unsigned int)1<<2)
 #define _FCB_CONSOLERAW   ((unsigned int)1<<3)
 /* What poll()/select() found the handle to be, once asked (_FCB_POLL_MASK) */
-#define _FCB_POLL_PIPE    ((unsigned int)1<<4)
-#define _FCB_POLL_TTY     ((unsigned int)1<<5)
-#define _FCB_POLL_PLAIN   ((unsigned int)1<<6)
-#define _FCB_POLL_MASK    (_FCB_POLL_PIPE | _FCB_POLL_TTY | _FCB_POLL_PLAIN)
+#define _FCB_POLL_HANDLER ((unsigned int)1<<4) /* answers ACTION_POLL */
+#define _FCB_POLL_PLAIN   ((unsigned int)1<<6) /* always ready */
+#define _FCB_POLL_MASK    (_FCB_POLL_HANDLER | _FCB_POLL_PLAIN)
 /* A pidfd_open() descriptor; its handle is NIL: */
 #define _FCB_PIDFD        ((unsigned int)1<<7)
 #define _FCB_FH64         ((unsigned int)1<<14)

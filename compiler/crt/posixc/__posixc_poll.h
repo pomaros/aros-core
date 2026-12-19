@@ -21,8 +21,6 @@ int __posixc_wait(struct pollfd *fds, nfds_t nfds, const struct timeval *timeout
                   const sigset_t *mask);
 int __posixc_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
                     const struct timeval *timeout, const sigset_t *mask);
-/* Take back a console handle's outstanding wait packet (__releasefcb()). */
-void __posixc_ttywatch_release(struct _fcb *file);
 /* fcntl(F_SETFL): set a PIPE: handle's non-blocking mode. FALSE when the
    handle is not a pipe. Called with the handle's io_lock held. */
 BOOL __fcb_set_pipe_nonblock(struct _fcb *file, BOOL nonblock);

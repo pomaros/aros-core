@@ -1,13 +1,14 @@
 # PIPE readiness / PX3
 
-The generic handler implements the packet API in `<dos/pipe.h>`:
-`ACTION_PIPE_SET_NONBLOCK`, `ACTION_PIPE_POLL`, and `ERROR_PIPE_WOULD_BLOCK`.
+The generic handler implements `ACTION_PIPE_SET_NONBLOCK` and
+`ERROR_PIPE_WOULD_BLOCK` from `<dos/pipe.h>`, and the handler readiness
+packet `ACTION_POLL` from `<dos/poll.h>`, which consoles answer too.
 Nonblocking mode affects reads only. Reads return available data rather than
 waiting for the entire requested buffer. Existing interactive-handle behavior
 is preserved.
 
-`ACTION_PIPE_POLL` queries a handle's readiness or arms and disarms a
-caller-owned `struct PipePoll`; any number of handles and tasks may be armed on
+`ACTION_POLL` queries a handle's readiness or arms and disarms a
+caller-owned `struct DosPoll`; any number of handles and tasks may be armed on
 one pipe, and closing a handle disarms what was armed through it. posixc's
 `poll()` and `select()` use it through fd.library's `FD_Poll()`. It replaced
 the earlier single-registrant `ACTION_PIPE_READ_NOTIFY`.
@@ -60,7 +61,7 @@ and missing evidence. Verifier self-tests alone are not guest evidence.
 
 ## Recorded native result
 
-This record predates `ACTION_PIPE_POLL`; it qualified the retired
+This record predates `ACTION_POLL`; it qualified the retired
 `ACTION_PIPE_READ_NOTIFY` packet.
 
 

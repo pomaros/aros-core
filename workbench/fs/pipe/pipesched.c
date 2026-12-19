@@ -174,7 +174,7 @@ SPIOEXIT:
 */
 
 /*---------------------------------------------------------------------------
-** The readiness of a handle (dos/pipe.h, ACTION_PIPE_POLL), with the values
+** The readiness of a handle (dos/poll.h, ACTION_POLL), with the values
 ** of <poll.h>. A reader sees IN when the buffer holds data and HUP when no
 ** writer is left; a writer sees OUT while the buffer has room, ERR once its
 ** reader is gone.
@@ -189,17 +189,17 @@ PIPEKEY  *pipekey;
 
   if ((pipekey->iotype == PIPEREAD) || (pipekey->iotype == PIPERW))
     { if (! PipebufEmpty (pipe->buf))
-        state |= PIPE_POLL_IN;
+        state |= DOSPOLL_IN;
 
       if ((! (pipe->flags & OPEN_FOR_WRITE)) && (FirstItem (&pipe->writerlist) == NULL))
-        state |= PIPE_POLL_HUP;
+        state |= DOSPOLL_HUP;
     }
 
   if ((pipekey->iotype == PIPEWRITE) || (pipekey->iotype == PIPERW))
     { if (pipe->flags & READER_GONE)
-        state |= PIPE_POLL_ERR;
-      else if ((! PipebufFull (pipe->buf)) && (! (state & PIPE_POLL_HUP)))
-        state |= PIPE_POLL_OUT;
+        state |= DOSPOLL_ERR;
+      else if ((! PipebufFull (pipe->buf)) && (! (state & DOSPOLL_HUP)))
+        state |= DOSPOLL_OUT;
     }
 
   return state;
@@ -208,7 +208,7 @@ PIPEKEY  *pipekey;
 
 
 /*---------------------------------------------------------------------------
-** ACTION_PIPE_POLL: query, arm or disarm. The handler is the only task that
+** ACTION_POLL: query, arm or disarm. The handler is the only task that
 ** changes a pipe, so the state returned after arming cannot miss a change.
 */
 
@@ -217,39 +217,39 @@ void  PipePoll (pkt)
 struct DosPacket  *pkt;
 
 { PIPEKEY          *pipekey= (PIPEKEY *) pkt->dp_Arg1;
-  struct PipePoll  *poll= (struct PipePoll *) pkt->dp_Arg2;
+  struct DosPoll  *poll= (struct DosPoll *) pkt->dp_Arg2;
 
   pkt->dp_Res1= 0;
   pkt->dp_Res2= ERROR_REQUIRED_ARG_MISSING;
 
   switch (pkt->dp_Arg3)
-    { case PIPE_POLL_DISARM:
+    { case DOSPOLL_DISARM:
         /* the handle may be closed already, which disarmed it */
         if (poll != NULL)
-          { if (poll->pp_Key != NULL)
-              { Remove ((struct Node *) &poll->pp_Node);
-                poll->pp_Key= NULL;
+          { if (poll->dpl_Key != NULL)
+              { Remove ((struct Node *) &poll->dpl_Node);
+                poll->dpl_Key= NULL;
               }
-            pkt->dp_Res1= PIPE_POLL_OK;
+            pkt->dp_Res1= DOSPOLL_OK;
             pkt->dp_Res2= 0;
           }
         break;
 
-      case PIPE_POLL_ARM:
-        if ((pipekey == NULL) || (poll == NULL) || (poll->pp_Task == NULL))
+      case DOSPOLL_ARM:
+        if ((pipekey == NULL) || (poll == NULL) || (poll->dpl_Task == NULL))
           break;
-        if (poll->pp_Key != NULL)
+        if (poll->dpl_Key != NULL)
           { pkt->dp_Res2= ERROR_OBJECT_IN_USE;
             break;
           }
-        poll->pp_Key= pipekey;
-        AddTail ((struct List *) &pipekey->pipe->pollers, (struct Node *) &poll->pp_Node);
+        poll->dpl_Key= pipekey;
+        AddTail ((struct List *) &pipekey->pipe->pollers, (struct Node *) &poll->dpl_Node);
         /* fall through: the state, after arming */
 
-      case PIPE_POLL_QUERY:
+      case DOSPOLL_QUERY:
         if (pipekey == NULL)
           break;
-        pkt->dp_Res1= PIPE_POLL_OK | PipePollState (pipekey);
+        pkt->dp_Res1= DOSPOLL_OK | PipePollState (pipekey);
         pkt->dp_Res2= 0;
         break;
 
@@ -274,11 +274,11 @@ PIPEDATA  *pipe;
 { struct MinNode  *node;
 
   for (node= pipe->pollers.mlh_Head; node->mln_Succ; node= node->mln_Succ)
-    { struct PipePoll  *poll= (struct PipePoll *) node;
-      ULONG            state= PipePollState ((PIPEKEY *) poll->pp_Key);
+    { struct DosPoll  *poll= (struct DosPoll *) node;
+      ULONG            state= PipePollState ((PIPEKEY *) poll->dpl_Key);
 
-      if (state & (poll->pp_Events | PIPE_POLL_ERR | PIPE_POLL_HUP))
-        Signal (poll->pp_Task, poll->pp_Signals);
+      if (state & (poll->dpl_Events | DOSPOLL_ERR | DOSPOLL_HUP))
+        Signal (poll->dpl_Task, poll->dpl_Signals);
     }
 }
 
@@ -295,11 +295,11 @@ PIPEKEY  *pipekey;
 { struct MinNode  *node, *next;
 
   for (node= pipekey->pipe->pollers.mlh_Head; (next= node->mln_Succ) != NULL; node= next)
-    { struct PipePoll  *poll= (struct PipePoll *) node;
+    { struct DosPoll  *poll= (struct DosPoll *) node;
 
-      if (poll->pp_Key == pipekey)
+      if (poll->dpl_Key == pipekey)
         { Remove ((struct Node *) node);
-          poll->pp_Key= NULL;
+          poll->dpl_Key= NULL;
         }
     }
 }
@@ -397,7 +397,7 @@ PIPEDATA  *pipe;
        (wd->pktinfo.pipewait.len != (ULONG) wd->pkt->dp_Arg3)             )
     EndPipeIO (pipe, wd);
 
-  /* Readiness (ACTION_PIPE_POLL): after any write, read, open or close that
+  /* Readiness (ACTION_POLL): after any write, read, open or close that
      changes the state, before the pipe may be discarded below. */
   PipePollNotify (pipe);
 

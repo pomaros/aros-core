@@ -34,6 +34,7 @@ struct Library *__libssh_SocketBase(void);
 #include <dos/dostags.h>
 #include <dos/cliinit.h>     /* CLI_NEWCLI */
 #include <dos/dos.h>
+#include <dos/poll.h>     /* ACTION_POLL */
 #include <libraries/netservice.h>
 #include <utility/tagitem.h>
 #include <sys/socket.h>
@@ -789,6 +790,7 @@ struct ShellCon {
     int               nread;
     int               opens;            /* handles of ours still open */
     BOOL              eof;              /* no more input */
+    struct MinList    pollers;          /* armed struct DosPoll (dos/poll.h) */
     LONG              exit_rc;          /* the shell's return code as it closed */
     BOOL              linewise;         /* a read gets one line at most */
     BPTR              in_fh;            /* the input handle given to the shell or command */
@@ -887,6 +889,73 @@ static void con_serve_reads(struct ShellCon *con)
         con->ilen -= n;
         memmove(con->readq, con->readq + 1, --con->nread * sizeof(con->readq[0]));
         ReplyPkt(dp, n, 0);
+    }
+    /* Called after every change of the input: wake the polls waiting
+     * for what is left (ACTION_POLL). */
+    if (con->ilen > 0 || con->eof)
+    {
+        struct DosPoll *poll;
+
+        ForeachNode(&con->pollers, poll)
+            if (poll->dpl_Events & DOSPOLL_IN)
+                Signal(poll->dpl_Task, poll->dpl_Signals);
+    }
+}
+
+/* ACTION_POLL (dos/poll.h): readable while there is typed input or the
+ * end; a write always goes through. */
+static void con_poll(struct ShellCon *con, struct DosPacket *dp)
+{
+    struct DosPoll *poll = (struct DosPoll *)dp->dp_Arg2;
+
+    switch (dp->dp_Arg3)
+    {
+    case DOSPOLL_DISARM:
+        if (poll == NULL)
+        {
+            ReplyPkt(dp, 0, ERROR_REQUIRED_ARG_MISSING);
+            break;
+        }
+        if (poll->dpl_Key)
+        {
+            Remove((struct Node *)&poll->dpl_Node);
+            poll->dpl_Key = NULL;
+        }
+        ReplyPkt(dp, DOSPOLL_OK, 0);
+        break;
+    case DOSPOLL_ARM:
+        if (poll == NULL || poll->dpl_Task == NULL)
+        {
+            ReplyPkt(dp, 0, ERROR_REQUIRED_ARG_MISSING);
+            break;
+        }
+        if (poll->dpl_Key)
+        {
+            ReplyPkt(dp, 0, ERROR_OBJECT_IN_USE);
+            break;
+        }
+        poll->dpl_Key = con;
+        AddTail((struct List *)&con->pollers, (struct Node *)&poll->dpl_Node);
+        /* fall through: the state, after arming */
+    case DOSPOLL_QUERY:
+        ReplyPkt(dp, DOSPOLL_OK | DOSPOLL_OUT
+                     | ((con->ilen > 0 || con->eof) ? DOSPOLL_IN : 0), 0);
+        break;
+    default:
+        ReplyPkt(dp, 0, ERROR_BAD_NUMBER);
+        break;
+    }
+}
+
+/* The console goes: wake and let go of whatever is still armed. */
+static void con_poll_drop(struct ShellCon *con)
+{
+    struct DosPoll *poll;
+
+    while ((poll = (struct DosPoll *)RemHead((struct List *)&con->pollers)))
+    {
+        poll->dpl_Key = NULL;
+        Signal(poll->dpl_Task, poll->dpl_Signals);
     }
 }
 
@@ -1018,6 +1087,9 @@ static void con_packets(struct ShellCon *con)
             break;
         case ACTION_WAIT_CHAR:
             ReplyPkt(dp, con->ilen > 0 ? DOSTRUE : DOSFALSE, 0);
+            break;
+        case ACTION_POLL:
+            con_poll(con, dp);
             break;
         case ACTION_FINDINPUT:                      /* Open("*") and the like */
         case ACTION_FINDOUTPUT:
@@ -1151,6 +1223,7 @@ static void handle_shell(ssh_session session, ssh_channel channel, ssh_event eve
         onefd_free(&rset);
         return;
     }
+    NEWLIST(&con->pollers);
     con->channel = channel;
     con->ctx = ctx;
     con->linewise = (cmd == NULL);
@@ -1319,6 +1392,7 @@ static void handle_shell(ssh_session session, ssh_channel channel, ssh_event eve
         ssh_channel_request_send_exit_status(channel, status);
     }
     ctx->con = NULL;
+    con_poll_drop(con);
     DeleteMsgPort(con->port);
     FreeVec(con);
     onefd_free(&rset);

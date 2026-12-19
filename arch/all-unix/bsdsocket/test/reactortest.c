@@ -4,7 +4,7 @@
     Desc: Prove an async reactor can wait on a socket AND a pipe in a single
           WaitSelect. WaitSelect is socket-only, so pipe read-readiness is
           delivered as an exec signal armed with the pipe handler's
-          ACTION_PIPE_POLL (dos/pipe.h). That signal rides in WaitSelect's sigmask beside socket
+          ACTION_POLL (dos/poll.h). That signal rides in WaitSelect's sigmask beside socket
           readiness, so one Wait wakes for whichever is ready first -- and the
           reactor then does the read itself, exactly the epoll/mio shape.
 
@@ -28,7 +28,7 @@ typedef struct fd_set fd_set;            /* opaque, for the WaitSelect macro */
 
 #include <dos/pipe.h>
 
-static struct PipePoll pipePoll;
+static struct DosPoll pipePoll;
 
 struct Library *SocketBase;
 
@@ -79,12 +79,12 @@ int main(void)
 
     /* Arm read readiness: from now on the handler signals pipeSig after each
        change that leaves the pipe readable; the reply holds the state now. */
-    pipePoll.pp_Task = FindTask(NULL);
-    pipePoll.pp_Signals = pipeSig;
-    pipePoll.pp_Events = PIPE_POLL_IN;
-    rc = DoPkt(rh->fh_Type, ACTION_PIPE_POLL,
-               (SIPTR)rh->fh_Arg1, (SIPTR)&pipePoll, PIPE_POLL_ARM, 0, 0);
-    if (!(rc & PIPE_POLL_OK)) { Printf("[RCT] FAIL: register notify rc=%ld err=%ld\n", (long)rc, (long)IoErr()); fail = 1; }
+    pipePoll.dpl_Task = FindTask(NULL);
+    pipePoll.dpl_Signals = pipeSig;
+    pipePoll.dpl_Events = DOSPOLL_IN;
+    rc = DoPkt(rh->fh_Type, ACTION_POLL,
+               (SIPTR)rh->fh_Arg1, (SIPTR)&pipePoll, DOSPOLL_ARM, 0, 0);
+    if (!(rc & DOSPOLL_OK)) { Printf("[RCT] FAIL: register notify rc=%ld err=%ld\n", (long)rc, (long)IoErr()); fail = 1; }
     else           Printf("[RCT] PASS: registered pipe read-readiness notify\n");
 
     /* Put the read handle in non-blocking mode (the pipe FIONBIO). */
@@ -140,7 +140,7 @@ int main(void)
     }
 
     CloseSocket(sock);
-    DoPkt(rh->fh_Type, ACTION_PIPE_POLL, (SIPTR)rh->fh_Arg1, (SIPTR)&pipePoll, PIPE_POLL_DISARM, 0, 0);
+    DoPkt(rh->fh_Type, ACTION_POLL, (SIPTR)rh->fh_Arg1, (SIPTR)&pipePoll, DOSPOLL_DISARM, 0, 0);
     FreeSignal(sigbit);
     Close(rfh); Close(wfh);
     CloseLibrary(SocketBase);

@@ -278,7 +278,7 @@ LOOP:
             StartPipeIO (pkt, PIPEWRITE);
             break;
 
-          case ACTION_PIPE_POLL:
+          case ACTION_POLL:
             PipePoll (pkt);
             break;
 

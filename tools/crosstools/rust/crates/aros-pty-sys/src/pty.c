@@ -10,6 +10,7 @@
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/dostags.h>
+#include <dos/poll.h>
 #include <devices/timer.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -129,6 +130,7 @@ struct aros_pty {
     struct buffer ready;        /* what reads are given */
     struct MinList reads;       /* pending ACTION_READ packets */
     struct DosPacket *waiting;  /* pending ACTION_WAIT_CHAR */
+    struct MinList pollers;     /* armed struct DosPoll (dos/poll.h) */
     struct MsgPort *timer_port;
     struct timerequest *timer;
     struct buffer out_line;     /* program output since the last newline */
@@ -336,6 +338,63 @@ static void echo(struct aros_pty *pty, const char *text)
 }
 
 /* --- Input: the terminal to AROS programs ----------------------------- */
+
+/* ACTION_POLL (dos/poll.h): readable when a read returns at once, with
+   input or the end of file; a write always goes through. */
+static BOOL poll_readable(struct aros_pty *pty)
+{
+    return buffer_size(&pty->ready) || pty->closing || pty->eof_pending;
+}
+
+/* At the end of every turn of the handler loop. */
+static void poll_notify(struct aros_pty *pty)
+{
+    struct DosPoll *poll;
+
+    if (!poll_readable(pty))
+        return;
+    ForeachNode(&pty->pollers, poll)
+        if (poll->dpl_Events & DOSPOLL_IN)
+            Signal(poll->dpl_Task, poll->dpl_Signals);
+}
+
+static void do_poll(struct aros_pty *pty, struct DosPacket *dp)
+{
+    struct DosPoll *poll = (struct DosPoll *)dp->dp_Arg2;
+
+    switch (dp->dp_Arg3) {
+    case DOSPOLL_DISARM:
+        if (!poll) {
+            replypkt2(dp, 0, ERROR_REQUIRED_ARG_MISSING);
+            break;
+        }
+        if (poll->dpl_Key) {
+            Remove((struct Node *)&poll->dpl_Node);
+            poll->dpl_Key = NULL;
+        }
+        replypkt2(dp, DOSPOLL_OK, 0);
+        break;
+    case DOSPOLL_ARM:
+        if (!poll || !poll->dpl_Task) {
+            replypkt2(dp, 0, ERROR_REQUIRED_ARG_MISSING);
+            break;
+        }
+        if (poll->dpl_Key) {
+            replypkt2(dp, 0, ERROR_OBJECT_IN_USE);
+            break;
+        }
+        poll->dpl_Key = pty;
+        AddTail((struct List *)&pty->pollers, (struct Node *)&poll->dpl_Node);
+        /* fall through: the state, after arming */
+    case DOSPOLL_QUERY:
+        replypkt2(dp, DOSPOLL_OK | DOSPOLL_OUT
+                      | (poll_readable(pty) ? DOSPOLL_IN : 0), 0);
+        break;
+    default:
+        replypkt2(dp, 0, ERROR_BAD_NUMBER);
+        break;
+    }
+}
 
 static void serve_reads(struct aros_pty *pty)
 {
@@ -1093,6 +1152,9 @@ static void handle_packet(struct aros_pty *pty, struct DosPacket *dp)
         replypkt2(dp, DOSTRUE, (SIPTR)old);
         break;
     }
+    case ACTION_POLL:
+        do_poll(pty, dp);
+        break;
     case ACTION_WAIT_CHAR:
         if (buffer_size(&pty->ready))
             replypkt(dp, DOSTRUE);
@@ -1179,6 +1241,7 @@ static void handler_run(struct aros_pty *pty)
     open_timer(pty);
     NEWLIST((struct List *)&pty->reads);
     NEWLIST((struct List *)&pty->cycle);
+    NEWLIST((struct List *)&pty->pollers);
 
     /* Report in; the starter checks pty->port. */
     if (!pty->port || input_bit < 0) {
@@ -1229,6 +1292,7 @@ static void handler_run(struct aros_pty *pty)
 
         while ((mn = GetMsg(pty->port)))
             handle_packet(pty, (struct DosPacket *)mn->mn_Node.ln_Name);
+        poll_notify(pty);
     }
 
     /* Nothing can reach the port any more: every handle is closed. */
@@ -1238,6 +1302,15 @@ static void handler_run(struct aros_pty *pty)
         WaitIO((struct IORequest *)pty->timer);
         replypkt(pty->waiting, DOSFALSE);
         pty->waiting = NULL;
+    }
+    {
+        /* Armed through a handle that is now closed: let go. */
+        struct DosPoll *poll;
+
+        while ((poll = (struct DosPoll *)RemHead((struct List *)&pty->pollers))) {
+            poll->dpl_Key = NULL;
+            Signal(poll->dpl_Task, poll->dpl_Signals);
+        }
     }
     close_timer(pty);
     DeleteMsgPort(pty->port);

@@ -11,13 +11,12 @@
     handles that this library resolves and retains for the call, and whose
     readiness the provider below reports:
 
-    - a PIPE: handle asks the handler (dos/pipe.h, ACTION_PIPE_POLL), which
-      also signals the waiting task when the pipe changes;
-    - a console handle (interactive, not a pipe) is readable when the
-      handler has a character for it; an ACTION_WAIT_CHAR kept outstanding
-      per handle signals the waiting task when one comes. A handler that
-      answers it with an error (no support, or its single wait slot taken)
-      makes the handle always ready, as a file;
+    - a handle whose handler answers ACTION_POLL (dos/poll.h: PIPE:,
+      CON:/RAW:, the sshd and pty consoles) asks the handler, which also
+      signals the waiting task when the object changes. Each wait arms its
+      own request, so any number of tasks can wait on one console or pipe;
+    - an interactive handle whose handler does not know ACTION_POLL is
+      always ready, as a file: nothing could wake the wait;
     - a pidfd_open() descriptor is readable once its child has exited
       (__posixc_children.c);
     - anything else (files, NIL:, directories) is always ready, as on
@@ -34,6 +33,7 @@
 #include <libraries/fd.h>
 #include <dos/dosextens.h>
 #include <dos/pipe.h>
+#include <dos/poll.h>
 #include <exec/memory.h>
 
 #include <errno.h>
@@ -49,11 +49,6 @@
 
 #define POLL_STACK_ENTRIES 8
 
-/* How long one ACTION_WAIT_CHAR may stay with the console handler. It only
-   bounds how long a close may wait for the packet to come back; a character
-   wakes the waiter at once. */
-#define TTY_WAIT_MICROS 1000000
-
 static ULONG fcb_kind(fcb *file)
 {
     struct FileHandle *fh = BADDR(file->handle);
@@ -65,201 +60,77 @@ static ULONG fcb_kind(fcb *file)
     if (!fh->fh_Type)
         state = 0; /* NIL: has no handler */
     else
-        state = DoPkt(fh->fh_Type, ACTION_PIPE_POLL, fh->fh_Arg1, 0, PIPE_POLL_QUERY, 0, 0);
-    if (state & PIPE_POLL_OK)
-        kind = _FCB_POLL_PIPE;
-    else if (IsInteractive(file->handle))
-        kind = _FCB_POLL_TTY;
-    else
-        kind = _FCB_POLL_PLAIN;
+        state = DoPkt(fh->fh_Type, ACTION_POLL, fh->fh_Arg1, 0, DOSPOLL_QUERY, 0, 0);
+    kind = (state & DOSPOLL_OK) ? _FCB_POLL_HANDLER : _FCB_POLL_PLAIN;
     __atomic_or_fetch(&file->privflags, kind, __ATOMIC_RELAXED);
     return kind;
 }
 
-/* --- pipes --- */
+/* --- handles whose handler reports readiness (ACTION_POLL) --- */
 
-static void pipe_disarm(struct fd_poll_arm *arm)
+/* One per armed wait. The handler and handle are kept from the arming, so
+   the disarm reaches the handler that holds the request even if the
+   descriptor's handle has changed since (__updatestdio()). */
+struct handler_arm
 {
-    struct PipePoll *poll = arm->fpa_Private[0];
-    fcb *file = arm->fpa_Private[1];
-    struct FileHandle *fh = BADDR(file->handle);
+    struct DosPoll poll;
+    struct MsgPort *port;
+    SIPTR arg1;
+};
 
-    DoPkt(fh->fh_Type, ACTION_PIPE_POLL, fh->fh_Arg1, (SIPTR)poll, PIPE_POLL_DISARM, 0, 0);
-    FreeVec(poll);
+static void handler_disarm(struct fd_poll_arm *arm)
+{
+    struct handler_arm *ha = arm->fpa_Private[0];
+
+    DoPkt(ha->port, ACTION_POLL, ha->arg1, (SIPTR)&ha->poll, DOSPOLL_DISARM, 0, 0);
+    FreeVec(ha);
 }
 
-static UWORD pipe_poll(fcb *file, UWORD events, struct fd_poll_arm *arm)
+static UWORD handler_poll(fcb *file, UWORD events, struct fd_poll_arm *arm)
 {
     struct FileHandle *fh = BADDR(file->handle);
-    struct PipePoll *poll = NULL;
+    struct handler_arm *ha = NULL;
     SIPTR state;
 
     if (arm)
     {
-        poll = AllocVec(sizeof(*poll), MEMF_PUBLIC | MEMF_CLEAR);
-        if (!poll)
+        ha = AllocVec(sizeof(*ha), MEMF_PUBLIC | MEMF_CLEAR);
+        if (!ha)
         {
             arm->fpa_Error = ENOMEM;
             return 0;
         }
-        poll->pp_Task = arm->fpa_Task;
-        poll->pp_Signals = arm->fpa_Signals;
-        poll->pp_Events = events & (PIPE_POLL_IN | PIPE_POLL_OUT);
+        ha->poll.dpl_Task = arm->fpa_Task;
+        ha->poll.dpl_Signals = arm->fpa_Signals;
+        ha->poll.dpl_Events = events & (DOSPOLL_IN | DOSPOLL_OUT);
+        ha->port = fh->fh_Type;
+        ha->arg1 = fh->fh_Arg1;
     }
-    state = DoPkt(fh->fh_Type, ACTION_PIPE_POLL, fh->fh_Arg1, (SIPTR)poll,
-                  arm ? PIPE_POLL_ARM : PIPE_POLL_QUERY, 0, 0);
-    if (!(state & PIPE_POLL_OK))
+    state = DoPkt(fh->fh_Type, ACTION_POLL, fh->fh_Arg1, ha ? (SIPTR)&ha->poll : 0,
+                  arm ? DOSPOLL_ARM : DOSPOLL_QUERY, 0, 0);
+    if (!(state & DOSPOLL_OK))
     {
-        FreeVec(poll);
+        FreeVec(ha);
         if (arm)
             arm->fpa_Error = EIO;
         return 0;
     }
     if (arm)
     {
-        arm->fpa_Private[0] = poll;
-        arm->fpa_Private[1] = file;
-        arm->fpa_Disarm = pipe_disarm;
+        arm->fpa_Private[0] = ha;
+        arm->fpa_Disarm = handler_disarm;
     }
-    return state & (PIPE_POLL_IN | PIPE_POLL_OUT | PIPE_POLL_ERR | PIPE_POLL_HUP);
+    return state & (DOSPOLL_IN | DOSPOLL_OUT | DOSPOLL_ERR | DOSPOLL_HUP);
 }
 
 BOOL __fcb_set_pipe_nonblock(fcb *file, BOOL nonblock)
 {
     struct FileHandle *fh = BADDR(file->handle);
 
-    if ((file->privflags & _FCB_ISDIR) || !file->handle || fcb_kind(file) != _FCB_POLL_PIPE)
+    /* Only PIPE: knows the packet; a console answers it with an error. */
+    if ((file->privflags & _FCB_ISDIR) || !file->handle || fcb_kind(file) != _FCB_POLL_HANDLER)
         return FALSE;
     return DoPkt(fh->fh_Type, ACTION_PIPE_SET_NONBLOCK, fh->fh_Arg1, nonblock, 0, 0, 0) != 0;
-}
-
-/* --- consoles --- */
-
-/*
-    One ACTION_WAIT_CHAR at a time per handle, sent when a wait arms and
-    kept with the handler across waits until it comes back. Its reply port
-    signals the task that is armed now; between waits it signals nobody.
-    __releasefcb() takes the packet back before the handle goes.
-*/
-struct __fcb_ttywatch
-{
-    struct SignalSemaphore lock;
-    struct MsgPort port;
-    struct StandardPacket packet;
-    BOOL sent;
-    BOOL broken; /* the handler answered WAIT_CHAR with an error */
-};
-
-static void tty_target(struct __fcb_ttywatch *watch, struct Task *task, ULONG signals)
-{
-    BYTE bit = 0;
-
-    if (task)
-        while (!(signals & (1UL << bit)))
-            bit++;
-    Disable();
-    watch->port.mp_SigTask = task;
-    watch->port.mp_SigBit = bit;
-    watch->port.mp_Flags = task ? PA_SIGNAL : PA_IGNORE;
-    Enable();
-}
-
-static void tty_disarm(struct fd_poll_arm *arm)
-{
-    struct __fcb_ttywatch *watch = arm->fpa_Private[0];
-
-    ObtainSemaphore(&watch->lock);
-    tty_target(watch, NULL, 0);
-    ReleaseSemaphore(&watch->lock);
-}
-
-void __posixc_ttywatch_release(fcb *file)
-{
-    struct __fcb_ttywatch *watch = file->ttywatch;
-    BYTE bit;
-
-    if (!watch)
-        return;
-    file->ttywatch = NULL;
-    if (watch->sent)
-    {
-        /* back within TTY_WAIT_MICROS at most */
-        bit = AllocSignal(-1);
-        if (bit >= 0)
-        {
-            tty_target(watch, FindTask(NULL), 1UL << bit);
-            while (!GetMsg(&watch->port))
-                Wait(1UL << bit);
-            tty_target(watch, NULL, 0);
-            FreeSignal(bit);
-        }
-        else
-        {
-            while (!GetMsg(&watch->port))
-                Delay(1);
-        }
-    }
-    FreeVec(watch);
-}
-
-static UWORD tty_poll(fcb *file, struct fd_poll_arm *arm)
-{
-    struct FileHandle *fh = BADDR(file->handle);
-    struct __fcb_ttywatch *watch;
-
-    if (arm)
-    {
-        __fcb_lock(file);
-        watch = file->ttywatch;
-        if (!watch)
-        {
-            watch = AllocVec(sizeof(*watch), MEMF_PUBLIC | MEMF_CLEAR);
-            if (watch)
-            {
-                InitSemaphore(&watch->lock);
-                watch->port.mp_Node.ln_Type = NT_MSGPORT;
-                watch->port.mp_Flags = PA_IGNORE;
-                NEWLIST(&watch->port.mp_MsgList);
-                watch->packet.sp_Msg.mn_Node.ln_Name = (char *)&watch->packet.sp_Pkt;
-                watch->packet.sp_Pkt.dp_Link = &watch->packet.sp_Msg;
-                file->ttywatch = watch;
-            }
-        }
-        __fcb_unlock(file);
-        if (!watch)
-        {
-            arm->fpa_Error = ENOMEM;
-            return 0;
-        }
-        ObtainSemaphore(&watch->lock);
-        if (watch->sent && GetMsg(&watch->port))
-        {
-            watch->sent = FALSE;
-            /* FALSE with an error: the handler cannot wait for a character
-               (not implemented, or its one wait slot is taken) */
-            if (!watch->packet.sp_Pkt.dp_Res1 && watch->packet.sp_Pkt.dp_Res2)
-                watch->broken = TRUE;
-        }
-        if (watch->broken)
-        {
-            ReleaseSemaphore(&watch->lock);
-            return POLLIN | POLLOUT;
-        }
-        tty_target(watch, arm->fpa_Task, arm->fpa_Signals);
-        if (!watch->sent)
-        {
-            watch->packet.sp_Pkt.dp_Type = ACTION_WAIT_CHAR;
-            watch->packet.sp_Pkt.dp_Arg1 = TTY_WAIT_MICROS;
-            watch->packet.sp_Pkt.dp_Port = &watch->port;
-            SendPkt(&watch->packet.sp_Pkt, fh->fh_Type, &watch->port);
-            watch->sent = TRUE;
-        }
-        ReleaseSemaphore(&watch->lock);
-        arm->fpa_Private[0] = watch;
-        arm->fpa_Disarm = tty_disarm;
-    }
-    /* After arming: a character that comes later replies to the packet. */
-    return (WaitForChar(file->handle, 0) ? POLLIN : 0) | POLLOUT;
 }
 
 /* --- the provider for posixc's own descriptors --- */
@@ -273,15 +144,9 @@ static UWORD fcb_poll(APTR data, LONG fd, UWORD events, struct fd_poll_arm *arm)
         return __posixc_children_poll(file->pidfd->children, file->pidfd->pid, arm);
     if ((file->privflags & _FCB_ISDIR) || !file->handle)
         return file->handle ? (POLLIN | POLLOUT) : POLLNVAL;
-    switch (fcb_kind(file))
-    {
-    case _FCB_POLL_PIPE:
-        return pipe_poll(file, events, arm);
-    case _FCB_POLL_TTY:
-        return tty_poll(file, arm);
-    default:
-        return POLLIN | POLLOUT;
-    }
+    if (fcb_kind(file) == _FCB_POLL_HANDLER)
+        return handler_poll(file, events, arm);
+    return POLLIN | POLLOUT;
 }
 
 static UWORD nval_poll(APTR data, LONG fd, UWORD events, struct fd_poll_arm *arm)

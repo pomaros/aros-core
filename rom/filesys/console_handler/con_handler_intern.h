@@ -64,6 +64,7 @@ struct filehandle
     struct Task             *breaktask;
     struct Task             *lastwritetask;
     struct MinList          pendingReads;
+    struct MinList          pollers;    /* armed struct DosPoll (dos/poll.h) */
     struct NewWindow        nw;
     struct MsgPort          *timermp;
     struct timerequest      *timerreq;

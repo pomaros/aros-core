@@ -181,7 +181,6 @@ void __releasefcb(fcb *file)
        metadata and the native handle each have one final disposal point. */
     __posixc_reclock_release_file(file);
     __flock_release(file);
-    __posixc_ttywatch_release(file);
     if (file->pidfd)
     {
         __posixc_children_drop(file->pidfd->children);
@@ -768,11 +767,11 @@ void __fd_namespace_drop(struct __fd_namespace *space)
 }
 
 /* The handle of a standard stream is about to change: forget what poll()
-   learnt about the old one. */
+   learnt about the old one. A wait armed on the old handle keeps what it
+   needs to disarm in its own request (__posixc_poll.c). */
 static void forget_handle(fcb *fcb)
 {
-    __posixc_ttywatch_release(fcb);
-    fcb->privflags &= ~_FCB_POLL_MASK;
+    __atomic_and_fetch(&fcb->privflags, ~_FCB_POLL_MASK, __ATOMIC_RELAXED);
 }
 
 static void stderrlogic(struct Process *me, fcb *fcb)

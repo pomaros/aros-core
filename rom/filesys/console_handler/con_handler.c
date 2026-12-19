@@ -30,6 +30,7 @@
 #include <dos/bptr.h>
 #include <dos/exall.h>
 #include <dos/dosasl.h>
+#include <dos/poll.h>
 #include <intuition/intuition.h>
 #include <intuition/extensions.h>
 #include <intuition/screens.h>
@@ -819,6 +820,7 @@ static struct filehandle *open_con(struct DosPacket *dp, LONG *perr)
     fh->contask = FindTask(0);
 
     NEWLIST(&fh->pendingReads);
+    NEWLIST(&fh->pollers);
 
     /* Create msgport for console.device communication */
     fh->conreadmp = AllocVec(sizeof(struct MsgPort) * 2, MEMF_PUBLIC | MEMF_CLEAR);
@@ -936,6 +938,104 @@ static void pump_raw_input(struct filehandle *fh)
          * bytes in consolebuffer until space is made by ACTION_READ. */
         if (fh->inputsize != 0)
             break;
+    }
+}
+
+/*
+ * ACTION_POLL (dos/poll.h). A handle is readable once a read returns at
+ * once: a line has been entered (raw: input has come) or the end of file is
+ * waiting. A write always progresses. Every handle of a console shares its
+ * state, so the armed polls hang off the console, and any number of tasks
+ * can wait on it at once.
+ */
+static ULONG poll_state(struct filehandle *fh)
+{
+    ULONG state = DOSPOLL_OUT;
+
+    if (fh->flags & (FHFLG_CANREAD | FHFLG_EOF))
+        state |= DOSPOLL_IN;
+    return state;
+}
+
+/* At the end of every turn of the main loop: wake the polls waiting for
+ * input while there is some. Writability never changes, so it never wakes
+ * anyone; an arm reports it. */
+static void poll_notify(struct filehandle *fh)
+{
+    struct DosPoll *poll;
+
+    if (!(poll_state(fh) & DOSPOLL_IN))
+        return;
+    ForeachNode(&fh->pollers, poll)
+    {
+        if (poll->dpl_Events & DOSPOLL_IN)
+            Signal(poll->dpl_Task, poll->dpl_Signals);
+    }
+}
+
+/* The console goes away: wake and let go of every armed poll. A poll is
+ * armed through an open handle, so this only happens to a caller that
+ * closed its handle while still armed. */
+static void poll_drop(struct filehandle *fh)
+{
+    struct DosPoll *poll;
+
+    while ((poll = (struct DosPoll *)RemHead((struct List *)&fh->pollers)))
+    {
+        poll->dpl_Key = NULL;
+        Signal(poll->dpl_Task, poll->dpl_Signals);
+    }
+}
+
+static void do_poll(struct filehandle *fh, struct DosPacket *dp)
+{
+    struct DosPoll *poll = (struct DosPoll *)dp->dp_Arg2;
+
+    switch (dp->dp_Arg3)
+    {
+    case DOSPOLL_DISARM:
+        if (!poll) {
+            replypkt2(dp, 0, ERROR_REQUIRED_ARG_MISSING);
+            break;
+        }
+        if (poll->dpl_Key) {
+            Remove((struct Node *)&poll->dpl_Node);
+            poll->dpl_Key = NULL;
+        }
+        replypkt2(dp, DOSPOLL_OK, 0);
+        break;
+
+    case DOSPOLL_ARM:
+    case DOSPOLL_QUERY:
+        if (dp->dp_Arg3 == DOSPOLL_ARM) {
+            if (!poll || !poll->dpl_Task) {
+                replypkt2(dp, 0, ERROR_REQUIRED_ARG_MISSING);
+                break;
+            }
+            if (poll->dpl_Key) {
+                replypkt2(dp, 0, ERROR_OBJECT_IN_USE);
+                break;
+            }
+        }
+        /* As for ACTION_WAIT_CHAR: input only comes with a window open
+         * and a console read outstanding. A sink reads end of file. */
+        if (!MakeSureWinIsOpen(fh) && !(fh->flags & FHFLG_NOWINDOW)) {
+            replypkt2(dp, 0, ERROR_NO_FREE_STORE);
+            break;
+        }
+        if (fh->flags & FHFLG_CONSOLEDEVICEOPEN)
+            startread(fh);
+        if (dp->dp_Arg3 == DOSPOLL_ARM) {
+            poll->dpl_Key = fh;
+            AddTail((struct List *)&fh->pollers, (struct Node *)&poll->dpl_Node);
+        }
+        replypkt2(dp, DOSPOLL_OK | poll_state(fh)
+                      | ((fh->flags & FHFLG_NOWINDOW) ? DOSPOLL_IN : 0), 0);
+        break;
+
+    default:
+        replypkt2(dp, 0, ERROR_BAD_NUMBER);
+        break;
     }
 }
 
@@ -1456,6 +1556,10 @@ LONG CONMain(struct ExecBase *SysBase)
                         replypkt2(dp, DOSTRUE, (SIPTR) old);
                     }
                     break;
+                case ACTION_POLL:
+                    DACTION(bug("[con:handler] ACTION_POLL %ld\n", (long)dp->dp_Arg3));
+                    do_poll(fh, dp);
+                    break;
                 case ACTION_WAIT_CHAR:
                     {
                         DACTION(bug("[con:handler] ACTION_WAIT_CHAR\n"));
@@ -1552,6 +1656,7 @@ LONG CONMain(struct ExecBase *SysBase)
                     break;
                 }
             }
+            poll_notify(fh);
         }
     }
 end:
@@ -1575,6 +1680,7 @@ end:
 
         D(bug("[con:handler] Cancelling read requests...\n"));
         stopread(fh, waitingdp);
+        poll_drop(fh);
 
         if (fh->flags & FHFLG_ASYNCCONSOLEREAD) {
             D(bug("[con:handler] Aborting console ioReq 0x%p\n", fh->conreadio));
