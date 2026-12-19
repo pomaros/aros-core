@@ -1,0 +1,657 @@
+/*
+    Copyright (C) 2026, John KNIPPER <code@jkn.me>.
+    Distributed under the AROS Public License 1.1.
+
+    ReadinessTest: poll(), select(), pselect() and eventfd() over the common
+    fd.library wait, on a running AROS. Sockets over loopback, pipes (data,
+    EOF and hangup), the event counter, owners mixed in one call, timeout
+    accuracy, cross-task wake latency, close during a wait, zero entries,
+    a break during a wait, select and poll agreeing, the pipe semantics
+    the Rust crates rely on (pipe2(), O_NONBLOCK both ways, POLLRDNORM,
+    events 0), two pipe read ends in one poll(), and pidfd_open().
+
+    Each case prints "[RDY] PASS name" or "[RDY] FAIL name: why"; a case that
+    cannot run on this system prints "[RDY] SKIP name: why". The last line is
+    "[RDY] result=PASS|FAIL pass=N fail=N skip=N".
+*/
+
+#include <proto/exec.h>
+#include <dos/dos.h>
+#include <libraries/fd.h>
+
+/* Descriptor numbers are system-wide on AROS: they may pass 64. */
+#define FD_SETSIZE 1024
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/pidfd.h>
+#include <sys/wait.h>
+#include <spawn.h>
+#include <sys/select.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <proto/socket.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+/* <proto/socket.h> in a pthread program maps select() to WaitSelect()
+   (defines/pthreadsocket.h); this test is about posixc's select(). */
+#undef select
+
+struct Library *SocketBase;
+static char *self;
+
+static int passed, failed, skipped;
+
+/* Whether errno set inside posixc reaches this program. On hosted Darwin
+   every program links its own static stdc, so it may not; then only
+   return values are checked and errno is reported, not judged. */
+static int errno_trusted;
+#define ERRNO_IS(e) (!errno_trusted || errno == (e))
+
+#define PASS(name) do { printf("[RDY] PASS %s\n", name); passed++; } while (0)
+#define FAIL(name, ...) do { printf("[RDY] FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); failed++; } while (0)
+#define SKIP(name, ...) do { printf("[RDY] SKIP %s: ", name); printf(__VA_ARGS__); printf("\n"); skipped++; } while (0)
+
+static double now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+
+static int poll1(int fd, short events, int timeout, short *revents)
+{
+    struct pollfd p = { fd, events, 0 };
+    int r = poll(&p, 1, timeout);
+    *revents = p.revents;
+    return r;
+}
+
+/* select's view of one descriptor: bit 1 read, 2 write, 4 except */
+static int select1(int fd, int want, struct timeval *tv)
+{
+    fd_set r, w, x;
+    int got = 0, n;
+    if (fd < 0 || fd >= FD_SETSIZE)
+    {
+        printf("[RDY] descriptor %d is beyond FD_SETSIZE %d\n", fd, FD_SETSIZE);
+        return -2;
+    }
+    FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&x);
+    if (want & 1) FD_SET(fd, &r);
+    if (want & 2) FD_SET(fd, &w);
+    if (want & 4) FD_SET(fd, &x);
+    n = select(fd + 1, &r, &w, &x, tv);
+    if (n < 0) return -1;
+    if (FD_ISSET(fd, &r)) got |= 1;
+    if (FD_ISSET(fd, &w)) got |= 2;
+    if (FD_ISSET(fd, &x)) got |= 4;
+    return got;
+}
+
+static void case_eventfd(void)
+{
+    const char *name = "eventfd";
+    struct timeval zero = { 0, 0 };
+    uint64_t v = 0;
+    short re;
+    int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+
+    if (fd < 0) { FAIL(name, "eventfd errno %d", errno); return; }
+    printf("[RDY] eventfd descriptor %d\n", fd);
+    if (poll1(fd, POLLIN | POLLOUT, 0, &re) != 1 || re != POLLOUT)
+        { FAIL(name, "empty counter revents %#x", re); goto out; }
+    if (select1(fd, 3, &zero) != 2) { FAIL(name, "select disagrees on empty counter"); goto out; }
+    if (read(fd, &v, 8) != -1 || !ERRNO_IS(EAGAIN)) { FAIL(name, "empty read did not EAGAIN"); goto out; }
+    v = 41;
+    if (write(fd, &v, 8) != 8) { FAIL(name, "write errno %d", errno); goto out; }
+    v = 1;
+    write(fd, &v, 8);
+    if (poll1(fd, POLLIN, 0, &re) != 1 || re != POLLIN) { FAIL(name, "set counter revents %#x", re); goto out; }
+    zero.tv_sec = 0; zero.tv_usec = 0;
+    if (select1(fd, 1, &zero) != 1) { FAIL(name, "select disagrees on set counter"); goto out; }
+    if (read(fd, &v, 8) != 8 || v != 42) { FAIL(name, "read %llu", (unsigned long long)v); goto out; }
+    if ((fcntl(fd, F_GETFD) & FD_CLOEXEC) == 0) { FAIL(name, "EFD_CLOEXEC lost"); goto out; }
+    if ((fcntl(fd, F_GETFL) & O_NONBLOCK) == 0) { FAIL(name, "EFD_NONBLOCK lost"); goto out; }
+    close(fd);
+    fd = eventfd(2, EFD_SEMAPHORE | EFD_NONBLOCK);
+    if (read(fd, &v, 8) != 8 || v != 1 || read(fd, &v, 8) != 8 || v != 1 ||
+        read(fd, &v, 8) != -1 || !ERRNO_IS(EAGAIN))
+        { FAIL(name, "semaphore mode"); goto out; }
+    if (eventfd(0, 0x40000000) != -1 || !ERRNO_IS(EINVAL)) { FAIL(name, "bad flags accepted"); goto out; }
+    PASS(name);
+out:
+    close(fd);
+}
+
+static void case_pipe(void)
+{
+    const char *name = "pipe";
+    int p[2];
+    short re;
+    char c;
+    struct timeval zero = { 0, 0 };
+    struct pollfd both[2];
+
+    if (pipe(p) != 0) { FAIL(name, "pipe errno %d", errno); return; }
+    if (poll1(p[0], POLLIN, 0, &re) != 0 || re != 0) { FAIL(name, "empty read end revents %#x", re); goto out; }
+    if (poll1(p[1], POLLOUT, 0, &re) != 1 || re != POLLOUT) { FAIL(name, "write end revents %#x", re); goto out; }
+    if (select1(p[0], 1, &zero) != 0) { FAIL(name, "select: empty read end readable"); goto out; }
+    write(p[1], "x", 1);
+    if (poll1(p[0], POLLIN, 100, &re) != 1 || re != POLLIN) { FAIL(name, "data revents %#x", re); goto out; }
+    zero.tv_sec = 0; zero.tv_usec = 0;
+    if (select1(p[0], 1, &zero) != 1) { FAIL(name, "select: data not readable"); goto out; }
+    if (read(p[0], &c, 1) != 1 || c != 'x') { FAIL(name, "read"); goto out; }
+    both[0].fd = p[0]; both[0].events = POLLIN;
+    both[1].fd = p[1]; both[1].events = POLLOUT;
+    if (poll(both, 2, 0) != 1 || both[0].revents || both[1].revents != POLLOUT)
+        { FAIL(name, "two ends %#x %#x", both[0].revents, both[1].revents); goto out; }
+    close(p[1]);
+    p[1] = -1;
+    if (poll1(p[0], POLLIN, 1000, &re) != 1 || !(re & POLLHUP))
+        { FAIL(name, "hangup revents %#x", re); goto out; }
+    zero.tv_sec = 0; zero.tv_usec = 0;
+    if (select1(p[0], 1, &zero) != 1) { FAIL(name, "select: EOF not readable"); goto out; }
+    if (read(p[0], &c, 1) != 0) { FAIL(name, "EOF read"); goto out; }
+    PASS(name);
+out:
+    close(p[0]);
+    if (p[1] >= 0) close(p[1]);
+}
+
+static void case_file(void)
+{
+    const char *name = "regular-file";
+    short re;
+    int fd = open("T:readiness.tmp", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { SKIP(name, "no T: (%d)", errno); return; }
+    if (poll1(fd, POLLIN | POLLOUT, -1, &re) != 1 || re != (POLLIN | POLLOUT))
+        FAIL(name, "revents %#x", re);
+    else
+        PASS(name);
+    close(fd);
+    unlink("T:readiness.tmp");
+}
+
+struct later { int fd; int delay_us; double written; int close_it; };
+static void *later_thread(void *arg)
+{
+    struct later *l = arg;
+    uint64_t one = 1;
+    usleep(l->delay_us);
+    l->written = now_us();
+    if (l->close_it) close(l->fd);
+    else write(l->fd, &one, 8);
+    return NULL;
+}
+
+static void case_wake_latency(void)
+{
+    const char *name = "wake-latency";
+    int fd = eventfd(0, 0), i, n = 30;
+    double sum = 0, worst = 0;
+    struct later l = { fd, 0, 0, 0 };
+    pthread_t t;
+    short re;
+    uint64_t v;
+
+    for (i = 0; i < n; i++) {
+        double woke;
+        l.delay_us = 10000 + (i % 5) * 3000;
+        pthread_create(&t, NULL, later_thread, &l);
+        if (poll1(fd, POLLIN, 5000, &re) != 1) { FAIL(name, "no wake at %d", i); pthread_join(t, NULL); goto out; }
+        woke = now_us();
+        pthread_join(t, NULL);
+        read(fd, &v, 8);
+        sum += woke - l.written;
+        if (woke - l.written > worst) worst = woke - l.written;
+    }
+    printf("[RDY] wake-latency eventfd: mean %ld ns, worst %ld ns over %d writes from another task\n",
+           (long)(sum * 1000 / n), (long)(worst * 1000), n);
+    if (worst > 5000) FAIL(name, "worst wake %ld us", (long)worst);
+    else PASS(name);
+out:
+    close(fd);
+}
+
+
+/* Cross-task wake cost averaged over many round trips: the clock may be
+   too coarse to time one wake. Each round trip is two wakes through
+   poll() on eventfd counters. */
+struct pong { int ping, pong, rounds; };
+static void *pong_thread(void *arg)
+{
+    struct pong *pp = arg;
+    uint64_t v;
+    short re;
+    int i;
+    for (i = 0; i < pp->rounds; i++) {
+        if (poll1(pp->ping, POLLIN, 5000, &re) != 1) break;
+        read(pp->ping, &v, 8);
+        v = 1;
+        write(pp->pong, &v, 8);
+    }
+    return NULL;
+}
+
+static void case_pingpong(void)
+{
+    const char *name = "wake-round-trips";
+    struct pong pp = { eventfd(0, 0), eventfd(0, 0), 2000 };
+    pthread_t t;
+    uint64_t v;
+    short re;
+    int i;
+    double t0, el;
+
+    pthread_create(&t, NULL, pong_thread, &pp);
+    t0 = now_us();
+    for (i = 0; i < pp.rounds; i++) {
+        v = 1;
+        write(pp.ping, &v, 8);
+        if (poll1(pp.pong, POLLIN, 5000, &re) != 1) break;
+        read(pp.pong, &v, 8);
+    }
+    el = now_us() - t0;
+    pthread_join(t, NULL);
+    printf("[RDY] wake round trips: %d in %ld us, %ld ns per wake (write, poll wakes, read)\n",
+           i, (long)el, (long)(el * 1000 / (2 * (i ? i : 1))));
+    if (i != pp.rounds) FAIL(name, "stopped after %d", i);
+    else PASS(name);
+    close(pp.ping);
+    close(pp.pong);
+}
+
+static void case_pipe_latency(void)
+{
+    const char *name = "pipe-wake-latency";
+    int p[2], i, n = 20;
+    double sum = 0, worst = 0;
+    pthread_t t;
+    short re;
+    char c;
+
+    if (pipe(p) != 0) { FAIL(name, "pipe"); return; }
+    for (i = 0; i < n; i++) {
+        double woke;
+        struct later l = { p[1], 10000, 0, 0 };
+        pthread_create(&t, NULL, later_thread, &l);
+        if (poll1(p[0], POLLIN, 5000, &re) != 1) { FAIL(name, "no wake"); pthread_join(t, NULL); goto out; }
+        woke = now_us();
+        pthread_join(t, NULL);
+        while (read(p[0], &c, 1) == 1 && poll1(p[0], POLLIN, 0, &re) == 1) {}
+        sum += woke - l.written;
+        if (woke - l.written > worst) worst = woke - l.written;
+    }
+    printf("[RDY] wake-latency pipe: mean %ld ns, worst %ld ns over %d writes from another task\n",
+           (long)(sum * 1000 / n), (long)(worst * 1000), n);
+    if (worst > 5000) FAIL(name, "worst wake %ld us", (long)worst);
+    else PASS(name);
+out:
+    close(p[0]);
+    close(p[1]);
+}
+
+static void case_timeouts(void)
+{
+    const char *name = "timeout";
+    int p[2];
+    double t0, el, el0, sel;
+    short re;
+    struct timeval tv = { 0, 150000 };
+    struct timespec ts = { 0, 80000000 };
+    sigset_t none;
+
+    if (pipe(p) != 0) { FAIL(name, "pipe"); return; }
+    t0 = now_us();
+    if (poll1(p[0], POLLIN, 200, &re) != 0) { FAIL(name, "idle pipe ready"); goto out; }
+    el = (now_us() - t0) / 1000;
+    t0 = now_us();
+    if (poll(NULL, 0, 100) != 0) { FAIL(name, "empty poll"); goto out; }
+    el0 = (now_us() - t0) / 1000;
+    t0 = now_us();
+    if (select1(p[0], 1, &tv) != 0) { FAIL(name, "select idle"); goto out; }
+    sel = (now_us() - t0) / 1000;
+    sigemptyset(&none);
+    t0 = now_us();
+    if (pselect(0, NULL, NULL, NULL, &ts, &none) != 0) { FAIL(name, "pselect empty"); goto out; }
+    printf("[RDY] timeout: poll 200 ms -> %ld us, poll(NULL,0,100) -> %ld us, select 150 ms -> %ld us,"
+           " pselect 80 ms -> %ld us\n", (long)(el * 1000), (long)(el0 * 1000), (long)(sel * 1000),
+           (long)(now_us() - t0));
+    if (el < 199 || el > 260 || el0 < 99 || el0 > 160 || sel < 149 || sel > 210)
+        FAIL(name, "deadline outside [-1 ms, +60 ms]");
+    else
+        PASS(name);
+out:
+    close(p[0]);
+    close(p[1]);
+}
+
+static void case_close_during_wait(void)
+{
+    const char *name = "close-during-wait";
+    int fd = eventfd(0, 0);
+    struct later l = { fd, 30000, 0, 1 };
+    pthread_t t;
+    short re;
+    double t0 = now_us();
+    int r;
+
+    pthread_create(&t, NULL, later_thread, &l);
+    r = poll1(fd, POLLIN, 300, &re);
+    pthread_join(t, NULL);
+    /* the wait keeps the object it admitted and ends at its deadline */
+    if (r != 0 || (now_us() - t0) < 299000)
+        FAIL(name, "r=%d revents %#x after %ld us", r, re, (long)(now_us() - t0));
+    else if (poll1(fd, POLLIN, 0, &re) != 1 || re != POLLNVAL)
+        FAIL(name, "closed number revents %#x", re);
+    else
+        PASS(name);
+}
+
+static void case_mixed(int sock)
+{
+    const char *name = "mixed-owners";
+    int ev = eventfd(0, 0), p[2];
+    struct pollfd f[4];
+    struct later l;
+    pthread_t t;
+    int n, count = 3;
+
+    if (pipe(p) != 0) { FAIL(name, "pipe"); close(ev); return; }
+    f[0].fd = p[0]; f[0].events = POLLIN;
+    f[1].fd = ev; f[1].events = POLLIN;
+    f[2].fd = -1; f[2].events = POLLIN;        /* skipped */
+    if (sock >= 0) { f[3].fd = sock; f[3].events = POLLIN; count = 4; }
+    l.fd = ev; l.delay_us = 20000; l.close_it = 0;
+    pthread_create(&t, NULL, later_thread, &l);
+    n = poll(f, count, 3000);
+    pthread_join(t, NULL);
+    if (n != 1 || f[0].revents || f[1].revents != POLLIN || f[2].revents ||
+        (count == 4 && f[3].revents))
+        FAIL(name, "n=%d revents %#x %#x %#x", n, f[0].revents, f[1].revents, f[2].revents);
+    else
+        PASS(name);
+    if (sock < 0) printf("[RDY] mixed-owners ran without a socket entry\n");
+    close(ev);
+    close(p[0]);
+    close(p[1]);
+}
+
+static volatile sig_atomic_t interrupted;
+static void on_sigint(int sig) { (void)sig; interrupted = 1; }
+struct breaker { struct Task *task; };
+static void *break_thread(void *arg)
+{
+    struct breaker *b = arg;
+    usleep(30000);
+    Signal(b->task, SIGBREAKF_CTRL_C);
+    return NULL;
+}
+
+static void case_break(void)
+{
+    const char *name = "break-eintr";
+    struct breaker b = { FindTask(NULL) };
+    int p[2], r, e;
+    short re;
+    pthread_t t;
+    void (*old)(int);
+
+    if (pipe(p) != 0) { FAIL(name, "pipe"); return; }
+    old = signal(SIGINT, on_sigint);
+    SetSignal(0, SIGBREAKF_CTRL_C);
+    pthread_create(&t, NULL, break_thread, &b);
+    r = poll1(p[0], POLLIN, 3000, &re);
+    e = errno;
+    pthread_join(t, NULL);
+    signal(SIGINT, old);
+    if (r != -1 || (errno_trusted && e != EINTR) || !interrupted)
+        FAIL(name, "r=%d errno=%d handler=%d", r, e, (int)interrupted);
+    else
+        PASS(name);
+    close(p[0]);
+    close(p[1]);
+}
+
+static void case_select_agrees(void)
+{
+    const char *name = "select-poll-agree";
+    int ev = eventfd(1, EFD_NONBLOCK), p[2], fds[4], i, bad = 0;
+    struct pollfd f[4];
+    struct timeval zero = { 0, 0 };
+    fd_set r, w;
+    int maxfd = 0, n;
+
+    if (pipe(p) != 0) { FAIL(name, "pipe"); close(ev); return; }
+    write(p[1], "y", 1);
+    fds[0] = ev; fds[1] = p[0]; fds[2] = p[1]; fds[3] = eventfd(0, 0);
+    FD_ZERO(&r); FD_ZERO(&w);
+    for (i = 0; i < 4; i++) {
+        f[i].fd = fds[i]; f[i].events = POLLIN | POLLOUT;
+        FD_SET(fds[i], &r); FD_SET(fds[i], &w);
+        if (fds[i] > maxfd) maxfd = fds[i];
+    }
+    n = select(maxfd + 1, &r, &w, NULL, &zero);
+    poll(f, 4, 0);
+    for (i = 0; i < 4; i++) {
+        int pr = (f[i].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+        int pw = (f[i].revents & (POLLOUT | POLLERR)) != 0;
+        if (pr != (FD_ISSET(fds[i], &r) != 0) || pw != (FD_ISSET(fds[i], &w) != 0)) bad++;
+    }
+    /* select on a closed number is EBADF */
+    {
+        fd_set c;
+        FD_ZERO(&c);
+        FD_SET(maxfd + 40, &c);
+        zero.tv_sec = 0; zero.tv_usec = 0;
+        if (select(maxfd + 41, &c, NULL, NULL, &zero) != -1 || !ERRNO_IS(EBADF)) bad += 10;
+    }
+    if (bad || n <= 0) FAIL(name, "bad=%d n=%d", bad, n);
+    else PASS(name);
+    for (i = 0; i < 4; i++) close(fds[i]);
+}
+
+
+/* What polling, async-io and mio expect of pipes. */
+static void case_pipe_crates(void)
+{
+    const char *name = "pipe-crate-semantics";
+    int p[2], i, n;
+    short re;
+    char buf[512];
+    struct pollfd f;
+
+    if (pipe2(p, O_CLOEXEC | O_NONBLOCK) != 0) { FAIL(name, "pipe2"); return; }
+    if ((fcntl(p[0], F_GETFD) & FD_CLOEXEC) == 0 || (fcntl(p[1], F_GETFD) & FD_CLOEXEC) == 0)
+        { FAIL(name, "pipe2 O_CLOEXEC lost"); goto out; }
+    if ((fcntl(p[0], F_GETFL) & O_NONBLOCK) == 0) { FAIL(name, "pipe2 O_NONBLOCK lost"); goto out; }
+    if (read(p[0], buf, 1) != -1 || !ERRNO_IS(EAGAIN)) { FAIL(name, "empty non-blocking read"); goto out; }
+    /* fill the pipe without blocking: a write that does not fit is -1 */
+    for (i = 0, n = 0; i < 100000; i++) {
+        ssize_t w = write(p[1], buf, sizeof(buf));
+        if (w < 0) break;
+        n += (int)w;
+    }
+    if (i == 100000 || !ERRNO_IS(EAGAIN)) { FAIL(name, "full non-blocking write did not stop"); goto out; }
+    printf("[RDY] pipe buffer held %d bytes before EAGAIN\n", n);
+    if (poll1(p[1], POLLOUT, 0, &re) != 0) { FAIL(name, "full write end revents %#x", re); goto out; }
+    /* POLLRDNORM alone, as polling's self-pipe waker asks */
+    if (poll1(p[0], POLLRDNORM, 0, &re) != 1 || re != POLLRDNORM) { FAIL(name, "RDNORM revents %#x", re); goto out; }
+    if (poll1(p[1], POLLWRNORM | POLLWRBAND, 0, &re) != 0) { FAIL(name, "WRNORM on full pipe %#x", re); goto out; }
+    /* clearing O_NONBLOCK per end */
+    if (fcntl(p[0], F_SETFL, 0) != 0 || (fcntl(p[0], F_GETFL) & O_NONBLOCK)) { FAIL(name, "F_SETFL clear"); goto out; }
+    if (fcntl(p[0], F_SETFL, O_NONBLOCK) != 0) { FAIL(name, "F_SETFL set"); goto out; }
+    while (read(p[0], buf, sizeof(buf)) > 0) {}
+    if (poll1(p[1], POLLWRNORM, 0, &re) != 1 || re != POLLWRNORM) { FAIL(name, "WRNORM after drain %#x", re); goto out; }
+    /* events 0 still reports hangup and errors */
+    close(p[0]); p[0] = -1;
+    f.fd = p[1]; f.events = 0; f.revents = 0;
+    if (poll(&f, 1, 0) != 1 || !(f.revents & (POLLERR | POLLHUP)) || (f.revents & POLLOUT))
+        { FAIL(name, "write end after reader closed %#x", f.revents); goto out; }
+    printf("[RDY] write end after the reader closed: revents %#x\n", f.revents);
+    PASS(name);
+out:
+    if (p[0] >= 0) close(p[0]);
+    close(p[1]);
+}
+
+/* std's output(): stdout and stderr of a child read in one poll() */
+static void case_two_pipes(void)
+{
+    const char *name = "two-pipe-read-ends";
+    int a[2], b[2], got_a = 0, got_b = 0, rounds = 0;
+    struct later la, lb;
+    pthread_t ta, tb;
+    struct pollfd f[2];
+    char c[8];
+
+    if (pipe(a) || pipe(b)) { FAIL(name, "pipe"); return; }
+    la.fd = a[1]; la.delay_us = 20000; la.close_it = 0;
+    lb.fd = b[1]; lb.delay_us = 40000; lb.close_it = 0;
+    pthread_create(&ta, NULL, later_thread, &la);
+    pthread_create(&tb, NULL, later_thread, &lb);
+    while ((!got_a || !got_b) && rounds++ < 10) {
+        f[0].fd = a[0]; f[0].events = POLLIN;
+        f[1].fd = b[0]; f[1].events = POLLIN;
+        if (poll(f, 2, 2000) <= 0) break;
+        if (f[0].revents & POLLIN) { read(a[0], c, 8); got_a++; }
+        if (f[1].revents & POLLIN) { read(b[0], c, 8); got_b++; }
+    }
+    pthread_join(ta, NULL);
+    pthread_join(tb, NULL);
+    if (got_a != 1 || got_b != 1) FAIL(name, "a=%d b=%d after %d polls", got_a, got_b, rounds);
+    else PASS(name);
+    close(a[0]); close(a[1]); close(b[0]); close(b[1]);
+}
+
+/* pidfd_open() on a spawned child: readable at exit, status still there */
+static void case_pidfd(void)
+{
+    const char *name = "pidfd";
+    char *args[] = { self, "child-sleep", NULL };
+    pid_t pid;
+    int fd, status = 0, r;
+    short re;
+    double t0;
+
+    if (posix_spawn(&pid, self, NULL, NULL, args, NULL) != 0) { SKIP(name, "posix_spawn of %s failed", self); return; }
+    fd = pidfd_open(pid, 0);
+    if (fd < 0) { FAIL(name, "pidfd_open"); waitpid(pid, &status, 0); return; }
+    if (poll1(fd, POLLIN, 0, &re) != 0) { FAIL(name, "running child readable %#x", re); goto out; }
+    t0 = now_us();
+    r = poll1(fd, POLLIN, 5000, &re);
+    printf("[RDY] pidfd readable %ld us after the wait began (child sleeps 200 ms)\n", (long)(now_us() - t0));
+    if (r != 1 || re != POLLIN) { FAIL(name, "exit revents %#x r=%d", re, r); goto out; }
+    if (waitpid(pid, &status, WNOHANG) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 5)
+        { FAIL(name, "status not kept, 0x%x", status); goto out; }
+    if (poll1(fd, POLLIN, 0, &re) != 1 || re != (POLLIN | POLLHUP)) { FAIL(name, "reaped revents %#x", re); goto out; }
+    if (pidfd_open(getpid() + 100000, 0) != -1) { FAIL(name, "pidfd_open of a stranger"); goto out; }
+    PASS(name);
+out:
+    close(fd);
+}
+
+static int socket_pair(int *server, int *client, int *listener)
+{
+    struct sockaddr_in a;
+    socklen_t len = sizeof(a);
+    int l, c, s;
+
+    *server = *client = *listener = -1;
+    if (!(SocketBase = OpenLibrary("bsdsocket.library", 4)))
+        return -1;
+    if ((l = socket(AF_INET, SOCK_STREAM, 0)) < 0) return -2;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(l, (struct sockaddr *)&a, sizeof(a)) || listen(l, 2) ||
+        getsockname(l, (struct sockaddr *)&a, &len)) { CloseSocket(l); return -3; }
+    *listener = l;
+    if ((c = socket(AF_INET, SOCK_STREAM, 0)) < 0) return -4;
+    *client = c;
+    if (connect(c, (struct sockaddr *)&a, sizeof(a))) return -5;
+    if ((s = accept(l, NULL, NULL)) < 0) return -6;
+    *server = s;
+    return 0;
+}
+
+static int case_sockets(void)
+{
+    const char *name = "sockets-loopback";
+    int s, c, l, r;
+    short re;
+    struct pollfd f[2];
+    char buf[8];
+    struct timeval zero = { 0, 0 };
+
+    r = socket_pair(&s, &c, &l);
+    if (r == -1) { SKIP(name, "no bsdsocket.library"); return -1; }
+    if (r < 0) { SKIP(name, "loopback setup step %d errno %d", -r, errno); goto out; }
+    if (poll1(s, POLLIN, 0, &re) == 1 && re == POLLNVAL) {
+        SKIP(name, "this bsdsocket.library does not publish its descriptors in fd.library");
+        goto out;
+    }
+    f[0].fd = s; f[0].events = POLLIN | POLLOUT;
+    f[1].fd = c; f[1].events = POLLIN;
+    if (poll(f, 2, 0) != 1 || f[0].revents != POLLOUT || f[1].revents)
+        { FAIL(name, "idle revents %#x %#x", f[0].revents, f[1].revents); goto out; }
+    send(c, "ping", 4, 0);
+    if (poll1(s, POLLIN, 1000, &re) != 1 || re != POLLIN) { FAIL(name, "data revents %#x", re); goto out; }
+    if (select1(s, 1, &zero) != 1) { FAIL(name, "select disagrees on data"); goto out; }
+    recv(s, buf, sizeof(buf), 0);
+    shutdown(c, 2);
+    if (poll1(s, POLLIN, 1000, &re) != 1 || !(re & POLLIN)) { FAIL(name, "EOF revents %#x", re); goto out; }
+    PASS(name);
+out:
+    if (c >= 0) CloseSocket(c);
+    if (l >= 0) CloseSocket(l);
+    return s;
+}
+
+int main(int argc, char **argv)
+{
+    int sock;
+
+    self = argv[0];
+    if (argc > 1 && !strcmp(argv[1], "child-sleep")) {
+        usleep(200000);
+        return 5;
+    }
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    errno = 0;
+    errno_trusted = close(-1) == -1 && errno == EBADF;
+    printf("[RDY] errno of library calls: %s\n", errno_trusted ? "visible, checked" :
+           "not visible here (static stdc), return values only");
+    printf("[RDY] ReadinessTest: fd.library %s\n", OpenLibrary("fd.library", 54) ? "54+" : "missing");
+    case_eventfd();
+    case_pipe();
+    case_file();
+    case_timeouts();
+    case_wake_latency();
+    case_pipe_latency();
+    case_pingpong();
+    case_close_during_wait();
+    sock = case_sockets();
+    case_mixed(sock);
+    case_select_agrees();
+    case_break();
+    case_pipe_crates();
+    case_two_pipes();
+    case_pidfd();
+    if (sock >= 0) CloseSocket(sock);
+    if (SocketBase) CloseLibrary(SocketBase);
+    printf("[RDY] result=%s pass=%d fail=%d skip=%d\n", failed ? "FAIL" : "PASS", passed, failed, skipped);
+    return failed ? 10 : 0;
+}
