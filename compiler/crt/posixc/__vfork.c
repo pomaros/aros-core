@@ -144,7 +144,10 @@ LONG launcher()
     BYTE child_signal;
     struct PosixCIntBase *PosixCBase = NULL;
     jmp_buf exec_exitjmp; /* jmp_buf for when calling __exec_do */
-    int exec_error; /* errno for when calling __exec_do */
+    /* Written by the exec'd program's exit through a longjmp() back into
+       this function: without volatile its value after the jump is
+       indeterminate (C11 7.13.2.1), and waitpid() got garbage or 0. */
+    volatile int exec_error = 0;
     LONG ret = 0;
 
     /* A failed launcher may disappear before CreateNewProc returns. Publish
@@ -288,7 +291,7 @@ child_wait_command:
             if (exec_id)
             {
                 D(bug("launcher: catch _exit()\n"));
-                __stdc_program_startup(exec_exitjmp, &exec_error);
+                __stdc_program_startup(exec_exitjmp, (int *)&exec_error);
 
 D(bug("launcher: executing command\n"));
                 __exec_do(exec_id);
