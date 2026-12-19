@@ -53,12 +53,14 @@ typedef struct
 
 __BEGIN_DECLS
 
+/* argv and envp are written as pointers: POSIX's "char *const [restrict]" is
+   the same type in C and is not accepted by C++. */
 int posix_spawn(pid_t *__restrict, const char *__restrict,
     const posix_spawn_file_actions_t *, const posix_spawnattr_t *__restrict,
-    char *const [__restrict], char *const [__restrict]);
+    char *const *__restrict, char *const *__restrict);
 int posix_spawnp(pid_t *__restrict, const char *__restrict,
     const posix_spawn_file_actions_t *, const posix_spawnattr_t *__restrict,
-    char *const [__restrict], char *const [__restrict]);
+    char *const *__restrict, char *const *__restrict);
 
 int posix_spawn_file_actions_init(posix_spawn_file_actions_t *);
 int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *);
