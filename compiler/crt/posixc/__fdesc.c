@@ -402,7 +402,10 @@ int __dupfd(int oldfd, int minimum, int flags)
     if (!old) { error = EBADF; goto done; }
     copy = __alloc_fdesc();
     if (!copy) { error = ENOMEM; goto done; }
-    __fcb_lock(old->fcb);
+    /* The table lock covers the slot; the reference is atomic. io_lock is
+       not taken: a read in progress on the description may hold it while
+       it waits, and dup() must not wait for that read (nor hold the table
+       meanwhile). */
     if (!__fcb_retain(old->fcb)) {
         error = EOVERFLOW;
         goto free_copy;
@@ -426,11 +429,9 @@ int __dupfd(int oldfd, int minimum, int flags)
     copy->fdflags = flags;
     __setfdesc(slot, copy);
     result = slot;
-    __fcb_unlock(old->fcb);
     goto done;
 free_copy:
     if (retained) __releasefcb(old->fcb);
-    __fcb_unlock(old->fcb);
     __free_fdesc(copy);
 done:
     FD_UNLOCK(PosixCBase);
