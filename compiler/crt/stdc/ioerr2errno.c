@@ -8,6 +8,7 @@
 #include <dos/dos.h>
 #include <dos/dosasl.h>
 #include <dos/pipe.h>
+#include <dos/tty.h>
 #include <errno.h>
 
 /****************************************************************************
@@ -42,6 +43,7 @@
         ERROR_DIR_NOT_FOUND            ENOTDIR
         ERROR_RENAME_ACROSS_DEVICES    EXDEV
         ERROR_PIPE_WOULD_BLOCK         EAGAIN
+        ERROR_TTY_HANGUP               EIO
 
         Other values return MAX_ERRNO + ioerr.
 
@@ -104,6 +106,10 @@ int ioerr2errno (int ioerr)
         /* a non-blocking read of an empty pipe (dos/pipe.h) */
         case ERROR_PIPE_WOULD_BLOCK:
             return EAGAIN;
+
+        /* a terminal whose other side is gone (dos/tty.h) */
+        case ERROR_TTY_HANGUP:
+            return EIO;
     }
 
     return MAX_ERRNO+ioerr;
