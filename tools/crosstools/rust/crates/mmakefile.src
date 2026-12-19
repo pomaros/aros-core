@@ -60,7 +60,6 @@ rust-crates :
         dirs-sys=$(RUST_CRATESDIR)/$(RUST_CRATE_DIRS_SYS) \
         dirs-sys-next=$(RUST_CRATESDIR)/$(RUST_CRATE_DIRS_SYS_NEXT) \
         aros-gui-sys=$(RUST_SYS_CRATESDIR)/aros-gui-sys \
-        aros-pty-sys=$(RUST_SYS_CRATESDIR)/aros-pty-sys \
         aros-ahi-sys=$(RUST_SYS_CRATESDIR)/aros-ahi-sys \
         aros-mui-sys=$(RUST_SYS_CRATESDIR)/aros-mui-sys"
 
