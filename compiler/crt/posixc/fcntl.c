@@ -14,6 +14,7 @@
 #include <aros/debug.h>
 #include "__fdesc.h"
 #include "__reclock.h"
+#include "__posixc_poll.h"
 
 /*****************************************************************************
 
@@ -90,6 +91,9 @@
                variable is set.
 
     NOTES
+        On a pipe, O_NONBLOCK makes a read of an empty pipe or a write to a
+        full one fail with EAGAIN; a write that partly fits returns the
+        count written.
 
     EXAMPLE
 
@@ -174,6 +178,15 @@
             arg &= (O_NONBLOCK|O_APPEND|O_ASYNC);
 
             __fcb_lock(desc->fcb);
+            /* A PIPE: handle knows no ChangeMode(); its non-blocking mode
+               is its own packet (dos/pipe.h). */
+            if (__fcb_set_pipe_nonblock(desc->fcb, (arg & O_NONBLOCK) != 0))
+            {
+                desc->fcb->flags &= ~(O_NONBLOCK|O_APPEND|O_ASYNC);
+                desc->fcb->flags |= arg;
+                __fcb_unlock(desc->fcb);
+                return 0;
+            }
             if (ChangeMode(CHANGE_FH, desc->fcb->handle, oldmode | __oflags2amode(arg)) == DOSTRUE)
             {
                 desc->fcb->flags &= ~(O_NONBLOCK|O_APPEND|O_ASYNC);

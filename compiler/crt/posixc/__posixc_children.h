@@ -65,6 +65,21 @@ pid_t __posixc_children_wait(pid_t pid, int *status, ULONG also,
  * still running, a zombie otherwise). */
 BOOL __posixc_children_signal(pid_t pid, ULONG signals);
 
+/* pidfd_open(): a descriptor that watches one spawned child. It holds a
+ * reference to the list, so it outlives the program's own. */
+struct __fcb_pidfd {
+    struct __posixc_children *children;
+    pid_t pid;
+};
+/* TRUE when pid is a child in the list, running or a zombie. */
+BOOL __posixc_children_listed(struct __posixc_children *children, pid_t pid);
+/* poll() provider of a pidfd: POLLIN once the child has exited (a
+ * waitpid(WNOHANG) would succeed), POLLIN | POLLHUP once it was reaped.
+ * With arm, the armed task is signalled when any child exits. */
+struct fd_poll_arm;
+UWORD __posixc_children_poll(struct __posixc_children *children, pid_t pid,
+    struct fd_poll_arm *arm);
+
 /* The wait status of a program that returned code: WIFEXITED is true and
  * WEXITSTATUS gives the low eight bits, as POSIX exit statuses have. */
 static inline int __posixc_exit_status(LONG code)

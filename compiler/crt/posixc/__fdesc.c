@@ -34,6 +34,7 @@
 #include "__dos64.h"
 #include "__upath.h"
 #include "__posixc_children.h"
+#include "__posixc_poll.h"
 
 static struct __fd_namespace *__fd_space(struct PosixCIntBase *base)
 {
@@ -177,6 +178,12 @@ void __releasefcb(fcb *file)
        metadata and the native handle each have one final disposal point. */
     __posixc_reclock_release_file(file);
     __flock_release(file);
+    __posixc_ttywatch_release(file);
+    if (file->pidfd)
+    {
+        __posixc_children_drop(file->pidfd->children);
+        FreeVec(file->pidfd);
+    }
     if (file->handle && !(file->privflags & _FCB_DONTCLOSE_FH))
     {
         if (file->privflags & _FCB_ISDIR)
@@ -754,8 +761,17 @@ void __fd_namespace_drop(struct __fd_namespace *space)
     __fd_namespace_release(space, dispose_descriptor, finalize_namespace);
 }
 
+/* The handle of a standard stream is about to change: forget what poll()
+   learnt about the old one. */
+static void forget_handle(fcb *fcb)
+{
+    __posixc_ttywatch_release(fcb);
+    fcb->privflags &= ~_FCB_POLL_MASK;
+}
+
 static void stderrlogic(struct Process *me, fcb *fcb)
 {
+    forget_handle(fcb);
     if ((fcb->handle != BNULL) && !(fcb->privflags & _FCB_DONTCLOSE_FH))
         Close(fcb->handle);
     if (me->pr_CES != BNULL)
@@ -999,9 +1015,11 @@ void __updatestdio(void)
     fflush(((struct PosixCBase *)PosixCBase)->_stderr);
 
     fcb = FD_ARRAY(PosixCBase)[STDIN_FILENO]->fcb;
+    forget_handle(fcb);
     fcb->handle = Input();
 
     fcb = FD_ARRAY(PosixCBase)[STDOUT_FILENO]->fcb;
+    forget_handle(fcb);
     fcb->handle = Output();
 
     fcb = FD_ARRAY(PosixCBase)[STDERR_FILENO]->fcb;

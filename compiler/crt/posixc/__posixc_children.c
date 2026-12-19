@@ -5,6 +5,9 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <sys/wait.h>
+#include <errno.h>
+#include <poll.h>
+#include <libraries/fd.h>
 
 #include "__posixc_children.h"
 #include "__fd_namespace.h"
@@ -177,4 +180,69 @@ BOOL __posixc_children_signal(pid_t pid, ULONG signals)
     ReleaseSemaphore(&children->lock);
     __posixc_children_drop(children);
     return found;
+}
+
+BOOL __posixc_children_listed(struct __posixc_children *children, pid_t pid)
+{
+    struct __posixc_child *child;
+    BOOL found = FALSE;
+
+    ObtainSemaphore(&children->lock);
+    ForeachNode(&children->list, child)
+        if (child->pid == pid)
+        {
+            found = TRUE;
+            break;
+        }
+    ReleaseSemaphore(&children->lock);
+    return found;
+}
+
+static void pidfd_disarm(struct fd_poll_arm *arm)
+{
+    struct __posixc_child_waiter *waiter = arm->fpa_Private[0];
+    struct __posixc_children *children = arm->fpa_Private[1];
+
+    ObtainSemaphore(&children->lock);
+    REMOVE(&waiter->node);
+    ReleaseSemaphore(&children->lock);
+    FreeVec(waiter);
+}
+
+UWORD __posixc_children_poll(struct __posixc_children *children, pid_t pid,
+    struct fd_poll_arm *arm)
+{
+    struct __posixc_child_waiter *waiter = NULL;
+    struct __posixc_child *child;
+    UWORD state = POLLIN | POLLHUP; /* reaped: no record left */
+
+    if (arm)
+    {
+        waiter = AllocVec(sizeof(*waiter), MEMF_PUBLIC | MEMF_CLEAR);
+        if (!waiter)
+        {
+            arm->fpa_Error = ENOMEM;
+            return 0;
+        }
+        waiter->task = arm->fpa_Task;
+        waiter->mask = arm->fpa_Signals;
+    }
+    ObtainSemaphore(&children->lock);
+    ForeachNode(&children->list, child)
+        if (child->pid == pid)
+        {
+            state = child->exited ? POLLIN : 0;
+            break;
+        }
+    /* Armed before the lock is left: an exit after this scan signals. */
+    if (waiter)
+        ADDTAIL((struct List *)&children->waiters, (struct Node *)waiter);
+    ReleaseSemaphore(&children->lock);
+    if (waiter)
+    {
+        arm->fpa_Private[0] = waiter;
+        arm->fpa_Private[1] = children;
+        arm->fpa_Disarm = pidfd_disarm;
+    }
+    return state;
 }

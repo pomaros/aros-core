@@ -22,6 +22,7 @@ POSIXC := \
     __posixc_env \
     __posixc_init \
     __posixc_nixmain \
+    __posixc_poll \
     __posixc_timer \
     __posixc_children \
     __stdio \
@@ -69,6 +70,9 @@ POSIXC := \
     dup2 \
     endgrent \
     endpwent \
+    eventfd \
+    eventfd_read \
+    eventfd_write \
     erand48 \
     execl \
     execlp \
@@ -190,6 +194,8 @@ POSIXC := \
     pclose \
     perror \
     pipe \
+    pipe2 \
+    pidfd_open \
     posix_openpt \
     pread \
     pread64 \
@@ -198,6 +204,8 @@ POSIXC := \
     pwrite \
     pwrite64 \
     popen \
+    poll \
+    ppoll \
     posix_fadvise \
     posix_memalign \
     posix_spawn \

@@ -530,6 +530,9 @@ off_t lseek(int filedes, off_t offset, int whence);
 __off64_t lseek64(int filedes, __off64_t offset, int whence);
 # endif
 int pipe(int filedes[2]);
+/* POSIX.1-2024: flags O_CLOEXEC and O_NONBLOCK, set before another thread
+   or a spawned child can see the descriptors */
+int pipe2(int filedes[2], int flags);
 ssize_t pread(int d, void *buf, size_t nbytes, off_t offset);
 ssize_t pwrite(int d, const void *buf, size_t nbytes, off_t offset);
 # if defined(__off64_t_defined)
