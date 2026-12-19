@@ -33,7 +33,7 @@ struct Hook { IPTR (*h_Entry)(struct IPIHook *, void *, void *); };
  * drains it, on the CPU it was sent to. */
 static struct Hook queued_hook;
 static struct IPIHook queued_args;
-static unsigned queued, disables, rescheduled, preempted, resched_task;
+static unsigned queued, disables, rescheduled, preempted, resched_task, switch_asked;
 static int queued_cpu = -1, this_cpu;
 static struct Task caller = { .tc_State = TS_RUN, .tc_Node = { 10 } };
 
@@ -62,6 +62,8 @@ static void Reschedule(void) { ++rescheduled; }
 /* Signal's own request to preempt for a higher priority (signal.c, above the
  * extracted part). */
 static void signal_Preempt(struct ExecBase *base) { (void)base; ++preempted; }
+/* The request to have the scheduler look when switching is next allowed. */
+#define FLAG_SCHEDSWITCH_SET (++switch_asked)
 static void krnSysCallReschedTask(struct Task *task, int state)
 {
     assert(this_cpu == 1);
@@ -109,7 +111,7 @@ static void reset(struct Task *task, int state, ULONG recvd, ULONG wait, ULONG e
     task->tc_SigWait = wait;
     task->tc_SigExcept = except;
     task->tc_Flags = 0;
-    queued = rescheduled = preempted = resched_task = 0;
+    queued = rescheduled = preempted = resched_task = switch_asked = 0;
 }
 
 int main(void)
@@ -154,14 +156,21 @@ int main(void)
     assert(task.tc_SigRecvd == mask && queued == 1);
     drain();
     assert(task.tc_State == TS_READY && task.tc_SigRecvd == mask && resched_task == 1);
-    assert(preempted == 0);
+    assert(preempted == 0 && switch_asked == 0);
 
     /* Higher priority than the task running on the owning CPU: preempt there. */
     reset(&task, TS_WAIT, 0, mask, 0);
     task.tc_Node.ln_Pri = 20;
     Exec_Signal(&task, mask, &sys);
     drain();
-    assert(task.tc_State == TS_READY && preempted == 1);
+    assert(task.tc_State == TS_READY && preempted == 1 && switch_asked == 0);
+
+    /* The priority of the running task: the scheduler is asked to decide. */
+    reset(&task, TS_WAIT, 0, mask, 0);
+    task.tc_Node.ln_Pri = 10;
+    Exec_Signal(&task, mask, &sys);
+    drain();
+    assert(task.tc_State == TS_READY && preempted == 0 && switch_asked == 1);
     task.tc_Node.ln_Pri = 0;
 
     /* Exception bits for a running task: raised on the owning CPU. */
@@ -179,6 +188,6 @@ int main(void)
     Exec_Signal(&task, mask, &sys);
     assert(!queued && task.tc_SigRecvd == mask && !disables);
 
-    puts("signal-delivery PASS: publication before forward, already-pending bits not forwarded, delayed call without replay, wakeup and preempt on the owning CPU, exception, terminal tasks");
+    puts("signal-delivery PASS: publication before forward, already-pending bits not forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks");
     return 0;
 }

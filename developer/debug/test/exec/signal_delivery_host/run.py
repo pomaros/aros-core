@@ -22,7 +22,8 @@ publish = 'pending = __atomic_fetch_or(&task->tc_SigRecvd, signalSet, __ATOMIC_S
 late = '#if defined(__AROSEXEC_SMP__)\n    /*\n     * The state is read after the bits are set'
 shortcut = 'if (signalSet && ((pending & signalSet) == signalSet))'
 terminal = 'if ((state == TS_REMOVED) || (state == TS_TOMBSTONED) || (state == TS_INVALID))'
-for needle in (publish, late, shortcut, terminal):
+equal = '(targetPri == thisTask->tc_Node.ln_Pri)'
+for needle in (publish, late, shortcut, terminal, equal):
     assert body.count(needle) == 1, needle
 assert callback.count('args[2] = 0;') == 1
 variants = {'production': body,
@@ -34,7 +35,9 @@ variants = {'production': body,
             # Forward even when every bit was pending already.
             'forward-pending': body.replace(shortcut, 'if (0 && pending)'),
             # Treat a terminal task like any other.
-            'forward-terminal': body.replace(terminal, 'if (0)')}
+            'forward-terminal': body.replace(terminal, 'if (0)'),
+            # Wake an equal without asking the scheduler.
+            'equal-wake-silent': body.replace(equal, '0')}
 callbacks = {name: callback for name in variants}
 callbacks['redeliver-cleared-bits'] = callback.replace('args[2] = 0;', 'args[2] = task->tc_SigRecvd;')
 for name in variants:
@@ -43,7 +46,8 @@ for name in variants:
 expected = {'delayed-bits': 'task.tc_SigRecvd == mask',
             'redeliver-cleared-bits': '!task.tc_SigRecvd && task.tc_State == TS_WAIT',
             'forward-pending': '!queued && task.tc_SigRecvd == (mask | other)',
-            'forward-terminal': '!queued && task.tc_SigRecvd == mask'}
+            'forward-terminal': '!queued && task.tc_SigRecvd == mask',
+            'equal-wake-silent': 'preempted == 0 && switch_asked == 1'}
 rows = []
 for name, tested in variants.items():
     file = args.output / (name + '.c')
