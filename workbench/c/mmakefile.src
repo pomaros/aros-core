@@ -60,10 +60,6 @@ FILES := \
     WaitForPort \
     Which
 
-ifeq ($(AROS_TARGET_CPU)-$(AROS_TARGET_VARIANT),aarch64-smp)
-    FILES += StallTrace
-endif
-
 FILESSHRD := \
     Eval
 
@@ -150,6 +146,19 @@ USER_LDFLAGS     :=
 #MM workbench-c-tools-quick : workbench-c-sha256sum-quick
 %build_prog mmake=workbench-c-sha256sum progname=SHA256Sum \
     files=SHA256Sum targetdir=$(AROS_C) uselibs="stdcio" coverageinstr=no
+
+# The diagnostic needs stdcio as well. MetaMake scans the dependency
+# comments before make evaluates the architecture condition.
+#MM workbench-c : workbench-c-stalltrace
+#MM workbench-c-quick : workbench-c-stalltrace-quick
+ifeq ($(AROS_TARGET_CPU)-$(AROS_TARGET_VARIANT),aarch64-smp)
+#MM workbench-c-stalltrace : includes linklibs
+%build_prog mmake=workbench-c-stalltrace progname=StallTrace \
+    files=StallTrace targetdir=$(AROS_C) uselibs="stdcio" coverageinstr=no
+else
+workbench-c-stalltrace workbench-c-stalltrace-quick:
+	$(Q)$(NOP)
+endif
 
 USER_LDFLAGS     := -static
 
