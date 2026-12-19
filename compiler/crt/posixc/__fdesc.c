@@ -265,6 +265,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
     LONG error;
+    BOOL reclaimed = FALSE;
 
     /* Hold the table guard across the grow/close below: the realloc+free
        must not run while another Task is indexing the array. close() and
@@ -323,6 +324,7 @@ static int __getfdslot_from(int wanted_fd, int startfd)
            "close file" + "release fd" to retain the reservation across the
            swap; see CRT_REVIEW.md (dup2 ENOMEM edge). */
         close(wanted_fd);
+        reclaimed = TRUE;
     }
 
     /* Still under the lock: until the number is reserved, __getfirstfd() in
@@ -337,13 +339,19 @@ static int __getfdslot_from(int wanted_fd, int startfd)
            FD_OWNER_POSIXC and are shared, not re-created.  Re-reserving them
            would fail and abort the child's posixc OpenLib (seen as a spurious
            ENOMEM from fork()).  Only reserve numbers not already owned by us. */
-        if (FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC) {
+        if (FD_GetOwner(wanted_fd) != FD_OWNER_POSIXC)
             error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-            if (error) {
-                FD_UNLOCK(PosixCBase);
-                __set_errno(PosixCBase, error);
-                return -1;
-            }
+        else if (reclaimed)
+            /* This table just released its reference to an inherited
+               number (dup2() onto it); the parent's keeps it reserved.
+               Take a reference again for the new descriptor. */
+            error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
+        else
+            error = 0;
+        if (error) {
+            FD_UNLOCK(PosixCBase);
+            __set_errno(PosixCBase, error);
+            return -1;
         }
     }
 
@@ -856,16 +864,39 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
     {
         if(__src_fd_array[i] && __src_fd_array[i] != FD_RESERVED)
         {
+            struct Library *FDBase = NULL;
+            BOOL inherited = FALSE;
+
+            /* The parent's number stays reserved system-wide by the parent;
+               __getfdslot() leaves it alone. This table takes its own
+               reference (FD_Retain), so that its close() releases only that
+               one: without it a child closing its copy freed the parent's
+               number, and the parent's descriptor stopped working. */
+            if (i > STDERR_FILENO && __fdlib_available(PosixCBase))
+            {
+                FDBase = __fd_space(PosixCBase)->registry;
+                inherited = FD_GetOwner(i) == FD_OWNER_POSIXC;
+            }
             if(__getfdslot(i) != i)
                 return 0;
+            if (inherited && FD_Retain(i, FD_OWNER_POSIXC) != 0)
+            {
+                FD_ARRAY(PosixCBase)[i] = NULL;
+                __set_errno(PosixCBase, EOVERFLOW);
+                return 0;
+            }
 
             if((FD_ARRAY(PosixCBase)[i] = __alloc_fdesc()) == NULL)
+            {
+                if (inherited) FD_Free(i, FD_OWNER_POSIXC);
                 return 0;
+            }
 
             if (!__fcb_retain(__src_fd_array[i]->fcb))
             {
                 __free_fdesc(FD_ARRAY(PosixCBase)[i]);
                 FD_ARRAY(PosixCBase)[i] = FD_RESERVED;
+                if (inherited) FD_Free(i, FD_OWNER_POSIXC);
                 __set_errno(PosixCBase, EOVERFLOW);
                 return 0;
             }
