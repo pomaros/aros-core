@@ -757,14 +757,35 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
     fcb *in = PosixCBase->exec_files[STDIN_FILENO];
     fcb *out = PosixCBase->exec_files[STDOUT_FILENO];
     fcb *err = PosixCBase->exec_files[STDERR_FILENO];
-    BPTR oldin = BNULL, oldout = BNULL, olderr = BNULL;
+    BPTR oldin = BNULL, oldout = BNULL, olderr = BNULL, ownin = BNULL;
     char inchanged = 0, outchanged = 0, errchanged = 0;
     struct Process *me = (struct Process *)FindTask(NULL);
 
-    if(in && in->handle != Input())
+    if(in)
     {
-        oldin = SelectInput(in->handle);
-        inchanged = 1;
+        BPTR inh = in->handle;
+
+        /* RunCommand() puts the arguments in Input()'s buffer, as for a
+           Shell command. A terminal that is also standard output or error
+           (one pseudo-terminal handle on 0, 1 and 2) would then write
+           behind those unread arguments, which DOS cannot give back to a
+           terminal, and lose the output. Input() gets a handle of its own
+           on the terminal, as a Shell's has. */
+        if (inh && IsInteractive(inh)
+            && ((out && out->handle == inh) || (err && err->handle == inh)))
+        {
+            BPTR lock = DupLockFromFH(inh);
+
+            if (lock && !(ownin = OpenFromLock(lock)))
+                UnLock(lock);
+            if (ownin)
+                inh = ownin;
+        }
+        if (inh != Input())
+        {
+            oldin = SelectInput(inh);
+            inchanged = 1;
+        }
     }
     if(out && out->handle != Output())
     {
@@ -823,6 +844,8 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
 
     if(inchanged)
         SelectInput(oldin);
+    if (ownin)
+        Close(ownin);
     if(outchanged)
         SelectOutput(oldout);
     if(errchanged)
