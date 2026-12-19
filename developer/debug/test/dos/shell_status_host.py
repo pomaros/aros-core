@@ -38,7 +38,9 @@ typedef char TEXT, *STRPTR;
 #define FILE_MAX 256
 #define CLI_DEFAULTSTACK_UNIT 4
 #define RETURN_OK 0
+#define RETURN_ERROR 10
 #define RETURN_FAIL 20
+#define GVF_LOCAL_ONLY 0
 #define ERROR_NO_FREE_STORE 103
 #define ERROR_OBJECT_WRONG_TYPE 212
 #define ERROR_OBJECT_NOT_FOUND 205
@@ -58,15 +60,27 @@ static struct CommandLineInterface cli;
 static struct Process process;
 static int oom, loaded, directory, unloads, runs, changed_dir;
 static LONG dos_error, command_rc, command_error, entry_rc;
+static int forgets, forgets_at_load, reports, deletes, refused_something;
+static LONG report_code;
 static struct CommandLineInterface *Cli(void) {return &cli;}
 static void *AllocVec(size_t n, int flags) {(void)flags; return oom ? NULL : calloc(1,n);}
 static void FreeVec(void *p) {free(p);}
 static void PrintFault(LONG e, const char *s) {(void)e; (void)s;}
 static BPTR loadCommand(ShellState *s, STRPTR cmd, BPTR *script, BOOL *home, BOOL *resident) {
  (void)s; (void)cmd; (void)script; (void)home; (void)resident;
+ forgets_at_load=forgets;
  dos_error=loaded ? 0 : ERROR_OBJECT_NOT_FOUND;
  return loaded ? 1 : 0;
 }
+/* The refusal record: both helpers and the variable cleanup disturb IoErr()
+ * here, because the error executeLine() returns must survive them. */
+static void forgetRefusals(ShellState *s) {(void)s;forgets++;}
+static BOOL reportRefusals(ShellState *s, const char *c, LONG code) {
+ (void)s;(void)c;reports++;report_code=code;dos_error=999;return refused_something;
+}
+static BPTR Output(void) {return 1;}
+static void Flush(BPTR f) {(void)f;}
+static void DeleteVar(const char *n, int f) {(void)n;(void)f;deletes++;dos_error=998;}
 static void SetProgramName(STRPTR s) {(void)s;}
 static void *FindTask(void *p) {(void)p; return &process;}
 static LONG IoErr(void) {return dos_error;}
@@ -95,20 +109,30 @@ TESTS = r'''
 static void reset(LONG previous) {
  memset(&cli,0,sizeof cli);cli.cli_ReturnCode=previous;
  oom=loaded=directory=unloads=runs=changed_dir=0;
+ forgets=forgets_at_load=reports=deletes=refused_something=0;report_code=-2;
  dos_error=command_rc=command_error=0;entry_rc=-1;
 }
 int main(void) {
  ShellState s={"C:missing"}; LONG error;
  reset(RETURN_OK);error=executeLine(&s,"");
  assert(error==ERROR_OBJECT_NOT_FOUND && cli.cli_ReturnCode==RETURN_FAIL && runs==0);
+ /* A command that cannot be loaded: its refusals are asked for with -1,
+    and nothing refused means the variable of the last command goes. */
+ assert(forgets==1 && forgets_at_load==1 && reports==1 && report_code==-1 && deletes==1);
  reset(RETURN_OK);oom=1;error=executeLine(&s,"");
  assert(error==ERROR_NO_FREE_STORE && cli.cli_ReturnCode==RETURN_FAIL && runs==0);
  reset(RETURN_FAIL);loaded=1;error=executeLine(&s,"args");
  assert(error==0 && cli.cli_ReturnCode==RETURN_OK && runs==1 && unloads==1);
  reset(RETURN_OK);loaded=1;command_rc=5;error=executeLine(&s,"");
  assert(error==0 && cli.cli_ReturnCode==5 && runs==1 && unloads==1);
+ /* A warning is not a failure: nothing is reported. */
+ assert(forgets==1 && forgets_at_load==1 && reports==0 && deletes==1);
  reset(RETURN_OK);loaded=1;command_rc=10;command_error=212;error=executeLine(&s,"");
  assert(error==212 && cli.cli_ReturnCode==10 && runs==1 && unloads==1);
+ assert(reports==1 && report_code==10 && deletes==1);
+ /* Something was refused: the report keeps the variable, the error survives. */
+ reset(RETURN_OK);loaded=1;command_rc=20;command_error=103;refused_something=1;error=executeLine(&s,"");
+ assert(error==103 && cli.cli_ReturnCode==20 && reports==1 && report_code==20 && deletes==0);
  reset(RETURN_FAIL);directory=1;error=executeLine(&s,"");
  assert(error==0 && cli.cli_ReturnCode==RETURN_OK && runs==0 && changed_dir==1);
  /* If WARN/ERROR/FAIL inspect Cli()->cli_ReturnCode on entry. */
@@ -117,7 +141,7 @@ int main(void) {
    reset(previous_codes[i]);loaded=1;error=executeLine(&s,"");
    assert(error==0 && entry_rc==previous_codes[i]);
  }
- puts("PASS loader refusal, allocation failure, success, warning, command error, directory shortcut, previous RC visible to conditions");
+ puts("PASS loader refusal, allocation failure, success, warning, command error, refusal report, directory shortcut, previous RC visible to conditions");
  return 0;
 }
 '''
