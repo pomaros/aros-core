@@ -27,13 +27,25 @@
         char *const argv[])
         
 /*  FUNCTION
-        Executes a file with given name. A name without '/' or ':' is
-        searched for: in the directories of PATH if it is set, then in the
-        program's Shell command path (C:Path), then in C:. PATH holds Unix
-        paths separated by ':' when Unix path conversion is on, AROS paths
-        separated by ';' otherwise (SYS:Tools;Work:bin). Empty and relative
-        entries are relative to the current directory. Directories and
-        files without the E protection bit are skipped.
+        Executes a file with given name, like execve() with the calling
+        program's environment.
+
+        A name that contains '/' or ':' is used as it is. Any other name
+        is searched for, in this order:
+          1. the entries of PATH, when PATH is set. With Unix path
+             conversion on (programs started through __posixc_nixmain()),
+             entries are Unix paths separated by ':', a volume written as
+             /SYS/C. Otherwise entries are AROS paths separated by ';', for
+             example "SYS:Tools;Work:bin". An empty entry is the current
+             directory; relative entries are relative to the caller's
+             current directory.
+          2. the program's Shell command path (C:Path): the calling
+             Process's, or for a thread without a Shell of its own the one
+             of the Process that started the program.
+          3. C:
+        The current directory is searched only when PATH names it.
+        Directories and files whose E protection bit is cleared are
+        skipped. The first match is run under its full name.
 
     INPUTS
         file - Name of the file to execute.
@@ -41,10 +53,15 @@
         file.
 
     RESULT
-        Returns -1 and sets errno appropriately in case of error, otherwise
-        doesn't return.
+        Returns -1 and sets errno in case of error, otherwise does not
+        return. The search fails with ENOENT when nothing matched, EACCES
+        when only files without the E bit matched.
 
     NOTES
+        Commands that exist only in the resident list (C:Resident) are not
+        found: the search looks for files. No boot script of AROS or
+        PomAROS makes a command resident, and the segments dos.library and
+        the Shell register (file systems, "shell", "CLI") are not commands.
 
     EXAMPLE
 
