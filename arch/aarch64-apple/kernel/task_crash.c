@@ -325,8 +325,10 @@ static int crash_place_seglist(struct Task *task, uint64_t address,
                 !crash_read32(segment - 4U, &size))
             return 0;
         next = ((uint64_t)high << 32) | low;
+        /* seg_Size is in front of the link and counts the whole
+         * allocation, which starts AROS_SEG_PREFIX before the link. */
         start = segment + sizeof(BPTR);
-        end = segment - sizeof(ULONG) + size;
+        end = segment - AROS_SEG_PREFIX + size;
         if (size != 0 && end > start && address >= start && address < end) {
             struct AROSAppleCrashText t;
 
