@@ -110,14 +110,20 @@ static int child(int argc, char **argv)
         usleep(atoi(argv[2]) * 1000);
         return atoi(argv[3]);
     }
-    if (!strcmp(mode, "child-mark") && argc == 3)
+    if (!strcmp(mode, "child-spawnp") && argc == 4)
     {
-        /* creates the file argv[2] */
-        int fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd < 0)
+        /* posix_spawnp(argv[2]) in echo mode returning argv[3]; returns
+           the grandchild's code, or 100 + the spawn error */
+        char *args[] = { argv[2], "child-echo", "", argv[3], NULL };
+        pid_t pid;
+        int status = -1, error;
+
+        error = posix_spawnp(&pid, argv[2], NULL, NULL, args, environ);
+        if (error)
+            return 100 + error;
+        if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
             return 99;
-        close(fd);
-        return 0;
+        return WEXITSTATUS(status);
     }
     if (!strcmp(mode, "child-break"))
     {
@@ -493,7 +499,7 @@ static void case_kill(void)
 #define VOL_DIR   "RAM:spawn_vol"
 #define DIR_FIRST "RAM:spawn_dirfirst"
 #define REL_DIR   "spawn_rel"
-#define MARK_FILE "RAM:spawn_execvp_mark"
+#define NOEXEC_DIR "RAM:spawn_noexec"
 
 /* A copy of this program under another name, executable. */
 static int copy_self(const char *dir, const char *name)
@@ -598,6 +604,23 @@ static void *spawnp_in_thread(void *data)
     return NULL;
 }
 
+/* A thread spawns this program by full name; that child searches for a
+   bare name, which only the Shell path it inherited can find. */
+static void *grandchild_from_thread(void *data)
+{
+    struct shell_thread *t = data;
+    char *args[] = { self, "child-spawnp", "spawnprobe_shell", "39", NULL };
+    pid_t pid;
+    int status = -1;
+
+    t->error = posix_spawn(&pid, self, NULL, NULL, args, environ);
+    if (t->error)
+        return NULL;
+    if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
+        t->code = WEXITSTATUS(status);
+    return NULL;
+}
+
 static void case_search(void)
 {
     char previous[512], *saved = getenv("PATH");
@@ -627,21 +650,35 @@ static void case_search(void)
     if (pthread_create(&thread, NULL, spawnp_in_thread, &t) == 0)
         pthread_join(thread, NULL);
     result("search-shell-path-thread", t.code == 36, "code %d, error %d (%s)", t.code, t.error, strerror(t.error));
-    /* execvp() shares the search. A program run by exec after vfork()
-       does not hand its return code to waitpid(), so it leaves a file. */
-    unlink(MARK_FILE);
+    /* execvp() shares the search; waitpid() gets the program's code. */
     pid = vfork();
     if (pid == 0)
     {
-        char *args[] = { "spawnprobe_shell", "child-mark", MARK_FILE, NULL };
+        char *args[] = { "spawnprobe_shell", "child-sleep", "1", "37", NULL };
         execvp("spawnprobe_shell", args);
         _exit(90);
     }
+    status = -1;
     if (pid > 0)
         waitpid(pid, &status, 0);
-    result("search-execvp-shell-path", pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) != 90 &&
-        access(MARK_FILE, F_OK) == 0, "pid %d, status 0x%x", (int)pid, status);
-    unlink(MARK_FILE);
+    result("search-execvp-shell-path", pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 37,
+        "pid %d, status 0x%x", (int)pid, status);
+    pid = vfork();
+    if (pid == 0)
+    {
+        execlp("spawnprobe_shell", "spawnprobe_shell", "child-sleep", "1", "38", (char *)NULL);
+        _exit(90);
+    }
+    status = -1;
+    if (pid > 0)
+        waitpid(pid, &status, 0);
+    result("search-execlp-shell-path", pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 38,
+        "pid %d, status 0x%x", (int)pid, status);
+    t.code = t.error = -1;
+    if (pthread_create(&thread, NULL, grandchild_from_thread, &t) == 0)
+        pthread_join(thread, NULL);
+    result("search-thread-child-inherits-shell-path", t.error == 0 && t.code == 39,
+        "spawn error %d, child code %d", t.error, t.code);
     shell_path_remove(node);
 
     /* A PATH entry naming a volume, after one that does not exist */
@@ -651,6 +688,13 @@ static void case_search(void)
 
     code = spawnp_code("spawnprobe_none", 0, NULL, &error);
     result("search-missing", code == -1 && error == ENOENT, "code %d, error %d (%s)", code, error, strerror(error));
+
+    /* A file without the E bit is skipped; alone it gives EACCES */
+    if (copy_self(NOEXEC_DIR, "spawnprobe_noexec"))
+        SetProtection(NOEXEC_DIR "/spawnprobe_noexec", FIBF_EXECUTE);
+    setenv("PATH", NOEXEC_DIR, 1);
+    code = spawnp_code("spawnprobe_noexec", 0, NULL, &error);
+    result("search-not-executable", code == -1 && error == EACCES, "code %d, error %d (%s)", code, error, strerror(error));
 
     /* The directory named spawnprobe_vol comes first and is skipped */
     setenv("PATH", DIR_FIRST ";" VOL_DIR, 1);

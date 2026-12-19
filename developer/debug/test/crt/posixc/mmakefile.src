@@ -75,8 +75,8 @@ CUNITEXEDIR := $(AROS_TESTS)/cunit/crt/posixc
 #MM- test-cunit : test-crt-posixc-cunit
 #MM- test-cunit-quick : test-crt-posixc-cunit-quick
 
-#MM- test-crt-posixc : test-crt-posixc-general test-crt-posixc-gnu test-crt-posixc-mempool test-crt-posixc-remove-errno test-crt-posixc-open-errno test-crt-posixc-pipe-no-reader test-crt-posixc-fd-concurrent test-crt-posixc-spawn test-crt-posixc-2k8 test-crt-posixc-nix test-crt-posixc-posix1 test-crt-posixc-$(TARGET_UNITTESTS)-cunit test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale
-#MM- test-crt-posixc-quick : test-crt-posixc-general-quick test-crt-posixc-gnu-quick test-crt-posixc-mempool-quick test-crt-posixc-remove-errno-quick test-crt-posixc-open-errno-quick test-crt-posixc-pipe-no-reader-quick test-crt-posixc-fd-concurrent-quick test-crt-posixc-spawn-quick test-crt-posixc-2k8-quick test-crt-posixc-nix-quick test-crt-posixc-posix1-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale-quick
+#MM- test-crt-posixc : test-crt-posixc-general test-crt-posixc-gnu test-crt-posixc-mempool test-crt-posixc-remove-errno test-crt-posixc-open-errno test-crt-posixc-pipe-no-reader test-crt-posixc-fd-concurrent test-crt-posixc-spawn test-crt-posixc-spawn-unix test-crt-posixc-2k8 test-crt-posixc-nix test-crt-posixc-posix1 test-crt-posixc-$(TARGET_UNITTESTS)-cunit test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale
+#MM- test-crt-posixc-quick : test-crt-posixc-general-quick test-crt-posixc-gnu-quick test-crt-posixc-mempool-quick test-crt-posixc-remove-errno-quick test-crt-posixc-open-errno-quick test-crt-posixc-pipe-no-reader-quick test-crt-posixc-fd-concurrent-quick test-crt-posixc-spawn-quick test-crt-posixc-spawn-unix-quick test-crt-posixc-2k8-quick test-crt-posixc-nix-quick test-crt-posixc-posix1-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-quick test-crt-posixc-$(TARGET_UNITTESTS)-cunit-uselocale-quick
 
 #MM- test-crt-posixc-general-quick : test-crt-posixc-randomhold-quick
 #MM test-crt-posixc-randomhold : includes linklibs
@@ -91,6 +91,7 @@ CUNITEXEDIR := $(AROS_TESTS)/cunit/crt/posixc
 #MM test-crt-posixc-pipe-no-reader : includes includes-copy linklibs kernel
 #MM test-crt-posixc-fd-concurrent : includes includes-copy linklibs kernel
 #MM test-crt-posixc-spawn : includes includes-copy linklibs kernel
+#MM test-crt-posixc-spawn-unix : includes includes-copy linklibs kernel
 
 #MM- test-crt-posixc-posix1 :                   \
 #MM     test-crt-posixc-posix1-scanf            \
@@ -144,6 +145,9 @@ USER_CPPFLAGS:= -D_GNU_SOURCE
 
 %build_prog mmake=test-crt-posixc-spawn \
     progname=posix_spawn files=posix_spawn targetdir=$(EXEDIR) uselibs="pthread"
+
+%build_prog mmake=test-crt-posixc-spawn-unix \
+    progname=posix_spawn_unix files=posix_spawn_unix targetdir=$(EXEDIR) nix=yes
 
 USER_CPPFLAGS:=
 
