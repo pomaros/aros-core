@@ -369,6 +369,80 @@ static inline void AROSAppleCrashDescribe(struct AROSAppleCrashText *t,
     crash_text_str(t, "]");
 }
 
+/* How far below its stack a task may fault and still be called out of stack. */
+#define CRASH_STACK_REACH UINT64_C(0x100000)
+
+/*
+ * The same fault in words for the person who started the program: the end
+ * of a sentence that begins with the program's name, for example
+ *   "read memory through a null pointer"
+ *   "used more stack than the 40 KB it was given"
+ * Returns 1 when the fault is the stack running out, where a larger stack
+ * is the remedy, and 0 otherwise.
+ */
+static inline int AROSAppleCrashPlain(struct AROSAppleCrashText *t,
+    uint64_t esr, uint64_t far, uint64_t sp, uint64_t stack_lower,
+    uint64_t stack_upper)
+{
+    uint32_t ec = CRASH_ESR_EC(esr);
+    uint32_t iss = (uint32_t)(esr & 0x1ffffffU);
+    int write = (iss & 0x40U) != 0;
+
+    int out_of_stack = 0;
+
+    /* The stack pointer went below the stack, or it is still inside and the
+       task touched what lies just below. */
+    if (stack_lower < stack_upper) {
+        if (sp < stack_lower)
+            out_of_stack = stack_lower - sp <= CRASH_STACK_REACH;
+        else if (sp <= stack_upper && ec == CRASH_EC_DABORT_LOWER && far < stack_lower)
+            out_of_stack = stack_lower - far <= CRASH_STACK_REACH;
+    }
+    if (out_of_stack) {
+        crash_text_str(t, "used more stack than the ");
+        crash_text_dec(t, (stack_upper - stack_lower) >> 10);
+        crash_text_str(t, " KB it was given");
+        return 1;
+    }
+    switch (ec) {
+    case CRASH_EC_IABORT_LOWER:
+        crash_text_str(t, far < CRASH_NULL_PAGE ?
+            "called a function through a null pointer" :
+            "jumped to an address that holds no program code");
+        break;
+    case CRASH_EC_DABORT_LOWER:
+        if (far < CRASH_NULL_PAGE)
+            crash_text_str(t, write ? "wrote memory through a null pointer" :
+                "read memory through a null pointer");
+        else if ((iss & 0x3cU) == 0x0cU)
+            crash_text_str(t, write ? "wrote to memory that is protected against writing" :
+                "read memory that is protected against reading");
+        else {
+            crash_text_str(t, write ? "wrote to memory that does not exist (address " :
+                "read memory that does not exist (address ");
+            crash_text_hex(t, far);
+            crash_text_str(t, ")");
+        }
+        break;
+    case CRASH_EC_PC_ALIGN:
+        crash_text_str(t, "jumped to an address that cannot hold program code");
+        break;
+    case CRASH_EC_SP_ALIGN:
+        crash_text_str(t, "damaged its stack pointer");
+        break;
+    case CRASH_EC_UNKNOWN:
+        crash_text_str(t, "ran into bytes that are not a processor instruction");
+        break;
+    case CRASH_EC_BRK:
+        crash_text_str(t, "stopped itself at one of its own internal checks");
+        break;
+    default:
+        crash_text_str(t, "ran an instruction the processor refused");
+        break;
+    }
+    return 0;
+}
+
 static inline void crash_place_clear(struct AROSAppleCrashPlace *p,
     uint64_t address)
 {

@@ -118,6 +118,15 @@ static void decision(void)
         CHECK(strcmp(AROSAppleCrashVerdictName(v), "?") != 0, "verdict %u unnamed", v);
 }
 
+static void plain(uint64_t esr, uint64_t far, uint64_t sp, uint64_t lower, uint64_t upper,
+    int stack, const char *want)
+{
+    char text[128]; struct AROSAppleCrashText t; int got;
+    crash_text_init(&t, text, sizeof(text));
+    got = AROSAppleCrashPlain(&t, esr, far, sp, lower, upper);
+    CHECK(got == stack && strcmp(text, want) == 0, "plain %#llx gave %d \"%s\"", (unsigned long long)esr, got, text);
+}
+
 static void describe(uint64_t esr, uint64_t far, uint64_t elr, const char *want)
 {
     char out[AROS_APPLE_CRASH_FAULT_BYTES];
@@ -142,6 +151,25 @@ static void descriptions(void)
     describe(UINT64_C(0x02000000), 0, 0x4000, "undefined instruction at 0x4000");
     describe(UINT64_C(0x8a000000), 0x1003, 0, "misaligned PC 0x1003");
     describe(UINT64_C(0x92000021), UINT64_C(0x40001001), 0, "data read: misaligned 0x40001001");
+    /* The same faults in words for the person who started the program. */
+    plain(UINT64_C(0x92000006), 0, 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "read memory through a null pointer");
+    plain(UINT64_C(0x92000046), 0x20, 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "wrote memory through a null pointer");
+    plain(UINT64_C(0x82000005), 0x10, 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "called a function through a null pointer");
+    plain(UINT64_C(0x82000007), UINT64_C(0x804d2e000), 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "jumped to an address that holds no program code");
+    plain(UINT64_C(0x9200004f), UINT64_C(0x52e00000), 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "wrote to memory that is protected against writing");
+    plain(UINT64_C(0x92000007), UINT64_C(0x804d2ee9c), 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "read memory that does not exist (address 0x804d2ee9c)");
+    plain(UINT64_C(0xf2000123), 0, 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "stopped itself at one of its own internal checks");
+    plain(UINT64_C(0x02000000), 0, 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "ran into bytes that are not a processor instruction");
+    /* Out of stack: the write just below the stack, or the stack pointer already below it. */
+    plain(UINT64_C(0x92000047), 0x40155ff0, 0x40156010, 0x401560a0, 0x401600a0, 1, "used more stack than the 40 KB it was given");
+    plain(UINT64_C(0x92000047), 0x40156200, 0x40156000, 0x401560a0, 0x401600a0, 1, "used more stack than the 40 KB it was given");
+    plain(UINT64_C(0x92000047), 0x40156000, 0x40156100, 0x401560a0, 0x401600a0, 1, "used more stack than the 40 KB it was given");
+    /* A wild address far below the stack is no stack fault, and neither is one without stack bounds or with inverted ones. */
+    plain(UINT64_C(0x92000047), 0x30000000, 0x4015fdb0, 0x401560a0, 0x401600a0, 0, "wrote to memory that does not exist (address 0x30000000)");
+    plain(UINT64_C(0x92000047), 0x40155ff0, 0x40155ff8, 0, 0, 0, "wrote to memory that does not exist (address 0x40155ff0)");
+    plain(UINT64_C(0x92000047), 0x40155ff0, 0x40160000, 0x401600a0, 0x401560a0, 0, "wrote to memory that does not exist (address 0x40155ff0)");
+    /* A stack pointer that is simply garbage is no stack fault either. */
+    plain(UINT64_C(0x92000006), 0, 0x1000, 0x401560a0, 0x401600a0, 0, "read memory through a null pointer");
     /* A tiny buffer never overflows. */
     { char small[8]; struct AROSAppleCrashText t; crash_text_init(&t, small, sizeof(small));
       AROSAppleCrashDescribe(&t, UINT64_C(0x92000007), UINT64_C(0x804d2ee9c), 0);
@@ -285,6 +313,12 @@ MUTANTS = [
     ('walk-unchecked-read', 'if (!read(context, fp, &next) || !read(context, fp + 8U, &ret))\n            break;',
      'read(context, fp, &next); read(context, fp + 8U, &ret);'),
     ('trap-bus-error', 'case CRASH_EC_DABORT_LOWER:\n        return 2;', 'case CRASH_EC_DABORT_LOWER:\n        return 3;'),
+    ('plain-wnr-inverted', 'write ? "wrote memory through a null pointer" :\n                "read memory through a null pointer"', 'write ? "read memory through a null pointer" :\n                "wrote memory through a null pointer"'),
+    ('plain-stack-far-unbounded', 'out_of_stack = stack_lower - far <= CRASH_STACK_REACH;', 'out_of_stack = 1;'),
+    ('plain-stack-wild-sp', 'out_of_stack = stack_lower - sp <= CRASH_STACK_REACH;', 'out_of_stack = 1;'),
+    ('plain-stack-no-bounds', 'if (stack_lower < stack_upper) {\n        if (sp < stack_lower)', '{\n        if (sp < stack_lower)'),
+    ('plain-stack-sp-inside-ignored', 'else if (sp <= stack_upper && ec == CRASH_EC_DABORT_LOWER && far < stack_lower)', 'else if (0)'),
+    ('plain-permission-ignored', 'else if ((iss & 0x3cU) == 0x0cU)', 'else if (0)'),
     ('text-overflow', 't->length + 1U >= t->capacity', 't->length >= t->capacity'),
 ]
 

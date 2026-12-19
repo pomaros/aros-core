@@ -153,8 +153,9 @@ static void print_entry(const struct AROSAppleCrashEntry *e, BOOL regs)
 
 static void notify(const struct AROSAppleCrashEntry *e)
 {
-    char body[320];
+    char body[480];
     struct AROSAppleCrashText t;
+    int stack;
     struct EasyStruct es = { sizeof(struct EasyStruct), 0, (CONST_STRPTR)"Program suspended",
         (CONST_STRPTR)body, (CONST_STRPTR)"OK" };
 
@@ -163,11 +164,15 @@ static void notify(const struct AROSAppleCrashEntry *e)
     crash_text_init(&t, body, sizeof(body));
     crash_text_str(&t, "\"");
     crash_text_str(&t, e->task_name);
-    crash_text_str(&t, "\" crashed and was suspended.\nThe rest of the system keeps running.\n\n");
-    crash_text_str(&t, e->fault);
-    crash_text_str(&t, "\nat ");
+    crash_text_str(&t, "\" crashed: it ");
+    stack = AROSAppleCrashPlain(&t, e->esr, e->far, e->sp, e->stack_lower, e->stack_upper);
+    crash_text_str(&t, ".\nIt was suspended; the rest of the system keeps running.\n\n");
+    if (stack)
+        crash_text_str(&t, "A larger stack may let it run: the Stack command in a\n"
+            "Shell, or the stack value in the information of its icon.\n\n");
+    crash_text_str(&t, "Where: ");
     AROSAppleCrashFormatPlace(&t, &e->elr_place);
-    crash_text_str(&t, "\n\nC:CrashLog shows the full record.");
+    crash_text_str(&t, "\nC:CrashLog shows the full record.");
     /* EasyRequest formats: no % may survive from the record. */
     for (ULONG i = 0; body[i]; ++i)
         if (body[i] == '%')
