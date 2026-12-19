@@ -60,7 +60,9 @@ typedef struct _fcb
 /* Serialise a whole POSIX/stdio operation against concurrent use of the
    same shared DOS handle. Recursive (SignalSemaphore), so a syscall may
    hold it across a sequence that itself calls the __dos64_* primitives
-   (which also lock). A NULL/absent handle needs no serialisation. */
+   (which also lock). A NULL/absent handle needs no serialisation.
+   Never hold it while waiting for another party: plain read() and write()
+   transfer without it (see __dos64_read()), and close() does not take it. */
 static inline void __fcb_lock(fcb *f)   { if (f) ObtainSemaphore(&f->io_lock); }
 static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); }
 

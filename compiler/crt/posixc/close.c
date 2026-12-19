@@ -71,10 +71,11 @@
     __setfdesc(fd, NULL);
     __fdesc_unlock();
     /* Detaching transfers the descriptor's reference to this call. Other
-       operations retain their own block, so close/reuse cannot invalidate it. */
-    __fcb_lock(cblock);
+       operations retain their own block, so close/reuse cannot invalidate it.
+       The record locks have their own semaphore: close() does not take
+       io_lock, so it never waits for a read or write in progress on the same
+       description, which may be waiting for this very close (a pipe). */
     __posixc_reclock_close(fdesc);
-    __fcb_unlock(cblock);
     __free_fdesc(fdesc);
     /* flock(): the lock belongs to the open file description and goes with
        its last descriptor. Retained operations hold references too; a block

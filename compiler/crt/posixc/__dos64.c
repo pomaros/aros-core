@@ -294,11 +294,31 @@ QUAD __dos64_setfilesize(fcb *fcb, QUAD size, LONG mode)
     return r;
 }
 
+static QUAD __dos64_rawread(struct Library *DOS64Base, BPTR fh, APTR buf, QUAD len)
+{
+    if (DOS64Base != NULL)
+        return Read64(fh, buf, len);
+    /* Partial transfers are permitted, so simply clamp */
+    if (len > 0x7FFFF000LL)
+        len = 0x7FFFF000LL;
+    return Read(fh, buf, (LONG)len);
+}
+
+/* read() and write() move data in one handler packet, which the handler
+   orders against every other packet on the handle; only the position kept
+   here for lseek() beyond the end needs io_lock. The transfer itself runs
+   without it: a read that waits for a pipe or a console to deliver data
+   must not hold up close(), dup() or fstat() of the same open file
+   description, in this process or in another that shares it (a child
+   reading the pipe its parent is about to close). */
 QUAD __dos64_read(fcb *fcb, APTR buf, QUAD len)
 {
     struct Library *DOS64Base = __dos64_base_for(fcb);
     BPTR fh = fcb->handle;
     QUAD r;
+
+    if (!__atomic_load_n(&fcb->seekpastend, __ATOMIC_ACQUIRE))
+        return __dos64_rawread(DOS64Base, fh, buf, len);
 
     __fcb_lock(fcb);
     if (fcb->seekpastend)
@@ -324,15 +344,7 @@ QUAD __dos64_read(fcb *fcb, APTR buf, QUAD len)
         }
         fcb->seekpastend = 0;
     }
-    if (DOS64Base != NULL)
-        r = Read64(fh, buf, len);
-    else
-    {
-        /* Partial transfers are permitted, so simply clamp */
-        if (len > 0x7FFFF000LL)
-            len = 0x7FFFF000LL;
-        r = Read(fh, buf, (LONG)len);
-    }
+    r = __dos64_rawread(DOS64Base, fh, buf, len);
 out:
     __fcb_unlock(fcb);
     return r;
@@ -342,6 +354,10 @@ QUAD __dos64_write(fcb *fcb, CONST_APTR buf, QUAD len)
 {
     struct Library *DOS64Base = __dos64_base_for(fcb);
     QUAD r;
+
+    /* As __dos64_read(): only a pending past-EOF position needs io_lock. */
+    if (!__atomic_load_n(&fcb->seekpastend, __ATOMIC_ACQUIRE))
+        return __dos64_rawwrite(DOS64Base, fcb->handle, buf, len);
 
     __fcb_lock(fcb);
     if (fcb->seekpastend && !__dos64_fillgap(DOS64Base, fcb))
