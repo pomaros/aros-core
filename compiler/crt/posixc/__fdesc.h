@@ -61,8 +61,12 @@ typedef struct _fcb
    same shared DOS handle. Recursive (SignalSemaphore), so a syscall may
    hold it across a sequence that itself calls the __dos64_* primitives
    (which also lock). A NULL/absent handle needs no serialisation.
-   Never hold it while waiting for another party: plain read() and write()
-   transfer without it (see __dos64_read()), and close() does not take it. */
+   A transfer holds it: on a regular file it keeps the position that a
+   positioned operation (pread()/pwrite() by seek, transfer, seek back)
+   moves out of reach of a plain read() or write(). It never covers a wait
+   for another party: read() and write() wait for a pipe or a console to
+   be ready before they take it, and reference counting, dup() and close()
+   do not take it at all, so a descriptor stays usable while a read runs. */
 static inline void __fcb_lock(fcb *f)   { if (f) ObtainSemaphore(&f->io_lock); }
 static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); }
 
