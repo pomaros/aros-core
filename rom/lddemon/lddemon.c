@@ -25,6 +25,8 @@
 #include <proto/dos.h>
 
 #include <proto/lddemon.h>
+#include <proto/task.h>
+#include <resources/task_refusal.h>
 
 #include <resources/execlock.h>
 #include <aros/types/spinlock_s.h>
@@ -634,6 +636,61 @@ static void LDReleaseObject(struct LDObjectNode *object, struct ExecBase *SysBas
     ReleaseSemaphore(&ldBase->dl_LDObjectsListSigSem);
 }
 
+/* FilePart() without dos.library: these run in the caller's context. */
+static CONST_STRPTR LDBaseName(CONST_STRPTR name)
+{
+    CONST_STRPTR part = name;
+
+    for (; *name; name++)
+        if (*name == '/' || *name == ':')
+            part = name + 1;
+
+    return part;
+}
+
+/*
+ * A library or a device could not be opened: keep the reason with the caller,
+ * for the program that started it (resources/task_refusal.h).
+ */
+static void LDNoteRefusal(UBYTE kind, CONST_STRPTR name, IPTR wanted, IPTR present, WORD code, struct ExecBase *SysBase)
+{
+    APTR TaskResBase = OpenResource("task.resource");
+    struct TaskRefusal refusal;
+    ULONG i = 0;
+
+    if (!TaskResBase || ((struct Library *)TaskResBase)->lib_Version < 3 || !name)
+        return;
+
+    /* Callers pass a path as well as a name; the name is what tells the user. */
+    name = LDBaseName(name);
+    refusal.tr_Kind = kind;
+    refusal.tr_Repeat = 0;
+    refusal.tr_Code = (UWORD)code;
+    refusal.tr_Flags = 0;
+    refusal.tr_Arg1 = wanted;
+    refusal.tr_Arg2 = present;
+    for (; i < TASK_REFUSAL_NAME - 1 && name[i]; i++)
+        refusal.tr_Name[i] = name[i];
+    for (; i < TASK_REFUSAL_NAME; i++)
+        refusal.tr_Name[i] = 0;
+    NoteTaskRefusal(&refusal);
+}
+
+/* The version of a library that is in memory, 0 when it is not. */
+static ULONG LDPresentVersion(CONST_STRPTR libname, struct ExecBase *SysBase)
+{
+    struct Library *present;
+    ULONG version = 0;
+
+    Forbid();
+    present = (struct Library *)FindName(&SysBase->LibList, LDBaseName(libname));
+    if (present)
+        version = present->lib_Version;
+    Permit();
+
+    return version;
+}
+
 AROS_LH2(struct Library *, OpenLibrary,
     AROS_LHA(STRPTR, libname, A1),
     AROS_LHA(ULONG, version, D0),
@@ -660,6 +717,7 @@ AROS_LH2(struct Library *, OpenLibrary,
     {
         if (__lddemon_trace)
             bug("[LDDiag] OpenLibrary %s failed: no LDObject\n", libname);
+        LDNoteRefusal(TRK_LIBRARY, libname, version, LDPresentVersion(libname, SysBase), 0, SysBase);
         return NULL;
     }
 
@@ -672,6 +730,9 @@ AROS_LH2(struct Library *, OpenLibrary,
             library);
 
     LDReleaseObject(object, SysBase);
+
+    if (!library)
+        LDNoteRefusal(TRK_LIBRARY, libname, version, LDPresentVersion(libname, SysBase), 0, SysBase);
 
     return library;
 
@@ -708,6 +769,9 @@ AROS_LH4(LONG, OpenDevice,
     }
 
     D(bug("[LDCaller] Open result: %d\n", iORequest->io_Error));
+
+    if (iORequest->io_Error)
+        LDNoteRefusal(TRK_DEVICE, devname, unitNumber, 0, iORequest->io_Error, SysBase);
 
     return iORequest->io_Error;
 
