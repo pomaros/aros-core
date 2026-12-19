@@ -36,6 +36,8 @@
 #include <aros/asmcall.h>
 #include <aros/macros.h>
 #include <signal.h>
+#include <aros/types/pid_t.h>
+#include <defines/posixc_LVO.h>
 
 #include "ptyld.h"
 
@@ -103,6 +105,10 @@ struct pty {
     struct Task *break_task;
     ULONG break_id;
     SIPTR break_arg;                /* as ACTION_CHANGE_SIGNAL gave it */
+
+    /* posixc.library, opened by the unit on its first POSIX signal */
+    struct Library *posixc;
+    BOOL posixc_tried;
 
     struct MsgPort *timer_port;
     struct timerequest *read_timer, *wait_timer;
@@ -188,12 +194,34 @@ static void send_break(struct pty *pty, ULONG signals)
     Permit();
 }
 
+/* A POSIX signal to the break target, through kill() of posixc.library:
+   TRUE when it took it, FALSE when the target is no POSIX process (an
+   AmigaDOS program, a Shell), which only knows breaks. */
+static BOOL send_signal(struct pty *pty, int sig)
+{
+    int (*posixc_kill)(pid_t, int);
+
+    if (!pty->break_task || !pty->break_id)
+        return FALSE;
+    if (!pty->posixc_tried) {
+        pty->posixc_tried = TRUE;
+        pty->posixc = OpenLibrary((CONST_STRPTR)"posixc.library", 0);
+    }
+    if (!pty->posixc)
+        return FALSE;
+    D(bug("[PTY%ld] signal %d to %lu\n", (long)pty->unit, sig, (unsigned long)pty->break_id));
+    /* A stack-call library: its functions are plain C entries. */
+    posixc_kill = ((APTR *)pty->posixc)[-LVOkill];
+    return posixc_kill((pid_t)pty->break_id, sig) == 0;
+}
+
 static void ld_event(void *ctx, int ev)
 {
     struct pty *pty = ctx;
 
     switch (ev) {
     case PTYLD_EV_INTR:
+        /* A POSIX program turns the break into SIGINT itself. */
         send_break(pty, SIGBREAKF_CTRL_C);
         break;
     case PTYLD_EV_BREAK_D:
@@ -205,8 +233,12 @@ static void ld_event(void *ctx, int ev)
     case PTYLD_EV_BREAK_F:
         send_break(pty, SIGBREAKF_CTRL_F);
         break;
-    default:
-        /* VQUIT and VSUSP: no AmigaDOS break means SIGQUIT or SIGTSTP. */
+    case PTYLD_EV_QUIT:
+        /* No AmigaDOS break means SIGQUIT or SIGTSTP. */
+        send_signal(pty, SIGQUIT);
+        break;
+    case PTYLD_EV_SUSP:
+        send_signal(pty, SIGTSTP);
         break;
     }
 }
@@ -578,8 +610,10 @@ static void hang_up(struct pty *pty)
     D(bug("[PTY%ld] master closed, %ld slaves\n", (long)pty->unit, (long)pty->slaves));
     pty->master_gone = TRUE;
     ptyld_end_input(&pty->ld);
-    /* SIGHUP: what AmigaDOS has for it, as a console window's close. */
-    send_break(pty, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_D);
+    /* SIGHUP; to an AmigaDOS program, the breaks of a console window's
+       close. */
+    if (!send_signal(pty, SIGHUP))
+        send_break(pty, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_D);
 }
 
 static void close_handle(struct pty *pty, struct pty_handle *h)
@@ -894,10 +928,18 @@ static void handle_packet(struct pty *pty, struct DosPacket *dp)
 
     case ACTION_TTY_SETWINSIZE: {
         const struct TTYWinSize *ws = (const struct TTYWinSize *)dp->dp_Arg2;
+        BOOL changed = ws->tw_Rows != pty->ld.rows || ws->tw_Cols != pty->ld.cols
+                    || ws->tw_XPixel != pty->ld.xpixel || ws->tw_YPixel != pty->ld.ypixel;
 
-        /* SIGWINCH has no AmigaDOS break: programs ask for the size. */
         ptyld_set_winsize(&pty->ld, ws->tw_Rows, ws->tw_Cols, ws->tw_XPixel, ws->tw_YPixel);
         replypkt(dp, DOSTRUE);
+        /* An AmigaDOS program asks for the size (CSI 0 SPACE q). */
+#ifdef SIGWINCH
+        if (changed)
+            send_signal(pty, SIGWINCH);
+#else
+        (void)changed;
+#endif
         break;
     }
 
@@ -940,20 +982,23 @@ static void handle_packet(struct pty *pty, struct DosPacket *dp)
             replypkt2(dp, DOSFALSE, ERROR_OBJECT_WRONG_TYPE);
             break;
         }
-        switch (dp->dp_Arg2) {
-        case SIGINT:
-        case SIGTERM:
-        case SIGKILL:
+        /* A POSIX program gets the signal; an AmigaDOS program the break
+           that stands for it, if one does. */
+        if (dp->dp_Arg2 == SIGINT) {
             send_break(pty, SIGBREAKF_CTRL_C);
             replypkt(dp, DOSTRUE);
-            break;
-        case SIGHUP:
+        } else if (dp->dp_Arg2 <= 0 || dp->dp_Arg2 > 64) {
+            replypkt2(dp, DOSFALSE, ERROR_BAD_NUMBER);
+        } else if (send_signal(pty, dp->dp_Arg2)) {
+            replypkt(dp, DOSTRUE);
+        } else if (dp->dp_Arg2 == SIGTERM || dp->dp_Arg2 == SIGKILL) {
+            send_break(pty, SIGBREAKF_CTRL_C);
+            replypkt(dp, DOSTRUE);
+        } else if (dp->dp_Arg2 == SIGHUP) {
             send_break(pty, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_D);
             replypkt(dp, DOSTRUE);
-            break;
-        default:
+        } else {
             replypkt2(dp, DOSFALSE, ERROR_NOT_IMPLEMENTED);
-            break;
         }
         break;
 
@@ -1084,6 +1129,8 @@ static void unit_run(struct pty *pty)
     D(bug("[PTY%ld] gone\n", (long)pty->unit));
     drop_pollers(pty, NULL);
     close_timers(pty);
+    if (pty->posixc)
+        CloseLibrary(pty->posixc);
     ptyld_free_all(&pty->ld);
     DeleteMsgPort(pty->port);
     FreeMem(pty, sizeof(*pty));

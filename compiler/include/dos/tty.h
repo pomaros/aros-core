@@ -34,12 +34,19 @@
     count). A slave write after the master is closed, and a master write
     after the hangup, fail with ERROR_TTY_HANGUP (EIO).
 
-    Closing the master hangs the terminal up: slave reads return what is
-    left then 0, and the break target gets SIGBREAKF_CTRL_C|CTRL_D. The
-    break target is the task that last read or wrote the slave, or the one
-    ACTION_CHANGE_SIGNAL named (Arg2: a task, or a process's pr_MsgPort).
-    VINTR sends it SIGBREAKF_CTRL_C (posixc: SIGINT); TTYDISC_AMIGA also
-    sends CTRL_D, CTRL_E and CTRL_F for those keys.
+    The break target is the task that last read or wrote the slave, or the
+    one ACTION_CHANGE_SIGNAL named (Arg2: a task, or a process's
+    pr_MsgPort). VINTR sends it SIGBREAKF_CTRL_C, which a posixc program
+    takes as SIGINT; TTYDISC_AMIGA also sends CTRL_D, CTRL_E and CTRL_F for
+    those keys. Signals without a break go through kill() of posixc.library
+    when the target is a posixc process (its pid is its task's ETask ID):
+    VQUIT SIGQUIT, VSUSP SIGTSTP, a window size change SIGWINCH. Closing the
+    master hangs the terminal up: slave reads return what is left then 0,
+    and the break target gets SIGHUP, or SIGBREAKF_CTRL_C|CTRL_D when it is
+    no posixc process.
+
+    SetMode() and WaitForChar() carry no handle (Arg1 is the mode, the
+    timeout): they act on the slave side.
 
     Every packet below goes to fh_Type with fh_Arg1 in Arg1, on either end
     unless it says master; Res1 is DOSTRUE, or DOSFALSE with Res2 set.
@@ -70,9 +77,9 @@
 #define ACTION_TTY_SETDISC    0x54545344L /* 'TTSD' */
 
 /* Master: a signal (Arg2, a number of <signal.h>) for the break target, as
-   TIOCSIG: SIGINT, SIGTERM and SIGKILL are SIGBREAKF_CTRL_C, SIGHUP is
-   CTRL_C|CTRL_D, SIGQUIT and SIGTSTP have no break of their own yet and
-   are refused (ERROR_NOT_IMPLEMENTED). */
+   TIOCSIG. SIGINT is SIGBREAKF_CTRL_C. Others go to a posixc process with
+   kill(); to another program SIGTERM and SIGKILL are CTRL_C, SIGHUP is
+   CTRL_C|CTRL_D, and the rest is refused (ERROR_NOT_IMPLEMENTED). */
 #define ACTION_TTY_SIGNAL     0x54545347L /* 'TTSG' */
 
 /* Master: no more input; slave reads return what is left, then 0, for
