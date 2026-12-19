@@ -47,13 +47,40 @@ AROS_LH1(BOOL, SetTaskPathResolver,
     AROS_LIBFUNC_EXIT
 }
 
+static BOOL same_name(CONST_STRPTR a, CONST_STRPTR b)
+{
+    for (;; a++, b++) {
+        UBYTE x = *a, y = *b;
+        if (x >= 'a' && x <= 'z') x -= 'a' - 'A';
+        if (x != y) return FALSE;
+        if (!x) return TRUE;
+    }
+}
+
+/* "*", CONSOLE: and IN:, OUT:, ERR: name the calling Process's console and
+ * standard streams, not a path: they are opened in that Process, whose
+ * pr_ConsoleTask and pr_CIS/pr_COS/pr_CES a context call does not have. */
+static BOOL caller_stream(LONG operation, const SIPTR *args)
+{
+    static const char *const names[] = {
+        "*", "CONSOLE:", "IN:", "STDIN:", "OUT:", "STDOUT:", "ERR:", "STDERR:", NULL
+    };
+    CONST_STRPTR name = (CONST_STRPTR)args[0];
+    int i;
+    if ((operation != DOS_PATH_OPEN && operation != DOS_PATH_LOCK) || !name) return FALSE;
+    for (i = 0; names[i]; i++)
+        if (same_name(name, (CONST_STRPTR)names[i])) return TRUE;
+    return FALSE;
+}
+
 SIPTR __dos_path_operation(LONG operation, const SIPTR *args, BOOL *handled,
     struct DosLibrary *DOSBase)
 {
     struct DosPathResolver *resolver = __dos_task_path_resolver();
     SIPTR result, error = 0;
-    *handled = resolver != NULL;
-    if (!resolver) return 0;
+    *handled = resolver != NULL && !(FindTask(NULL)->tc_Node.ln_Type == NT_PROCESS
+        && caller_stream(operation, args));
+    if (!*handled) return 0;
     if (resolver->active) { SetIoErr(ERROR_TOO_MANY_LEVELS); return 0; }
     resolver->active = TRUE;
     if (!resolver->accept(resolver->data)) {
