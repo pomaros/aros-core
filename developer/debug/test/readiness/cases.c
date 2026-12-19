@@ -343,6 +343,11 @@ static void case_owner_without_poll(void)
     CHECK(POLL(&s, 1, NULL, NULL, &ready) == EOPNOTSUPP && s.fd_Revents == 0);
     CHECK(FD_Free(fd, 4) == 0);
     CHECK(FD_SetOwnerHooks(4, NULL) == 0);
+    /* a number reserved by an owner with no hooks at all is not invalid */
+    CHECK(FD_Alloc(3, 4, &object, &fd) == 0);
+    s.fd_Fd = fd;
+    CHECK(POLL(&s, 1, NULL, NULL, &ready) == EOPNOTSUPP && s.fd_Revents == 0);
+    CHECK(FD_Free(fd, 4) == 0);
 }
 
 static void case_many_and_failures(void)

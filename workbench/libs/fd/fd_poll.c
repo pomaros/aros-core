@@ -159,6 +159,10 @@ static LONG poll_admit(struct fd_base *FDBaseP, struct fd_pollsource *sources,
         if (sources[i].fd_Fd < 0)
             continue;
         error = FD_Acquire(sources[i].fd_Fd, &slot->lease);
+        /* A number reserved by an owner without hooks (a C library's own
+           descriptor named by number) is valid but not pollable here. */
+        if (error == EBADF && FD_GetOwner(sources[i].fd_Fd) != FD_OWNER_NONE)
+            return EOPNOTSUPP;
         if (error == EBADF)
         {
             sources[i].fd_Revents = FD_POLLNVAL;
