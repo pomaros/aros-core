@@ -30,8 +30,10 @@ bootstrap tasks both allocate through it. The kernel CPU anchor remains
 TPIDR_EL1, independent of application TPIDR_EL0. Primary and secondary entry
 clear the application register before C; an empty dispatcher clears it before
 waiting for work. Real per-CPU idle tasks use ordinary zero-initialized task
-contexts. Save occurs before Wait's lock release and ready-list publication,
-so existing task ownership locks publish saved registers. The incoming anchor
+contexts. Save occurs before core_Switch() puts the task on a list under
+that list's lock, and the incoming task becomes TS_RUN under the TaskReady
+lock before its frame is restored, so the run-list locks publish saved
+registers. The incoming anchor
 address is installed with the frame, before the CPU dispatcher's incoming
 callbacks. No-switch vectors leave the live value untouched.
 

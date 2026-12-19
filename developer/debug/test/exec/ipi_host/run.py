@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 John KNIPPER <code@jkn.me>.
 # SPDX-License-Identifier: APL-1.1
-"""Test freshly extracted production IPI lock/claim helpers with host mocks."""
+"""Run the shared IPI call queues with the Apple port's mask, predicate and serve code on two simulated CPUs."""
 import argparse
 from pathlib import Path
 import re
@@ -15,58 +15,81 @@ parser.add_argument('--core', type=Path, default=here.parents[4])
 parser.add_argument('--cc', default='clang')
 args = parser.parse_args()
 core = args.core.resolve()
-native = (core / 'arch/aarch64-native/kernel/kernel_ipi.c').read_text()
+shared = (core / 'rom/kernel/kernel_ipicall.c').read_text()
+port = (core / 'arch/aarch64-apple/kernel/kernel_ipiport.h').read_text()
 apple = (core / 'arch/aarch64-apple/kernel/kernel_ipi.c').read_text()
 
 
 def between(text, start, end):
-    return text[text.index(start):text.index(end, text.index(start))]
+    first = text.index(start)
+    return text[first:text.index(end, first)]
 
 
-locks = between(native, 'static inline uint64_t ipiq_lock(', '/* What the drain')
-claims = between(native, 'struct CallIPIEntry *core_TryClaimCallIPI(',
-                 'void core_CommitCallIPI(')
-helpers = locks + claims
-assert not re.search(r'\b(?:asm|__asm__)\b', helpers), 'privileged inline assembly in shared helpers'
-assert 'core_FIQMasked' not in native, 'raw DAIF query returned'
+def replace_once(text, old, new):
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
 
 
-def predicate(text):
-    match = re.search(r'^#define CORE_IPI_MASKED\(mask\) .+$', text, re.M)
-    assert match, 'transport predicate missing'
-    return match.group(0) + '\n'
+# The shared code as it is, without its includes.
+shared = re.sub(r'^#include[^\n]*\n', '', shared, flags=re.M)
 
+# The port's mask functions and the Apple serve code, with the DAIF accesses
+# made to the simulated CPU's word.
+masks = between(port, 'static inline ULONG krnIPIPortIntrDisable(void)', '#endif /* __AROSEXEC_SMP__ */')
+masks = replace_once(masks, '__asm__ volatile("mrs %0, daif\\n\\tmsr daifset, #3" : "=r"(daif) :: "memory");',
+                     'daif = host_daif[this_cpu]; host_daif[this_cpu] |= 0xc0;')
+masks = replace_once(masks, '__asm__ volatile("msr daifclr, #2" ::: "memory");',
+                     'host_daif[this_cpu] &= ~UINT64_C(0x80);')
+masks = replace_once(masks, '__asm__ volatile("msr daifclr, #1" ::: "memory");',
+                     'host_daif[this_cpu] &= ~UINT64_C(0x40);')
+predicate = between(apple, 'BOOL krnIPIPortCanServe(void)', '/* Interrupt one CPU')
+predicate = replace_once(predicate, '__asm__ volatile("mrs %0, daif" : "=r"(daif));',
+                         'daif = host_daif[this_cpu];')
+serve = between(apple, 'static void run_calls(void)', 'void core_SendIPI(')
+apple_code = predicate + serve
+for text in (masks, apple_code, shared):
+    assert not re.search(r'\b(?:asm|__asm__)\b', text), 'privileged inline assembly left in the fixture'
+
+alloc = between(shared, 'static struct KrnIPICall *krnIPICallAlloc(void)', 'ULONG krnIPICall(')
+inline_serve = '        if (krnIPIPortCanServe())\n            krnIPIPortServe();\n        krnIPIPortPause();'
+assert alloc.count(inline_serve) == 1
+variants = {
+    'production': (masks, shared, apple_code, None),
+    # The restore loses an IRQ mask that was set on entry.
+    'lost-mask': (replace_once(masks, 'if (!(flags & 0x80))', 'if (1)'), shared, apple_code,
+                  'host_daif[0] == m'),
+    # The native FIQ-only predicate: an IRQ-masked CPU under the virtual GIC
+    # would wait for an interrupt it cannot take.
+    'fiq-only': (masks, shared, replace_once(apple_code, 'UINT64_C(0xc0)', 'UINT64_C(0x40)'),
+                 '!!krnIPIPortCanServe() == expected'),
+    # A sender with an empty pool waits without running its own calls.
+    'no-inline-serve': (masks, shared.replace(alloc, alloc.replace(inline_serve, '        krnIPIPortPause();')),
+                        apple_code, 'runs[0] == (unsigned)expected'),
+    # Hooks run from a sender without the Disable() level they rely on.
+    'serve-without-nest': (masks, shared,
+                           replace_once(replace_once(apple_code, '    IDNESTCOUNT_INC;\n', ''), '    IDNESTCOUNT_DEC;\n', ''),
+                           'run_daif == 0xc0 && run_idnest == 0'),
+}
 
 # Assertion failures in negative controls must not leave core dumps.
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 template = (here / 'harness.c.in').read_text()
 with tempfile.TemporaryDirectory(prefix='aros-ipi-host-') as temporary:
     temp = Path(temporary)
-    for backend, source, expected in [('native', native, '0x40'), ('apple', apple, '0xc0')]:
-        production = predicate(source) + helpers
-        assert production.count('EXEC_IRQFIQ_RESTORE(daif);') == 1
-        variants = {
-            'production': production,
-            # Regress the restore to lose the incoming masked state.
-            'lost-mask': production.replace('EXEC_IRQFIQ_RESTORE(daif);',
-                                           '(void)daif; EXEC_IRQFIQ_RESTORE(0);'),
-            # Regress the Apple predicate to the native FIQ-only transport.
-        }
-        if backend == 'apple':
-            variants['fiq-only'] = predicate(native) + helpers
-        for label, body in variants.items():
-            cfile = temp / f'{backend}-{label}.c'
-            binary = cfile.with_suffix('')
-            cfile.write_text(template.replace('@PRODUCTION@', body))
-            subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
-                            '-fsanitize=address,undefined', f'-DEXPECTED_IPI_MASK={expected}',
-                            str(cfile), '-o', str(binary)], check=True, timeout=30)
-            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
-            if label == 'production':
-                assert result.returncode == 0, result.stdout + result.stderr
-                print(f'{backend}: production helpers PASS')
-            else:
-                assert result.returncode != 0 and 'Assertion' in result.stderr, (
-                    f'{backend}: negative control {label} was not rejected\n' + result.stderr)
-                print(f'{backend}: negative control {label} rejected')
-print('PASS host contract only; no guest scheduling, real interrupts or inter-CPU concurrency exercised')
+    for label, (port_code, shared_code, apple_part, expected) in variants.items():
+        cfile = temp / f'{label}.c'
+        binary = cfile.with_suffix('')
+        cfile.write_text(template.replace('@PORT@', port_code).replace('@SHARED@', shared_code)
+                         .replace('@APPLE@', apple_part))
+        subprocess.run([args.cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-fsanitize=address,undefined', '-DEXPECTED_IPI_MASK=0xc0',
+                        str(cfile), '-o', str(binary)], check=True, timeout=60)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)
+        if label == 'production':
+            assert result.returncode == 0, result.stdout + result.stderr
+            print('apple: production call queues and port PASS')
+        else:
+            assert result.returncode != 0 and 'Assertion' in result.stderr and expected in result.stderr, (
+                f'apple: negative control {label} was not rejected as intended\n' + result.stderr)
+            print(f'apple: negative control {label} rejected')
+print('PASS host contract only; no real interrupts, inter-CPU concurrency or guest scheduling exercised')

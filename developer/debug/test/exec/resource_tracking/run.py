@@ -26,7 +26,7 @@ end = dos.index('\n    D(bug("Deleting local variables', start)
 assert start < dos.index('freeLocalVars(me, DOSBase);', start)
 for marker in ['PRF_CLOSEINPUT', 'PRF_CLOSEOUTPUT', 'UnLoadSeg', 'CurrentDir', 'CloseLibrary']:
     assert marker in dos[end:], marker
-assert rem.index('taskres_NotifyTasks') < rem.index('taskres_ResourceExit') < rem.index('Forbid()') < rem.index('AROS_CALL1')
+assert rem.index('taskres_NotifyTasks') < rem.index('taskres_ResourceExit') < rem.index('task_RemoveEntry(') < rem.index('AROS_CALL1')
 block = dos[start:end]
 fixture = pathlib.Path(__file__).with_name('fixture.c').read_text()
 unit = fixture.replace('/* PUBLIC_HEADER */', noincludes(sources[files[1]]))

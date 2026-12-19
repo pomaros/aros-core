@@ -11,13 +11,28 @@ def check_source():
  cpu=(ROOT/'arch/aarch64-apple/kernel/kernel_cpu.c').read_text()
  assert 'TaskTLSSave' not in cpu
  switch=cpu.split('void cpu_Switch(',1)[1].split('\n}',1)[0]
- assert switch.index('cpu_SaveContext(')<switch.index('core_Switch(')<switch.index('EXEC_SPINLOCK_UNLOCK(')
+ assert switch.count('cpu_SaveContext(')==1 and switch.index('cpu_SaveContext(')<switch.index('core_Switch(')
+ # The Apple scheduler is the native one with hooks. core_Switch() puts the
+ # saved task on its list under that list's lock; core_Dispatch() makes the
+ # incoming task TS_RUN under the TaskReady lock, before cpu_Dispatch restores it.
+ wrapper=(ROOT/'arch/aarch64-apple/kernel/kernel_scheduler.c').read_text()
+ assert '#include "../../aarch64-native/kernel/kernel_scheduler.c"' in wrapper
+ scheduler=(ROOT/'arch/aarch64-native/kernel/kernel_scheduler.c').read_text()
+ outgoing=scheduler.split('void core_Switch(',1)[1].split('struct Task *core_Dispatch(',1)[0]
+ assert outgoing.index('KrnSpinLock(toLock')<outgoing.index('Enqueue(toList')<outgoing.index('KrnSpinUnLock(toLock)')
+ incoming=scheduler.split('struct Task *core_Dispatch(',1)[1]
+ assert incoming.index('KrnSpinLock(&PrivExecBase(SysBase)->TaskReadySpinLock')<incoming.index('TS_RUN, __ATOMIC_RELEASE')<incoming.index('KrnSpinUnLock(&PrivExecBase(SysBase)->TaskReadySpinLock)')
  dispatch=cpu.split('void cpu_Dispatch(',1)[1]
  assert dispatch.index('core_Dispatch(')<dispatch.index('AROSAppleTaskTLSRestore(context)')
  assert 'AROSAArch64WriteTaskPointer(0)' in cpu.split('static void enter_idle(',1)[1].split('\n}',1)[0]
  create=(ROOT/'arch/aarch64-apple/kernel/createcontext.c').read_text();assert 'AROSAppleTaskTLSInit(context)' in create
  prepare=(ROOT/'arch/aarch64-all/exec/preparecontext.c').read_text();assert 'ctx = KrnCreateContext()' in prepare
- intr=(ROOT/'rom/kernel/kernel_intr.c').read_text();assert intr.count('cpu_Switch(regs)')==2 and intr.count('cpu_Dispatch(regs)')==2
+ # Every kernel switch path saves through cpu_Switch and restores through
+ # cpu_Dispatch: eviction, interrupt exit, the SC_SWITCH/SC_DISPATCH
+ # fallthrough, and SC_REMSWITCH, which returns to the removing task until
+ # its own SC_DISPATCH.
+ intr=(ROOT/'rom/kernel/kernel_intr.c').read_text();assert intr.count('cpu_Switch(regs)')==4 and intr.count('cpu_Dispatch(regs)')==3
+ remswitch=intr.split('case SC_REMSWITCH:',1)[1].split('break;',1)[0];assert 'cpu_Switch(regs)' in remswitch and 'cpu_Dispatch' not in remswitch
  crash=(ROOT/'arch/aarch64-apple/kernel/task_crash.c').read_text();assert 'cpu_SaveContext(frame, task)' in crash and 'cpu_Dispatch(frame)' in crash
  vectors=(ROOT/'arch/aarch64-apple/kernel/runtime_vectors.S').read_text().lower()
  assert 'mrs     x1, tpidr_el0' in vectors and 'msr     tpidr_el0, x1' in vectors

@@ -11,7 +11,9 @@ KERNEL=ROOT/'arch/aarch64-native/kernel'
 def source_checks():
     cpu=(KERNEL/'kernel_cpu.c').read_text()
     switch=cpu.split('void cpu_Switch(',1)[1].split('void cpu_Dispatch(',1)[0]
-    assert switch.index('STORE_TASKSTATE(')<switch.index('KrnSpinUnLock(')<switch.index('core_Switch(')
+    # The frame is saved before core_Switch() publishes the task on a list
+    # another CPU can take it from.
+    assert switch.count('STORE_TASKSTATE(')==1 and switch.index('STORE_TASKSTATE(')<switch.index('core_Switch(')
     dispatch=cpu.split('void cpu_Dispatch(',1)[1].split('void cpu_DumpRegs(',1)[0]
     assert dispatch.index('core_Dispatch(')<dispatch.index('AROSAArch64WriteTaskPointer(0)')<dispatch.index('RESTORE_TASKSTATE(')<dispatch.index('Exception()')<dispatch.index('task->tc_Launch')
     assert dispatch.count('RESTORE_TASKSTATE(')==1 and 'NativeTaskTLSRestore' not in dispatch
@@ -26,9 +28,16 @@ def source_checks():
     assert cpu.index('msr     tpidr_el0, xzr')<cpu.index('msr     tpidr_el1, x3')
     startup=(KERNEL/'kernel_startup.c').read_text()
     assert startup.index('msr     tpidr_el0, xzr')<startup.index('bl      __clear_bss')
-    # Both ports use this same ready-list publication and migration ownership.
+    # Both ports use this same ready-list publication and migration ownership:
+    # the outgoing task goes on its list under that list's lock, and the
+    # incoming one becomes TS_RUN under the TaskReady lock, before cpu_Dispatch
+    # restores its frame.
     scheduler=(KERNEL/'kernel_scheduler.c').read_text()
-    assert 'KrnSpinUnLock(&newtask->tc_SpinLock)' in scheduler
+    outgoing=scheduler.split('void core_Switch(',1)[1].split('struct Task *core_Dispatch(',1)[0]
+    assert outgoing.index('KrnSpinLock(toLock')<outgoing.index('Enqueue(toList')<outgoing.index('KrnSpinUnLock(toLock)')
+    incoming=scheduler.split('struct Task *core_Dispatch(',1)[1]
+    ready_lock='KrnSpinLock(&PrivExecBase(SysBase)->TaskReadySpinLock'
+    assert incoming.index(ready_lock)<incoming.index('TS_RUN, __ATOMIC_RELEASE')<incoming.index('KrnSpinUnLock(&PrivExecBase(SysBase)->TaskReadySpinLock)')
 
 def asm_strings(source):
     """Exact top-level asm string tokens; remove C comments before tokenizing."""

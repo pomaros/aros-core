@@ -64,8 +64,8 @@ static int idnest=-1,tdnest=-1,supervisor;
 static struct Task *FindTask(void *unused) { return current; }
 static void Disable(void) { idnest++; }
 static void Enable(void) { assert(idnest>=0); idnest--; }
-static void Forbid(void) { tdnest++; }
-static void Permit(void) { assert(tdnest>=0); tdnest--; }
+__attribute__((unused)) static void Forbid(void) { tdnest++; }
+__attribute__((unused)) static void Permit(void) { assert(tdnest>=0); tdnest--; }
 static void safe_service(void) { assert(idnest==-1 && tdnest==-1 && !supervisor && current->alive); }
 /* Independent allocation ledger, including RT metadata: not RT_STATS. */
 struct Allocation { void *ptr; size_t size; };
@@ -85,7 +85,9 @@ static void UnLock(BPTR h) { safe_service(); assert(current->dos_live); struct H
 static void FreeSignal(LONG bit) { safe_service(); assert(bit>=0 && bit<32 && (current->tc_SigAlloc&(1u<<bit))); current->tc_SigAlloc&=~(1u<<bit); }
 static void DeleteMsgPort(struct MsgPort *p) { safe_service(); assert(current->notified); assert(IsListEmpty(&p->mp_MsgList)); ports--; FreeSignal(p->mp_SigBit); FreeMem(p,sizeof(*p)); }
 static void taskres_NotifyTasks(struct TaskResBase *b,int action,struct Task *t,void*a,void*c) { assert(action==TNA_REMOVED); t->notified=1; }
-static void original_rem(struct Task *t,struct ExecBase *b) { assert(idnest==-1 && tdnest==-1); assert(t->notified); t->alive=0; }
+static int entry_removed;
+static void task_RemoveEntry(struct Task *t,struct TaskResBase *b) { (void)b; assert(t->notified && !entry_removed); entry_removed=1; }
+static void original_rem(struct Task *t,struct ExecBase *b) { assert(idnest==-1 && tdnest==-1); assert(t->notified && entry_removed); entry_removed=0; t->alive=0; }
 static void *OpenResource(const char *n) { return &base; }
 #define Close(h) ((void)DOSBase, Close(h))
 #define UnLock(h) ((void)DOSBase, UnLock(h))

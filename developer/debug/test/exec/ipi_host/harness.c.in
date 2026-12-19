@@ -1,44 +1,169 @@
 /* Copyright (C) 2026 John KNIPPER <code@jkn.me>.
  * SPDX-License-Identifier: APL-1.1
- * Production helpers and transport predicate are injected by run.py. */
-#include <stdint.h>
+ * The shared call queues (rom/kernel/kernel_ipicall.c) and the Apple port's
+ * mask, predicate and serve functions are injected by run.py. Two CPUs are
+ * simulated in one thread: each has its own DAIF word and interrupt nesting
+ * count, and the "other" CPU only makes progress when the sender pauses. */
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
-#include <stddef.h>
-#define CORE_IPI_MAX_CPUS 2
-#define CORE_IPI_ONLINE_MASK() 3U
-#define CORE_IPI_AVAILABLE() 1
-#define SPINLOCK_MODE_WRITE 1
-#define IDNESTCOUNT_GET idnest
-#define GetCPUNumber() 0
-struct CallIPIEntry {int dummy;};
-struct List {int dummy;};
-static int ipi_call_queue_lock[2], ipi_call_free[2], ipi_call_inited=1;
-static uint64_t current_mask;
-static int depth, locked, calls, drain_count, save_count, restore_count, idnest;
-static struct CallIPIEntry entry;
-static uint64_t irq_save(void) {uint64_t old=current_mask; assert(!locked); depth++;save_count++;current_mask|=0xc0;return old;}
-static void irq_restore(uint64_t old) {assert(depth && !locked);depth--;restore_count++;current_mask=old;}
-static void lock(int *p) {(void)p;assert(depth && current_mask==0xc0 && !locked);locked=1;}
-static void unlock(int *p) {(void)p;assert(depth && locked);locked=0;}
-#define EXEC_IRQFIQ_DISABLE() irq_save()
-#define EXEC_IRQFIQ_RESTORE(mask) irq_restore(mask)
-#define EXEC_SPINLOCK_LOCK(p,h,m) lock(p)
-#define EXEC_SPINLOCK_UNLOCK(p) unlock(p)
-static void *remhead(struct List *p) {(void)p;assert(depth && locked);return calls++ ? &entry : NULL;}
-#define REMHEAD(p) remhead(p)
-static void core_HandleCallHookIPI(int cpu) {assert(cpu==0 && !depth && !locked);drain_count++;}
+#include <string.h>
 
-@PRODUCTION@
+typedef unsigned long ULONG;
+typedef uintptr_t IPTR;
+typedef void *APTR;
+typedef int BOOL;
+#define TRUE 1
+#define FALSE 0
+struct Hook { IPTR (*h_Entry)(void); IPTR (*h_SubEntry)(void); APTR h_Data; };
+#define IPI_CALL_HOOK_MAX_ARGS 5
+struct IPIHook { struct Hook ih_Hook; IPTR ih_Args[IPI_CALL_HOOK_MAX_ARGS]; };
+#define CALLHOOKPKT(hook, object, message) \
+    (((IPTR (*)(struct IPIHook *, void *, void *))(void *)(hook)->h_Entry)((struct IPIHook *)(hook), (object), (message)))
 
-static void reset(uint64_t mask,int nesting) {current_mask=mask;idnest=nesting;depth=locked=calls=drain_count=save_count=restore_count=0;}
-int main(void) {
- uint64_t masks[]={0,0x40,0x80,0xc0};
- for(unsigned i=0;i<4;i++) {
-  reset(masks[i],-1);assert(core_TryClaimCallIPI(1)==NULL);assert(!drain_count && !depth && !locked);assert(current_mask==masks[i] && save_count==1 && restore_count==1);
-  reset(masks[i],-1);assert(core_ClaimCallIPI(1)==&entry);assert(drain_count==!!(masks[i] & EXPECTED_IPI_MASK));assert(current_mask==masks[i] && !depth && !locked && save_count==2 && restore_count==2);
- }
- reset(0,0);assert(core_ClaimCallIPI(1)==&entry);assert(drain_count==1);
- reset(0,-1);assert(core_TryClaimCallIPI(-1)==NULL);assert(!save_count);
- puts("IPI production lock/claim helpers: mask restoration, no drain under lock, bounded try, transport predicate PASS");
+#define KRN_IPICALL 1
+#define KRN_IPICALL_MAXCPUS 2
+#define KRN_IPICALL_STATIC 1
+#define KRN_IPIF_CALL 0x040
+static uint64_t host_daif[KRN_IPICALL_MAXCPUS];
+static int host_idnest[KRN_IPICALL_MAXCPUS] = { -1, -1 };
+static unsigned this_cpu, raised[KRN_IPICALL_MAXCPUS], pauses, blocked;
+static void (*on_pause)(void);
+#define krnIPIPortThisCPU() ((ULONG)this_cpu)
+#define IDNESTCOUNT_GET (host_idnest[this_cpu])
+#define IDNESTCOUNT_INC (host_idnest[this_cpu]++)
+#define IDNESTCOUNT_DEC (host_idnest[this_cpu]--)
+#define EXEC_BLOCK_DISPATCH_INC (blocked++)
+#define EXEC_BLOCK_DISPATCH_DEC (assert(blocked), blocked--)
+static void krnIPIPortRaise(ULONG cpu, ULONG bits) { assert(cpu < KRN_IPICALL_MAXCPUS && bits); raised[cpu]++; }
+static void krnIPIPortPause(void) { pauses++; assert(pauses < 1000 && "sender waits for ever"); if (on_pause) on_pause(); }
+BOOL krnIPIPortCanServe(void);
+void krnIPIPortServe(void);
+void krnIPICallDrain(void);
+
+@PORT@
+@SHARED@
+@APPLE@
+
+/* The hooks: each records where and how it ran. */
+static unsigned runs[KRN_IPICALL_MAXCPUS], last_order;
+static uint64_t run_daif;
+static int run_idnest;
+static IPTR record(struct IPIHook *hook, void *object, void *message)
+{
+    (void)object; (void)message;
+    runs[this_cpu]++;
+    run_daif = host_daif[this_cpu];
+    run_idnest = host_idnest[this_cpu];
+    assert(hook->ih_Args[0] == ++last_order || hook->ih_Args[0] == 0);
+    return 0;
+}
+static struct Hook hook = { (IPTR (*)(void))(void *)record, NULL, NULL };
+
+/* The other CPU takes its interrupt: it drains its queue. */
+static void cpu_drains(unsigned cpu)
+{
+    unsigned me = this_cpu;
+    this_cpu = cpu;
+    run_calls();
+    this_cpu = me;
+}
+static void cpu1_drains(void) { cpu_drains(1); }
+
+static void reset(void)
+{
+    memset(runs, 0, sizeof(runs));
+    memset(raised, 0, sizeof(raised));
+    pauses = 0; last_order = 0; on_pause = NULL; this_cpu = 0;
+    host_daif[0] = host_daif[1] = 0;
+    host_idnest[0] = host_idnest[1] = -1;
+}
+
+static void send(unsigned from, unsigned to, BOOL async, IPTR order)
+{
+    ULONG mask = 1UL << to;
+    IPTR args[1] = { order };
+    unsigned me = this_cpu;
+    this_cpu = from;
+    assert(krnIPICall(&hook, &mask, 1, async, 1, args) == 1);
+    this_cpu = me;
+}
+
+int main(void)
+{
+    static const uint64_t masks[] = { 0, 0x40, 0x80, 0xc0 };
+    unsigned i, n;
+
+    krnIPICallInit(KRN_IPICALL_MAXCPUS);
+
+    for (i = 0; i < 4; i++)
+    {
+        uint64_t m = masks[i];
+        int expected = (m & EXPECTED_IPI_MASK) != 0;
+
+        /* The masks go back to exactly what they were. */
+        reset();
+        host_daif[0] = m;
+        ULONG flags = krnIPIPortIntrDisable();
+        assert(host_daif[0] == 0xc0);
+        krnIPIPortIntrRestore(flags);
+        assert(host_daif[0] == m);
+
+        /* The predicate: a CPU that cannot take its IPI must serve. */
+        assert(!!krnIPIPortCanServe() == expected);
+        host_idnest[0] = 0;
+        assert(krnIPIPortCanServe());
+        host_idnest[0] = -1;
+
+        /* Serving runs this CPU's own calls with interrupts masked and one
+         * more Disable() level, and gives the masks back. */
+        reset();
+        host_daif[0] = m;
+        send(1, 0, TRUE, 0);
+        krnIPIPortServe();
+        assert(runs[0] == 1 && run_daif == 0xc0 && run_idnest == 0);
+        assert(host_daif[0] == m && host_idnest[0] == -1 && !blocked);
+
+        /*
+         * A sender whose pool is empty while its own queue holds a call.
+         * The CPU that owes the entries back drains only when the sender
+         * pauses. A sender that cannot take its own IPI must have run its
+         * own call by its first pause; one that can leaves it to the IPI.
+         */
+        reset();
+        host_daif[0] = m;
+        for (n = 0; n < KRN_IPICALL_POOL; n++)
+            send(0, 1, TRUE, 0);
+        send(1, 0, TRUE, 0);
+        on_pause = cpu1_drains;
+        send(0, 1, TRUE, 0);
+        assert(pauses == 1);
+        assert(runs[0] == (unsigned)expected && host_daif[0] == m);
+        cpu_drains(0);
+        cpu_drains(1);
+        assert(runs[0] == 1 && runs[1] == KRN_IPICALL_POOL + 1);
+
+        /* A synchronous call returns once the target has run it; calls
+         * run in the order they were sent. */
+        reset();
+        host_daif[0] = m;
+        send(0, 1, TRUE, 1);
+        send(0, 1, TRUE, 2);
+        on_pause = cpu1_drains;
+        send(0, 1, FALSE, 3);
+        assert(runs[1] == 3 && last_order == 3 && host_daif[0] == m);
+    }
+
+    /* A target with no queues, or past the last CPU, is not sent to. */
+    reset();
+    {
+        ULONG mask = 1UL << 5;
+        IPTR args[1] = { 0 };
+        assert(krnIPICall(&hook, &mask, 1, TRUE, 1, args) == 0);
+        assert(krnIPICall(&hook, &mask, 1, TRUE, IPI_CALL_HOOK_MAX_ARGS + 1, args) == 0);
+        assert(!raised[0] && !raised[1]);
+    }
+
+    puts("IPI call queues and Apple port: mask restoration, serve predicate, inline serve on an empty pool, synchronous order PASS");
+    return 0;
 }

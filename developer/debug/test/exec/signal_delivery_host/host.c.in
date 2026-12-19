@@ -7,15 +7,17 @@
 #include <string.h>
 
 typedef unsigned long ULONG;
-typedef unsigned char BYTE;
+typedef signed char BYTE;
 typedef uintptr_t IPTR;
 typedef void *APTR;
 typedef int BOOL;
+#define TRUE 1
+#define FALSE 0
 enum { TS_RUN, TS_WAIT, TS_READY, TS_INVALID, TS_REMOVED, TS_TOMBSTONED };
-enum { TF_EXCEPT = 1, EXECF_CPUAffinity = 1, SPINLOCK_MODE_WRITE = 1 };
+enum { TF_EXCEPT = 1, EXECF_CPUAffinity = 1 };
 struct IntETask { int iet_CpuNumber; void *iet_CpuAffinity; };
 struct Task {
-    int tc_State, tc_SpinLock;
+    int tc_State;
     ULONG tc_SigRecvd, tc_SigWait, tc_SigExcept;
     BYTE tc_Flags;
     struct { struct IntETask *tc_ETask; } tc_UnionETask;
@@ -26,20 +28,20 @@ struct KernelBase { int unused; } kernel;
 static struct KernelBase *__kernelBase = &kernel;
 struct IPIHook { IPTR ih_Args[3]; };
 struct Hook { IPTR (*h_Entry)(struct IPIHook *, void *, void *); };
-struct CallIPIEntry { int unused; } entry;
+
+/* One deferred call queue: a forwarded Signal() runs only when the test
+ * drains it, on the CPU it was sent to. */
 static struct Hook queued_hook;
 static struct IPIHook queued_args;
-static unsigned queued, disables, scheduled;
-static struct Task caller;
-static int schedswitch;
+static unsigned queued, disables, rescheduled, preempted, resched_task;
+static int queued_cpu = -1, this_cpu;
+static struct Task caller = { .tc_State = TS_RUN, .tc_Node = { 10 } };
 
 #define __AROSEXEC_SMP__ 1
-#define __AROSEXEC_IPI_RESTRICTED_CTX__ 1
-#define KERNEL_IPI_CALL_CANCELABLE 1
 #define D(...)
 #define AROS_UFH3(ret, name, a, b, c) ret name(a, b, c)
 #define AROS_UFHA(type, name, reg) type name
-#define AROS_LH2(ret, name, a, b, type, base, ...) ret name(a, b, type base)
+#define AROS_LH2(ret, name, a, b, type, base, ...) ret Exec_##name(a, b, type base)
 #define AROS_LHA(type, name, reg) type name
 #define AROS_USERFUNC_INIT
 #define AROS_USERFUNC_EXIT
@@ -48,91 +50,135 @@ static int schedswitch;
 #define GET_THIS_TASK (&caller)
 #define PrivExecBase(base) (base)
 #define IntETask(et) (et)
-#define FLAG_SCHEDSWITCH_SET (schedswitch = 1)
 #define __AROS_ATOMIC_OR_L(value, bits) ((value) |= (bits))
 #define __AROS_ATOMIC_OR_B(value, bits) ((value) |= (bits))
-#define EXEC_SPINLOCK_LOCK(lock, hook, mode) do { assert(!*(lock)); *(lock) = 1; } while (0)
-#define EXEC_SPINLOCK_UNLOCK(lock) do { assert(*(lock)); *(lock) = 0; } while (0)
 static void Disable(void) { ++disables; }
 static void Enable(void) { assert(disables); --disables; }
-static int KrnGetCPUNumber(void) { return 0; }
+static int KrnGetCPUNumber(void) { return this_cpu; }
 static int KrnGetCPUCount(void) { return 2; }
 static int KrnCPUInMask(int cpu, void *mask) { return !!((uintptr_t)mask & (1UL << cpu)); }
-static void KrnScheduleCPU(void *mask) { (void)mask; ++scheduled; }
-static void Reschedule(void) { ++scheduled; }
+static void KrnGetCPUMask(int cpu, void *mask) { ((ULONG *)mask)[0] = 1UL << cpu; }
+static void Reschedule(void) { ++rescheduled; }
 /* Signal's own request to preempt for a higher priority (signal.c, above the
- * extracted part); the harness counts it as a scheduling request. */
-static void signal_Preempt(void *base) { ++scheduled; }
-static void krnSysCallReschedTask(struct Task *task, int state) { task->tc_State = state; }
-static struct CallIPIEntry *core_ClaimCallIPI(int cpu) { assert(cpu == 1); return &entry; }
-static void core_AbortCallIPI(struct CallIPIEntry *e, int cpu) { assert(e == &entry && cpu == 1); }
-static void core_CommitCallIPI(struct CallIPIEntry *e, int cpu, struct Hook *hook,
-                              int count, IPTR *args)
+ * extracted part). */
+static void signal_Preempt(struct ExecBase *base) { (void)base; ++preempted; }
+static void krnSysCallReschedTask(struct Task *task, int state)
 {
-    assert(e == &entry && cpu == 1 && count == 3 && !queued);
+    assert(this_cpu == 1);
+    ++resched_task;
+    task->tc_State = state;
+}
+static int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async, int nargs,
+                          IPTR *args, void *kb)
+{
+    (void)kb;
+    assert(async == 1 && nargs == 3 && !queued && disables);
+    assert(((ULONG *)cpu_mask)[0] == 2UL);
     queued_hook = *hook;
     memcpy(queued_args.ih_Args, args, sizeof(queued_args.ih_Args));
+    queued_cpu = 1;
     ++queued;
+    return 1;
 }
+
+void Exec_Signal(struct Task *task, ULONG signalSet, struct ExecBase *SysBase);
+#define Signal(task, set) Exec_Signal((task), (set), SysBase)
 
 @CALLBACK@
 @SIGNAL@
 
+#undef Signal
+
+/* Run the queued call on its target CPU, as the IPI handler would. */
 static void drain(void)
 {
-    assert(queued == 1);
+    int sender = this_cpu;
+
+    assert(queued == 1 && queued_cpu == 1);
     queued = 0;
+    this_cpu = queued_cpu;
     queued_hook.h_Entry(&queued_args, NULL, NULL);
+    this_cpu = sender;
+    assert(!queued && !disables);
+}
+
+static void reset(struct Task *task, int state, ULONG recvd, ULONG wait, ULONG except)
+{
+    task->tc_State = state;
+    task->tc_SigRecvd = recvd;
+    task->tc_SigWait = wait;
+    task->tc_SigExcept = except;
+    task->tc_Flags = 0;
+    queued = rescheduled = preempted = resched_task = 0;
 }
 
 int main(void)
 {
     struct ExecBase sys = { EXECF_CPUAffinity };
+    /* The target runs, or may run, on CPU 1 only; the sender is on CPU 0. */
     struct IntETask et = { 1, (void *)2 };
-    struct Task task = { .tc_State = TS_RUN, .tc_UnionETask.tc_ETask = &et };
-    const ULONG mask = 1UL << 7;
+    struct Task task = { .tc_UnionETask.tc_ETask = &et, .tc_Node = { 0 } };
+    const ULONG mask = 1UL << 7, other = 1UL << 9;
 
-    Signal(&task, mask, &sys);
-    assert(!queued && disables == 0 && !task.tc_SpinLock);
+    /* A remote RUN target: the bits are in the task when Signal() returns,
+     * and the owning CPU is asked to look. */
+    reset(&task, TS_RUN, 0, 0, 0);
+    Exec_Signal(&task, mask, &sys);
     assert(task.tc_SigRecvd == mask);
-    /* An earlier wait mask is not evidence that a RUN task needs waking. */
-    task.tc_SigWait = mask;
-    task.tc_SigRecvd = 0;
-    Signal(&task, mask, &sys);
-    assert(!queued && task.tc_SigRecvd == mask);
+    assert(queued == 1 && !disables);
+    assert(queued_args.ih_Args[1] == (IPTR)&task);
+    drain();
+    assert(task.tc_SigRecvd == mask && task.tc_State == TS_RUN && !resched_task);
 
-    /* The actual remote WAIT path must still publish before returning and
-     * must never replay bits cleared/reused before its delayed callback. */
-    task.tc_State = TS_WAIT;
-    task.tc_SigRecvd = 0;
-    Signal(&task, mask, &sys);
-    assert(queued == 1 && disables == 0 && !task.tc_SpinLock);
-    /* Caller has joined the producer. The signal must already be delivered
-     * before it clears and reuses its bit for an unrelated operation. */
+    /* Bits that are all pending already: whoever set them has forwarded, so
+     * nothing more is sent. */
+    reset(&task, TS_RUN, mask | other, 0, 0);
+    Exec_Signal(&task, mask, &sys);
+    assert(!queued && task.tc_SigRecvd == (mask | other) && !disables);
+
+    /* A remote WAIT target: the bits are published before Signal() returns.
+     * The task takes them and waits again for the same bit before the
+     * delayed call runs; the call must not bring them back or wake it. */
+    reset(&task, TS_WAIT, 0, mask, 0);
+    Exec_Signal(&task, mask, &sys);
+    assert(queued == 1 && !disables);
     assert(task.tc_SigRecvd == mask);
     task.tc_SigRecvd = 0;
-    task.tc_SigWait = mask;
     task.tc_State = TS_WAIT;
     drain();
-    assert(!task.tc_SigRecvd && task.tc_State == TS_WAIT);
+    assert(!task.tc_SigRecvd && task.tc_State == TS_WAIT && !resched_task);
 
-    Signal(&task, mask, &sys);
+    /* The same, without reuse: the call on the owning CPU wakes the task. */
+    reset(&task, TS_WAIT, 0, mask, 0);
+    Exec_Signal(&task, mask, &sys);
     assert(task.tc_SigRecvd == mask && queued == 1);
     drain();
-    assert(task.tc_State == TS_READY && task.tc_SigRecvd == mask);
+    assert(task.tc_State == TS_READY && task.tc_SigRecvd == mask && resched_task == 1);
+    assert(preempted == 0);
 
-    task.tc_State = TS_RUN;
-    task.tc_SigRecvd = 0;
-    task.tc_SigExcept = mask;
-    Signal(&task, mask, &sys);
-    assert(queued == 1);
+    /* Higher priority than the task running on the owning CPU: preempt there. */
+    reset(&task, TS_WAIT, 0, mask, 0);
+    task.tc_Node.ln_Pri = 20;
+    Exec_Signal(&task, mask, &sys);
     drain();
-    assert(task.tc_Flags & TF_EXCEPT);
+    assert(task.tc_State == TS_READY && preempted == 1);
+    task.tc_Node.ln_Pri = 0;
 
-    task.tc_State = TS_INVALID;
-    task.tc_SigRecvd = 0;
-    Signal(&task, mask, &sys);
-    assert(!queued && task.tc_SigRecvd == mask && !task.tc_SpinLock && !disables);
-    puts("signal-delivery PASS: running publication without IPI, stale wait mask, delayed wakeup, reused bit, wait, exception, terminal task");
+    /* Exception bits for a running task: raised on the owning CPU. */
+    reset(&task, TS_RUN, 0, 0, mask);
+    Exec_Signal(&task, mask, &sys);
+    assert(queued == 1 && task.tc_SigRecvd == mask && !(task.tc_Flags & TF_EXCEPT));
+    drain();
+    assert((task.tc_Flags & TF_EXCEPT) && rescheduled == 1);
+
+    /* Terminal tasks: the bits are recorded, nothing is sent after them. */
+    reset(&task, TS_INVALID, 0, mask, 0);
+    Exec_Signal(&task, mask, &sys);
+    assert(!queued && task.tc_SigRecvd == mask && !disables);
+    reset(&task, TS_REMOVED, 0, mask, 0);
+    Exec_Signal(&task, mask, &sys);
+    assert(!queued && task.tc_SigRecvd == mask && !disables);
+
+    puts("signal-delivery PASS: publication before forward, already-pending bits not forwarded, delayed call without replay, wakeup and preempt on the owning CPU, exception, terminal tasks");
     return 0;
 }

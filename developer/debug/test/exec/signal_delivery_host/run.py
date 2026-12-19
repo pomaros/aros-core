@@ -18,18 +18,36 @@ callback = source[source.index('AROS_UFH3(IPTR, signal_hook,'):
                   source.index('/*\n * Called from RemTask()')]
 body = source[source.index('#if defined(__mc68000)'):]
 template = (here / 'host.c.in').read_text()
-publish = '__AROS_ATOMIC_OR_L(task->tc_SigRecvd, signalSet);\n            if'
+publish = 'pending = __atomic_fetch_or(&task->tc_SigRecvd, signalSet, __ATOMIC_SEQ_CST);'
+late = '#if defined(__AROSEXEC_SMP__)\n    /*\n     * The state is read after the bits are set'
+shortcut = 'if (signalSet && ((pending & signalSet) == signalSet))'
+terminal = 'if ((state == TS_REMOVED) || (state == TS_TOMBSTONED) || (state == TS_INVALID))'
+for needle in (publish, late, shortcut, terminal):
+    assert body.count(needle) == 1, needle
+assert callback.count('args[2] = 0;') == 1
 variants = {'production': body,
-            'delayed-bits': body.replace(publish, 'if'),
-            'interrupt-running': body.replace('if (task->tc_State == TS_RUN &&\n                !(task->tc_SigRecvd & task->tc_SigExcept))', 'if (0)'),
-            'redeliver-cleared-bits': body.replace('args[2] = 0;', 'args[2] = signalSet;')}
-assert variants['production'] != variants['delayed-bits']
-assert variants['production'] != variants['redeliver-cleared-bits']
-assert variants['production'] != variants['interrupt-running']
+            # Publish the bits only on the path that does not forward.
+            'delayed-bits': body.replace(publish, 'pending = task->tc_SigRecvd;')
+                                .replace(late, '#if defined(__AROSEXEC_SMP__)\n    __AROS_ATOMIC_OR_L(task->tc_SigRecvd, signalSet);\n    /*\n     * The state is read after the bits are set'),
+            # The forwarded call carries the bits seen when it was sent.
+            'redeliver-cleared-bits': body,
+            # Forward even when every bit was pending already.
+            'forward-pending': body.replace(shortcut, 'if (0 && pending)'),
+            # Treat a terminal task like any other.
+            'forward-terminal': body.replace(terminal, 'if (0)')}
+callbacks = {name: callback for name in variants}
+callbacks['redeliver-cleared-bits'] = callback.replace('args[2] = 0;', 'args[2] = task->tc_SigRecvd;')
+for name in variants:
+    if name != 'production':
+        assert (variants[name], callbacks[name]) != (body, callback), name
+expected = {'delayed-bits': 'task.tc_SigRecvd == mask',
+            'redeliver-cleared-bits': '!task.tc_SigRecvd && task.tc_State == TS_WAIT',
+            'forward-pending': '!queued && task.tc_SigRecvd == (mask | other)',
+            'forward-terminal': '!queued && task.tc_SigRecvd == mask'}
 rows = []
 for name, tested in variants.items():
     file = args.output / (name + '.c')
-    file.write_text(template.replace('@CALLBACK@', callback).replace('@SIGNAL@', tested))
+    file.write_text(template.replace('@CALLBACK@', callbacks[name]).replace('@SIGNAL@', tested))
     binary = file.with_suffix('')
     subprocess.run(['clang', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                     '-Wno-unused-parameter', '-Wno-unused-variable',
@@ -41,12 +59,9 @@ for name, tested in variants.items():
     if name == 'production':
         assert result.returncode == 0, result.stdout + result.stderr
     else:
-        expected = ('task.tc_SigRecvd == mask' if name == 'delayed-bits' else
-                    '!queued && disables == 0 && !task.tc_SpinLock' if name == 'interrupt-running' else
-                    '!task.tc_SigRecvd && task.tc_State == TS_WAIT')
-        assert result.returncode != 0 and expected in result.stderr, result.stderr
+        assert result.returncode != 0 and expected[name] in result.stderr, (name, result.stderr)
 record = {'result': 'PASS', 'checks': rows,
           'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
-          'scope': 'Actual Signal and signal_hook, deterministic delayed IPI queue and Exec mocks; ASan/UBSan, no real inter-CPU/IRQ/guest scheduling proof'}
+          'scope': 'Actual Signal, signal_Forward and signal_hook, deterministic delayed IPI queue and Exec mocks; ASan/UBSan, no real inter-CPU/IRQ/guest scheduling proof'}
 (args.output / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
 print('signal-delivery PASS:', rows)

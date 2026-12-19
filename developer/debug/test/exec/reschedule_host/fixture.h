@@ -15,6 +15,7 @@ typedef unsigned long ULONG;
 #define TS_RUN 1
 #define TS_READY 2
 #define TS_WAIT 3
+#define TS_FROZEN 9
 #define TF_EXCEPT 1
 #define TF_SWITCH 2
 #define TF_LAUNCH 4

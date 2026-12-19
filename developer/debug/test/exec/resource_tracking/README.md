@@ -59,8 +59,8 @@ the record is retired, `close_errors` increments, and cleanup reports failure.
 Such a handle is never recoverable or closed again.
 
 The task.resource RemTask wrapper sends existing `TNA_REMOVED` notifications,
-then performs the remaining cleanup before its own Forbid/spinlock section and
-before original Exec RemTask destroys task context. Endpoint users must invalidate
+then performs the remaining cleanup before it takes the task out of the task
+list and before original Exec RemTask destroys task context. Endpoint users must invalidate
 published pointers during the notification or already hold leases. Notification
 alone does not establish quiescence of unregistered references. All destructors
 run with interrupts and scheduling enabled, outside the registry lock, while the

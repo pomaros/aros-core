@@ -14,16 +14,18 @@ never wait, allocate, call Exec, take another lock or modify the observer list.
 Run `python3 service.py --output /absolute/new/directory` to execute the
 actual ServiceTask body with modeled queue/allocation operations. It checks
 notification before freeing a detached task, resource version and platform
-capability guards, and exclusion of REMOVED/TOMBSTONED fallthrough. Two
-compiled mutations must fail. These fixtures do not execute the real scheduler,
-interrupt controller, generated module linkage or guest workload.
+capability guards, that a TS_TOMBSTONED task is freed and reported only by
+the service task on the CPU it ran on (which has dispatched away from it)
+and requeued from any other CPU, and that TS_REMOVED is requeued. Four
+compiled mutations must fail. These fixtures do not execute the real
+scheduler, interrupt controller, generated module linkage or guest workload.
 
-The platform declares EXEC_SELF_EXIT_HANDOFF only when its producer retains
-self-removing Task storage until execution has left its stack and TLS state.
-The shared SMP adapter pairs this capability with EXEC_DEFER_SELF_EXIT and
-its version-4 kernel bridge. The existing kernel/self_exit_host fixture covers
-that producer separately. Other adapters refuse observer registration.
-Rebuild Exec 51.12, task.resource 2.0 and consumers as one cohort.
+The platform declares EXEC_SELF_EXIT_HANDOFF only when a self-removing task
+has left its stack before ServiceTask can see it as stopped. On the shared
+SMP model that is the kernel's SC_DISPATCH, which runs on the CPU's own stack
+and only then marks the task TS_INVALID (`rom/kernel/kernel_intr.c`). Other
+adapters refuse observer registration. Rebuild Exec, task.resource 2.0 and
+consumers as one cohort.
 
 Observers own their Hook and resident code/data until successful removal.
 They may compare the Task address with independent records and publish atomic
