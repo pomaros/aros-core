@@ -760,6 +760,7 @@ static void finalize_namespace(struct __fd_namespace *space)
 {
     __posixc_reclock_release_namespace(space);
     __posixc_children_release_namespace(space);
+    __posixc_sig_release_namespace(space);
 }
 
 void __fd_namespace_drop(struct __fd_namespace *space)

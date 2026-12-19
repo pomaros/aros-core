@@ -14,6 +14,9 @@
 #include <aros/debug.h>
 #include "__fdesc.h"
 #include "__dos64.h"
+#include "__posixc_poll.h"
+#include "__posixc_signal.h"
+#include <poll.h>
 
 /*****************************************************************************
 
@@ -39,10 +42,16 @@
         The number of characters written or -1 on error.
 
     NOTES
+        Signals: a call on a full pipe first waits for room where a
+        signal can interrupt it. A handler that runs during that wait makes
+        the call fail with EINTR, unless its action has SA_RESTART. Signals
+        pending when the call starts are delivered first.
 
     EXAMPLE
 
     BUGS
+        A write larger than the room in a pipe waits for the rest inside
+        the pipe handler, where a signal cannot interrupt it.
 
     SEE ALSO
 
@@ -51,9 +60,16 @@
 ******************************************************************************/
 {
     ssize_t cnt;
-
     int admission_error;
-    fcb *file = __holdfcb(fd, &admission_error);
+    fcb *file;
+    BOOL waited = FALSE;
+
+    /* signals sent while the program did not wait */
+    if (__posixc_sig_due())
+        __posixc_sig_deliver();
+
+again:
+    file = __holdfcb(fd, &admission_error);
     if (!file)
     {
         if (admission_error)
@@ -61,10 +77,32 @@
             errno = admission_error;
             return -1;
         }
-        LONG err=0;
-        ssize_t result=(ssize_t)__fdhook(fd,__FDH_WRITE,(IPTR)buf,count,0,&err);
+        LONG err;
+        ssize_t result;
+        do
+        {
+            err = 0;
+            result = (ssize_t)__fdhook(fd, __FDH_WRITE, (IPTR)buf, count, 0, &err);
+        } while (result < 0 && err == EINTR && __posixc_sig_restart());
         if (result<0) errno=err;
         return result;
+    }
+
+    /* A write to a full pipe waits in its handler, where no signal reaches
+       it: wait for room here first, holding nothing. */
+    if (!waited && __posixc_sig_member() && __fcb_blocks(file))
+    {
+        int sigflags;
+
+        __releasefcb(file);
+        if (__posixc_io_wait(fd, POLLOUT, &sigflags) < 0)
+        {
+            if (errno == EINTR && !(sigflags & __POSIXC_SIG_NORESTART))
+                goto again;
+            return -1;
+        }
+        waited = TRUE;
+        goto again;
     }
 
     cnt = __dos64_write (file, (void *)buf, count);

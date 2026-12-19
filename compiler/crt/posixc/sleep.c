@@ -3,12 +3,12 @@
     
     POSIX.1-2008 function sleep()
 */
-#include <proto/dos.h>
 
 /*****************************************************************************
 
     NAME */
 #include <unistd.h>
+#include <time.h>
 
         unsigned int sleep (
 
@@ -28,17 +28,15 @@
         left to sleep when the process was signaled.
 
     NOTES
+        Built on nanosleep(): a signal handler that runs in the calling
+        thread ends the sleep; a signal whose default action ends the
+        process ends it during the sleep.
 
     EXAMPLE
         // Sleep for 10 seconds
         sleep( 10 );
         
     BUGS
-        The current implementation simply uses the dos.library function
-        Delay() to sleep, and cannot be interrupted by incoming signals.
-        This shouldn't be of any importance, since AROS doesn't have
-        POSIX style signaling yet (but when it is implemented, this
-        function needs to be changed).
 
     SEE ALSO
 
@@ -46,7 +44,12 @@
 
 ******************************************************************************/
 {
-    Delay( seconds * 50 );
-    
-    return 0;
+    struct timespec req, rem;
+
+    req.tv_sec = seconds;
+    req.tv_nsec = 0;
+    if (nanosleep(&req, &rem) == 0)
+        return 0;
+    /* interrupted by a handler: the seconds left, rounded up */
+    return (unsigned int)rem.tv_sec + (rem.tv_nsec ? 1 : 0);
 } /* sleep */

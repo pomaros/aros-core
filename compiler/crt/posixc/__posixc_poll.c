@@ -22,9 +22,11 @@
     - anything else (files, NIL:, directories) is always ready, as on
       every POSIX system.
 
-    A POSIX signal ends the wait with EINTR: posixc delivers SIGINT as the
-    Exec break signal (see sigsuspend()), which the wait takes as a caller
-    signal while SIGINT is not blocked.
+    The wait includes the wake signal of POSIX signals (__posixc_signal.h).
+    One that arrives lets go of the descriptors, is delivered under the
+    wait's mask (ppoll(), pselect()), and ends the wait with EINTR when a
+    handler ran and no descriptor was ready; a signal with no handler to run
+    (ignored) resumes the wait for the time left.
 */
 
 #include <proto/exec.h>
@@ -40,6 +42,8 @@
 #include <poll.h>
 #include <signal.h>
 #include <string.h>
+#include <time.h>
+#include <fcntl.h>
 
 #include "__posixc_intbase.h"
 #include "__fdesc.h"
@@ -171,16 +175,46 @@ static UWORD nval_poll(APTR data, LONG fd, UWORD events, struct fd_poll_arm *arm
     return POLLNVAL;
 }
 
-int __posixc_wait(struct pollfd *fds, nfds_t nfds, const struct timeval *timeout,
-                  const sigset_t *mask)
+/* What is left of a relative timeout started at start. */
+static void timeout_left(const struct timeval *timeout, const struct timespec *start,
+                         struct timeval *left)
+{
+    struct timespec now;
+    LONG secs, usecs;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    secs = timeout->tv_sec - (now.tv_sec - start->tv_sec);
+    usecs = timeout->tv_usec - (now.tv_nsec - start->tv_nsec) / 1000;
+    while (usecs < 0)
+    {
+        usecs += 1000000;
+        secs--;
+    }
+    while (usecs >= 1000000)
+    {
+        usecs -= 1000000;
+        secs++;
+    }
+    if (secs < 0)
+        secs = usecs = 0;
+    left->tv_sec = secs;
+    left->tv_usec = usecs;
+}
+
+static int wait_fds(struct pollfd *fds, nfds_t nfds, const struct timeval *timeout,
+                    const sigset_t *mask, int *sigflags)
 {
     struct PosixCIntBase *PosixCBase = __cwd_runtime_base();
     struct fd_pollsource stack_sources[POLL_STACK_ENTRIES], *sources = stack_sources;
     struct Library *FDBase;
+    struct timespec start;
+    struct timeval left;
+    const struct timeval *wait_for = timeout;
     sigset_t saved;
     ULONG signals;
     LONG ready = 0, error = 0;
     nfds_t i, admitted = 0;
+    BOOL interrupted = FALSE;
 
     if (nfds > FD_POLL_MAX)
     {
@@ -208,77 +242,147 @@ int __posixc_wait(struct pollfd *fds, nfds_t nfds, const struct timeval *timeout
             return -1;
         }
     }
-    for (admitted = 0; admitted < nfds; admitted++)
+    if (timeout)
+        clock_gettime(CLOCK_MONOTONIC, &start);
+    /* ppoll(), pselect(): the wait and the handlers it runs use mask */
+    if (mask)
     {
-        struct fd_pollsource *s = &sources[admitted];
-        int admission;
-        fcb *file;
-
-        s->fd_Fd = fds[admitted].fd;
-        s->fd_Events = (UWORD)fds[admitted].events;
-        s->fd_Revents = 0;
-        s->fd_Poll = NULL;
-        s->fd_Object = NULL;
-        if (s->fd_Fd < 0)
-            continue;
-        file = __holdfcb(s->fd_Fd, &admission);
-        if (file)
-        {
-            s->fd_Poll = fcb_poll;
-            s->fd_Object = file;
-        }
-        else if (admission)
-        {
-            error = admission;
-            break;
-        }
-        else if (FD_GetOwner(s->fd_Fd) == FD_OWNER_POSIXC)
-            /* another program's descriptor: not one of ours */
-            s->fd_Poll = nval_poll;
+        saved = PosixCBase->sigmask;
+        PosixCBase->sigmask = *mask;
     }
 
-    if (!error)
+    for (;;)
     {
-        if (mask)
+        BOOL deliver = FALSE, woke = FALSE;
+        int delivered;
+
+        for (admitted = 0; admitted < nfds; admitted++)
         {
-            saved = PosixCBase->sigmask;
-            PosixCBase->sigmask = *mask;
+            struct fd_pollsource *s = &sources[admitted];
+            int admission;
+            fcb *file;
+
+            s->fd_Fd = fds[admitted].fd;
+            s->fd_Events = (UWORD)fds[admitted].events;
+            s->fd_Revents = 0;
+            s->fd_Poll = NULL;
+            s->fd_Object = NULL;
+            if (s->fd_Fd < 0)
+                continue;
+            file = __holdfcb(s->fd_Fd, &admission);
+            if (file)
+            {
+                s->fd_Poll = fcb_poll;
+                s->fd_Object = file;
+            }
+            else if (admission)
+            {
+                error = admission;
+                break;
+            }
+            else if (FD_GetOwner(s->fd_Fd) == FD_OWNER_POSIXC)
+                /* another program's descriptor: not one of ours */
+                s->fd_Poll = nval_poll;
         }
-        signals = sigismember(&PosixCBase->sigmask, SIGINT) ? 0 : SIGBREAKF_CTRL_C;
-        error = FD_Poll(sources, nfds, timeout, &signals, &ready);
+
         if (!error)
         {
-            for (i = 0; i < nfds; i++)
-                fds[i].revents = (short)sources[i].fd_Revents;
-            if (signals & SIGBREAKF_CTRL_C)
+            /* a signal pending under the wait's mask ends it at once */
+            deliver = __posixc_sig_ready(0);
+            if (!deliver)
             {
-                if (ready == 0)
+                signals = __posixc_sig_member() ? __POSIXC_SIGWAKE : 0;
+                error = FD_Poll(sources, nfds, wait_for, &signals, &ready);
+                if (!error)
                 {
-                    /* as sigsuspend(): under the wait's mask */
-                    raise(SIGINT);
-                    error = EINTR;
+                    for (i = 0; i < nfds; i++)
+                        fds[i].revents = (short)sources[i].fd_Revents;
+                    woke = (signals & __POSIXC_SIGWAKE) != 0;
+                    deliver = woke && __posixc_sig_ready(signals);
                 }
-                else
-                    /* the descriptors win; the break stays for the next call */
-                    SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
             }
+            else
+                ready = 0;
         }
-        if (mask)
-            PosixCBase->sigmask = saved;
+
+        for (i = 0; i < admitted; i++)
+            if (sources[i].fd_Poll == fcb_poll)
+                __releasefcb(sources[i].fd_Object);
+
+        /* A wake with nothing to deliver (a signal the mask blocks, an
+           ignored one) resumes the wait. */
+        if (error || (!deliver && !(woke && ready == 0)))
+            break;
+        if (!deliver)
+        {
+            if (timeout)
+            {
+                timeout_left(timeout, &start, &left);
+                wait_for = &left;
+            }
+            continue;
+        }
+        /* Nothing held now: handlers run, the default action may end the
+           process here. A handler ends the wait (poll() and select() are
+           not restarted by SA_RESTART); descriptors that were ready win. */
+        delivered = __posixc_sig_deliver();
+        *sigflags |= delivered;
+        if (delivered & __POSIXC_SIG_HANDLED)
+        {
+            if (ready == 0)
+                interrupted = TRUE;
+            break;
+        }
+        if (ready > 0)
+            break;
+        if (timeout)
+        {
+            timeout_left(timeout, &start, &left);
+            wait_for = &left;
+        }
     }
 
-    for (i = 0; i < admitted; i++)
-        if (sources[i].fd_Poll == fcb_poll)
-            __releasefcb(sources[i].fd_Object);
+    if (mask)
+        PosixCBase->sigmask = saved;
+    __posixc_sig_settle();
     if (sources != stack_sources)
         FreeVec(sources);
     CloseLibrary(FDBase);
+    if (interrupted)
+        error = EINTR;
     if (error)
     {
         errno = error;
         return -1;
     }
     return ready;
+}
+
+int __posixc_wait(struct pollfd *fds, nfds_t nfds, const struct timeval *timeout,
+                  const sigset_t *mask)
+{
+    int sigflags = 0;
+
+    return wait_fds(fds, nfds, timeout, mask, &sigflags);
+}
+
+BOOL __fcb_blocks(fcb *file)
+{
+    if ((file->flags & O_NONBLOCK) || (file->privflags & _FCB_ISDIR) ||
+        !file->handle || file->pidfd)
+        return FALSE;
+    return fcb_kind(file) == _FCB_POLL_HANDLER;
+}
+
+int __posixc_io_wait(int fd, short events, int *sigflags)
+{
+    struct pollfd p;
+
+    p.fd = fd;
+    p.events = events;
+    p.revents = 0;
+    *sigflags = 0;
+    return wait_fds(&p, 1, NULL, NULL, sigflags);
 }
 
 int __posixc_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,

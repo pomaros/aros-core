@@ -13,6 +13,8 @@
 
 #include <signal.h>
 
+#include "__posixc_intbase.h"
+
         int sigpending (
 
 /*  SYNOPSIS */
@@ -28,8 +30,8 @@
         0 on success, -1 on error with errno set.
 
     NOTES
-        Since AROS does not deliver asynchronous signals, the pending
-        set is always empty.
+        The set holds the signals sent to the process or to the calling
+        thread that the calling thread blocks.
 
     EXAMPLE
 
@@ -48,8 +50,6 @@
         return -1;
     }
 
-    /* No asynchronous signal delivery on AROS, so nothing is pending */
-    memset(set, 0, sizeof(sigset_t));
+    return __posixc_sig_pending(set);
 
-    return 0;
 } /* sigpending */

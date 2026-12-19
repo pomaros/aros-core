@@ -37,7 +37,7 @@
 {
     if (NULL != set) {
         unsigned int i = (signum >> 5);
-        if (0 != (set->__val[i] & (signum & 0x1f)))
+        if (0 != (set->__val[i] & (1U << (signum & 0x1f))))
             return 1;
         return 0;
     }

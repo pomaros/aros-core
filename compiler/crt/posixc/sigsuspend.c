@@ -36,10 +36,10 @@
         after a signal handler) or EFAULT (bad pointer).
 
     NOTES
-        AROS has no asynchronous POSIX signal delivery. To still provide a
-        genuine suspend (rather than returning immediately), this blocks on
-        the task's CTRL-C break signal and translates a received break into
-        SIGINT when SIGINT is not blocked by the temporary mask.
+        Returns once a handler has run in the calling thread. A signal
+        whose default action ends the process ends it here; ignored
+        signals do not end the wait. A CTRL-C typed in the program's Shell
+        is SIGINT.
 
     EXAMPLE
 
@@ -68,27 +68,27 @@
         return -1;
     }
 
-    /* Atomically install the temporary signal mask. */
-    memcpy(&oldmask, &PosixCBase->sigmask, sizeof(sigset_t));
-    memcpy(&PosixCBase->sigmask, mask, sizeof(sigset_t));
+    /* The temporary mask is in place for the wait and for the handlers. */
+    oldmask = PosixCBase->sigmask;
+    PosixCBase->sigmask = *mask;
 
-    /* Suspend until the task is broken with CTRL-C. Deliver SIGINT (under the
-       temporary mask) when it is not blocked, then return. A CTRL-C always
-       ends the wait so the call can never hang indefinitely. */
-    for (;;)
+    if (!PosixCBase->sigthread.proc)
+        /* Not part of a process: only a break can end the wait. */
+        Wait(SIGBREAKF_CTRL_C);
+    else
     {
-        ULONG sigs = Wait(SIGBREAKF_CTRL_C);
-
-        if (sigs & SIGBREAKF_CTRL_C)
+        for (;;)
         {
-            if (!sigismember(&PosixCBase->sigmask, SIGINT))
-                raise(SIGINT);
-            break;
+            BOOL ready = __posixc_sig_ready(0);
+
+            if (!ready)
+                __posixc_sig_wait(0, &ready);
+            if (ready && (__posixc_sig_deliver() & __POSIXC_SIG_HANDLED))
+                break;
         }
     }
 
-    /* Restore the previous mask before returning. */
-    memcpy(&PosixCBase->sigmask, &oldmask, sizeof(sigset_t));
+    PosixCBase->sigmask = oldmask;
 
     /* sigsuspend always returns -1 with EINTR */
     errno = EINTR;

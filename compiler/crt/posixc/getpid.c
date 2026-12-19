@@ -28,6 +28,8 @@
         The process ID of the calling process.
 
     NOTES
+        The id is the Exec task id (et_UniqueID) of the task that runs the
+        program; its pthread workers answer the same id.
 
     EXAMPLE
 
@@ -49,7 +51,9 @@
         et = GetETask(udata->child);
     }
     else
-        et = GetETask(FindTask(NULL));
+        /* Every thread of the process answers the id of the task that
+           runs its program, which kill() takes. */
+        return __posixc_sig_pid();
     assert(et);
     return (pid_t) et->et_UniqueID;
 } /* getpid */

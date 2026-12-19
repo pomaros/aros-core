@@ -69,7 +69,7 @@ static int write_all(int fd, const char *data, size_t length)
 }
 
 static volatile sig_atomic_t interrupted;
-static void on_sigint(int sig)
+static void on_signal(int sig)
 {
     (void)sig;
     interrupted = 1;
@@ -127,10 +127,11 @@ static int child(int argc, char **argv)
     }
     if (!strcmp(mode, "child-break"))
     {
-        /* Report readiness, then wait for the break kill() sends. */
+        /* Report readiness, then wait for the SIGTERM kill() sends: its
+           handler ends sigsuspend(). */
         sigset_t none;
 
-        signal(SIGINT, on_sigint);
+        signal(SIGTERM, on_signal);
         sigemptyset(&none);
         if (write_all(STDOUT_FILENO, "ready\n", 6))
             return 99;

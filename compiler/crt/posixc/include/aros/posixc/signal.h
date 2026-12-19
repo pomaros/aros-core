@@ -152,6 +152,23 @@ int	sigsuspend(const sigset_t *);
 /* NOTIMPL int	sigwait(const sigset_t *, int *); */
 /* NOTIMPL int	sigwaitinfo(const sigset_t *, siginfo_t *); */
 
+/* AROS: POSIX signals reach a thread only where it waits. A blocking call
+   of another library (pthread) waits with __posixc_signal_wait(), lets go
+   of everything it holds when a POSIX signal is ready, then delivers it:
+   handlers run there, and the default action may end the process there
+   without returning. The wake is the break signal (SIGBREAKF_CTRL_C). */
+#define __POSIXC_SIGNAL_WAKE	(1UL << 12)	/* SIGBREAKF_CTRL_C */
+#define __POSIXC_SIGNAL_HANDLED	1	/* deliver(): a handler ran */
+#define __POSIXC_SIGNAL_NORESTART	2	/* one without SA_RESTART */
+/* Deliver what is pending; returns __POSIXC_SIGNAL_* flags. Call it with
+   nothing held. */
+int	__posixc_signal_deliver(void);
+/* Wait() for signals (Exec signals) or a POSIX signal: returns the
+   received ones among signals; *ready tells whether
+   __posixc_signal_deliver() has work. With the wake among signals, any
+   break ends the wait. */
+unsigned int	__posixc_signal_wait(unsigned int signals, int *ready);
+
 __END_DECLS
 
 #endif /* _POSIXC_SIGNAL_H_ */

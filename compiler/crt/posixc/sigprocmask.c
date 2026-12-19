@@ -41,8 +41,11 @@
         0 on success, -1 on error with errno set.
 
     NOTES
-        Since AROS does not deliver asynchronous signals the mask only
-        affects what raise() would do if checked.
+        The mask belongs to the calling thread (pthread_sigmask() is the
+        same call). A blocked signal stays pending (sigpending()) until it
+        is unblocked; one that this call unblocks is delivered before it
+        returns. SIGKILL and SIGSTOP cannot be blocked: they are left out
+        silently.
 
     EXAMPLE
 
@@ -55,47 +58,13 @@
 
 ******************************************************************************/
 {
-    struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
-    unsigned int i;
+    int error = __posixc_sig_mask(how, set, oldset);
 
-    if (!PosixCBase)
+    if (error)
     {
-        errno = EINVAL;
+        errno = error;
         return -1;
     }
-
-    /* Return old mask if requested */
-    if (oldset)
-        memcpy(oldset, &PosixCBase->sigmask, sizeof(sigset_t));
-
-    if (set)
-    {
-        switch (how)
-        {
-        case SIG_BLOCK:
-            /* OR in the new set */
-            for (i = 0; i < _SIG_WORDS; i++)
-                PosixCBase->sigmask.__val[i] |= set->__val[i];
-            break;
-
-        case SIG_UNBLOCK:
-            /* AND out the new set */
-            for (i = 0; i < _SIG_WORDS; i++)
-                PosixCBase->sigmask.__val[i] &= ~set->__val[i];
-            break;
-
-        case SIG_SETMASK:
-            /* Replace entirely */
-            memcpy(&PosixCBase->sigmask, set, sizeof(sigset_t));
-            break;
-
-        default:
-            errno = EINVAL;
-            return -1;
-        }
-    }
-
     return 0;
 } /* sigprocmask */
 

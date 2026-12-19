@@ -35,6 +35,7 @@
 #include "__exec.h"
 #include "__fdesc.h"
 #include "__posixc_children.h"
+#include "__posixc_signal.h"
 #include "__spawn.h"
 
 /* Lives on the caller's stack until the child has reported. */
@@ -190,6 +191,7 @@ static LONG spawn_launcher(void)
     int error;
     APTR exec_id = NULL;
     LONG ret;
+    int status;
 
     /* A child of a thread gets the program's Shell path. It takes the
        caller's copy before reporting; until then the caller owns it. */
@@ -258,11 +260,14 @@ static LONG spawn_launcher(void)
         /* not reached: the program's exit jumps back to exitjmp */
     }
     ret = exec_error;
+    /* A program a signal ended left its wait status in this Task. */
+    if (!__posixc_sig_exitstatus(GetETask(self), &status, TRUE))
+        status = __posixc_exit_status(ret);
 
     /* Close this Task's descriptors before the exit is published, so a
        parent that waited sees end of file on pipes the child held. */
     close_bases(PosixCBase);
-    __posixc_children_exit(children, child, ret);
+    __posixc_children_exit(children, child, status);
     return ret;
 }
 

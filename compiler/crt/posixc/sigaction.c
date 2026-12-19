@@ -9,7 +9,7 @@
 #include <errno.h>
 
 /* Access stdc internals for signal_func_data */
-#include "../stdc/__signal.h"
+#include "__posixc_signal.h"
 
 /*****************************************************************************
 
@@ -36,9 +36,20 @@
         0 on success, -1 on error with errno set.
 
     NOTES
-        Supported sa_flags: SA_SIGINFO, SA_RESETHAND, SA_NODEFER, SA_RESTART.
-        SA_ONSTACK, SA_NOCLDSTOP, SA_NOCLDWAIT are accepted but have no
-        effect since AROS does not deliver asynchronous signals.
+        The action belongs to the process: all its threads share it, and
+        it applies to signals sent by raise(), by kill() from this or any
+        other program, and to a CTRL-C typed in the program's Shell
+        (SIGINT). Handlers run at delivery points (see kill()), in a thread
+        that does not block the signal, with sa_mask and the signal itself
+        (unless SA_NODEFER) added to that thread's mask.
+
+        Supported sa_flags: SA_SIGINFO (si_signo, si_code SI_USER, si_pid of
+        the sender; no machine context), SA_RESETHAND, SA_NODEFER and
+        SA_RESTART (read(), write() and waitpid() restart after the handler
+        instead of failing with EINTR). SA_ONSTACK, SA_NOCLDSTOP and
+        SA_NOCLDWAIT are accepted and have no effect. Setting SIG_IGN
+        discards the signal where it is pending. SIGKILL and SIGSTOP cannot
+        be changed (EINVAL).
 
     EXAMPLE
 
@@ -53,58 +64,13 @@
 
 ******************************************************************************/
 {
-    struct signal_func_data *sigfuncdata;
+    int error = __posixc_sig_action(signum, act, oldact);
 
-    /* Validate signal number */
-    if (signum < 1 || signum == SIGKILL || signum == SIGSTOP)
+    if (error)
     {
-        errno = EINVAL;
+        errno = error;
         return -1;
     }
-
-    sigfuncdata = __stdc_sig_getfuncdata(signum);
-    if (!sigfuncdata)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-
-    /* Return old action if requested */
-    if (oldact)
-    {
-        memset(oldact, 0, sizeof(struct sigaction));
-        if (sigfuncdata->sa_flags & SA_SIGINFO)
-        {
-            oldact->sa_sigaction =
-                (void (*)(int, siginfo_t *, void *))sigfuncdata->sigaction_func;
-            oldact->sa_flags = sigfuncdata->sa_flags;
-        }
-        else
-        {
-            oldact->sa_handler = sigfuncdata->sigfunc;
-            oldact->sa_flags = sigfuncdata->sa_flags;
-        }
-        memcpy(&oldact->sa_mask, &sigfuncdata->sa_mask, sizeof(sigset_t));
-    }
-
-    /* Install new action if provided */
-    if (act)
-    {
-        sigfuncdata->sa_flags = act->sa_flags;
-        memcpy(&sigfuncdata->sa_mask, &act->sa_mask, sizeof(sigset_t));
-
-        if (act->sa_flags & SA_SIGINFO)
-        {
-            sigfuncdata->sigaction_func =
-                (void (*)(int, void *, void *))act->sa_sigaction;
-            sigfuncdata->sigfunc = (void *)act->sa_sigaction;
-        }
-        else
-        {
-            sigfuncdata->sigfunc = act->sa_handler;
-            sigfuncdata->sigaction_func = NULL;
-        }
-    }
-
     return 0;
+
 } /* sigaction */

@@ -70,12 +70,12 @@ void __posixc_children_add(struct __posixc_children *children,
 }
 
 void __posixc_children_exit(struct __posixc_children *children,
-    struct __posixc_child *child, LONG code)
+    struct __posixc_child *child, int status)
 {
     struct __posixc_child_waiter *waiter;
 
     ObtainSemaphore(&children->lock);
-    child->code = code;
+    child->status = status;
     child->task = NULL;
     child->exited = TRUE;
     ForeachNode(&children->waiters, waiter)
@@ -103,7 +103,7 @@ static struct __posixc_child *find(struct __posixc_children *children,
     return NULL;
 }
 
-pid_t __posixc_children_wait(pid_t pid, int *status, ULONG also,
+pid_t __posixc_children_wait(pid_t pid, int *status, ULONG *also,
     BOOL block, BOOL *running)
 {
     struct __posixc_children *children = __posixc_children_get(FALSE);
@@ -135,17 +135,25 @@ pid_t __posixc_children_wait(pid_t pid, int *status, ULONG also,
     if (child)
     {
         if (status)
-            *status = __posixc_exit_status(child->code);
+            *status = child->status;
         result = child->pid;
         FreeVec(child);
     }
     else if (*running && block)
     {
         /* Without a free signal bit, poll rather than fail the wait. */
+        ULONG extra = also ? *also : 0;
+        ULONG received;
+
         if (waiter.mask)
-            Wait(waiter.mask | also);
+            received = Wait(waiter.mask | extra);
         else
+        {
             Delay(1);
+            received = SetSignal(0, extra) & extra;
+        }
+        if (also)
+            *also = received & extra;
         if (waiter.mask)
         {
             ObtainSemaphore(&children->lock);

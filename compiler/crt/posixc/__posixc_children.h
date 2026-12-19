@@ -22,7 +22,7 @@ struct __posixc_child {
     pid_t pid;
     struct Task *task;
     BOOL exited;
-    LONG code; /* the program's return code, valid once exited */
+    int status; /* the program's wait status, valid once exited */
 };
 
 struct __posixc_children {
@@ -49,17 +49,18 @@ void __posixc_children_release_namespace(struct __fd_namespace *space);
 /* Parent: publish a child whose program is about to run. */
 void __posixc_children_add(struct __posixc_children *children,
     struct __posixc_child *child);
-/* Child Task, as its last use of the record: store the return code, wake
+/* Child Task, as its last use of the record: store the wait status, wake
  * the waiters, then drop the child's reference to the list. Uses Exec only,
  * so it may run after the child closed its own C library bases. */
 void __posixc_children_exit(struct __posixc_children *children,
-    struct __posixc_child *child, LONG code);
+    struct __posixc_child *child, int status);
 
 /* waitpid() for spawned children, one pass. Returns the pid reaped, else 0;
  * *running tells whether a matching child is still running. With block, a
  * pass that finds only running children waits once for any child to exit
- * or for a signal in also, then returns 0 for the caller to look again. */
-pid_t __posixc_children_wait(pid_t pid, int *status, ULONG also,
+ * or for a signal in *also, then returns 0 for the caller to look again;
+ * *also is then the signals of the wait that came among them. */
+pid_t __posixc_children_wait(pid_t pid, int *status, ULONG *also,
     BOOL block, BOOL *running);
 /* kill() for spawned children: TRUE when pid is one of them (signalled when
  * still running, a zombie otherwise). */

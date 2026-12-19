@@ -25,6 +25,8 @@
 #include <aros/types/sigset_t.h>
 #include <pwd.h>
 
+#include "__posixc_signal.h"
+
 /* Some private structs */
 struct __random_state;
 struct __env_item;
@@ -137,6 +139,9 @@ struct PosixCIntBase {
     mbstate_t mbs_wcsnrtombs;
 
     size_t upath_size;
+
+    /* __posixc_signal.c: this thread in its process, at the end likewise */
+    struct __posixc_sigthread sigthread;
 };
 
 /* Select the calling Task's live runtime binding, including nested opens. */
