@@ -1,0 +1,17 @@
+# Copyright (C) 2026, John KNIPPER <code@jkn.me>.
+# Distributed under the AROS Public License 1.1.
+
+include $(SRCDIR)/config/aros.cfg
+
+#MM- workbench-fs-complete : workbench-fs-pty
+
+# No C library: the line discipline must not become memcpy()/memset() calls.
+USER_CFLAGS := -fno-builtin
+USER_LDFLAGS := -static
+
+%build_prog mmake=workbench-fs-pty \
+	progname=pty-handler targetdir=$(AROS_FS) \
+	files="pty-handler ptyld" \
+	usestartup=no
+
+%common
