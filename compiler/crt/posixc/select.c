@@ -53,9 +53,13 @@
 
 ******************************************************************************/
 {
-    if (timeout && (timeout->tv_usec < 0 || timeout->tv_sec > 100000000))
+    /* tv_sec is unsigned here (AROS shares the structure with timer.device);
+       a POSIX program's negative seconds arrive as a huge count, which must
+       be refused, not taken for an endless wait. */
+    if (timeout && (timeout->tv_usec < 0 || (int)timeout->tv_sec < 0
+                    || timeout->tv_sec > 100000000))
     {
-        if (timeout->tv_usec < 0)
+        if (timeout->tv_usec < 0 || (int)timeout->tv_sec < 0)
         {
             errno = EINVAL;
             return -1;
