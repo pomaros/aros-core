@@ -16,6 +16,7 @@
 #include <exec/interrupts.h>
 #include <exec/tasks.h>
 #include <devices/timer.h>
+#include <resources/task_refusal.h>
 
 #include <exec_platform.h>
 
@@ -99,6 +100,9 @@ struct IntETask
     UBYTE               iet_FrozenState;        /* tc_State before FreezeTasks() stopped it  */
     UBYTE               iet_FreezeFlags;        /* IETF_FREEZE_*                             */
     UBYTE               iet_WaitArmed;          /* in Wait(), between its test and its return */
+    UBYTE               iet_RefusalCount;       /* entries of iet_Refusal in use             */
+    UBYTE               iet_RefusalNext;        /* where the next refusal goes               */
+    struct TaskRefusal  iet_Refusal[TASK_REFUSAL_COUNT]; /* what the system last refused this task */
 #ifdef DEBUG_ETASK
     STRPTR              iet_Me;
 #endif

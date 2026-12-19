@@ -17,7 +17,7 @@ PRIV_EXEC_INCLUDES = \
     $(TARGET_KERNEL_INCLUDES) \
     -I$(SRCDIR)/rom/kernel
 
-INCLUDE_FILES := task.h task_rt.h
+INCLUDE_FILES := task.h task_rt.h task_refusal.h
 
 USER_CPPFLAGS := \
                -DUSE_EXEC_DEBUG
@@ -57,7 +57,10 @@ TASKRES_FUNCS :=             \
         SetTaskAffinity      \
         TaskStopHookControl \
         NotifyTaskStopped   \
-        TaskResourceControl
+        TaskResourceControl \
+        NoteTaskRefusal     \
+        ReadTaskRefusals    \
+        DescribeTaskRefusal
 
 TASKRES_FILES :=             \
         task_init            \

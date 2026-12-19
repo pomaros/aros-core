@@ -31,6 +31,7 @@
 #include "exec_util.h"
 #include "memory.h"
 #include "mungwall.h"
+#include "refusal.h"
 
 /*****************************************************************************
 
@@ -123,6 +124,36 @@
         struct Process *process = (struct Process *)GET_THIS_TASK;
         if (process && process->pr_Task.tc_Node.ln_Type == NT_PROCESS)
             process->pr_Result2 = ERROR_NO_FREE_STORE;
+
+        /* Keep the reason for whoever started this task (resources/task_refusal.h). */
+        if (process)
+        {
+            struct TaskRefusal refusal;
+            struct MemHeader *mh;
+            ULONG wanted = requirements & MEMF_PHYSICAL_MASK;
+            BOOL possible = FALSE;
+
+            /* Does any memory of this machine carry the attributes asked for? */
+            MEM_LOCK_SHARED;
+            ForeachNode(&SysBase->MemList, mh)
+            {
+                if (!(wanted & ~mh->mh_Attributes))
+                {
+                    possible = TRUE;
+                    break;
+                }
+            }
+            MEM_UNLOCK;
+
+            refusal.tr_Kind = TRK_MEMORY;
+            refusal.tr_Repeat = 0;
+            refusal.tr_Code = 0;
+            refusal.tr_Flags = possible ? 0 : TRF_IMPOSSIBLE;
+            refusal.tr_Arg1 = origSize;
+            refusal.tr_Arg2 = wanted;
+            refusal.tr_Name[0] = 0;
+            refusal_Note(&process->pr_Task, &refusal);
+        }
     }
 
     D(
