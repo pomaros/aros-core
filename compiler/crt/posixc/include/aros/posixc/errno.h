@@ -57,7 +57,7 @@
 #define	EADDRINUSE	48		/* Address already in use */
 #define	EADDRNOTAVAIL	49		/* Can't assign requested address */
 #define	EAFNOSUPPORT	47		/* Address family not supported by protocol family */
-#define	EAGAIN		35		/* Resource temporarily unavailable */
+/* EAGAIN is in <aros/stdc/errno.h>: DOS errors convert to it */
 #define	EALREADY	37		/* Operation already in progress */
 #define	EBADF		9		/* Bad file descriptor */
 #define EBADMSG		88		/* Bad or Corrupt message */

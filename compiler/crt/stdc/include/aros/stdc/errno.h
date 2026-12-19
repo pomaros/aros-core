@@ -69,6 +69,7 @@
 #define	ENOMEM		12		/* Cannot allocate memory */
 #define	ENOTDIR		20		/* Not a directory */
 #define	EXDEV		18		/* Cross-device link */
+#define	EAGAIN		35		/* Resource temporarily unavailable */
 
 /* MAX_ERRNO is currently used by ioerr2errno conversion
    To keep backwards compatibility it's value should not change
