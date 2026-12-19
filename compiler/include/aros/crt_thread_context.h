@@ -183,7 +183,7 @@ static inline struct CRTThreadContexts *CRTThreadContextsGet(BOOL create)
     if (reg || !create)
         return reg;
 
-    candidate = AllocMem(sizeof(*candidate), MEMF_PUBLIC | MEMF_CLEAR);
+    candidate = (struct CRTThreadContexts *)AllocMem(sizeof(*candidate), MEMF_PUBLIC | MEMF_CLEAR);
     if (!candidate)
         return NULL;
     InitSemaphore(&candidate->tc_Sem);

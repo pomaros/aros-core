@@ -3,11 +3,13 @@
     Copyright (C) 2026 John KNIPPER.
 */
 
+#include <errno.h>
 #include <string.h>
 #include <proto/exec.h>
 #include <aros/types/sigaction_s.h>
 
 #include "__signal.h"
+#include "__sigprovider.h"
 
 /*****************************************************************************
 
@@ -30,6 +32,14 @@
         -1: error calling handler, errno will be set.
 
     NOTES
+        In a program that uses posixc.library (a process of the POSIX
+        runtime, see aros/crt_signals.h) the signal is sent to the calling
+        thread like one sent by kill(): it waits while the thread blocks it
+        (sigprocmask()), the handler set by signal() or sigaction() runs
+        before raise() returns, and a signal whose action is the default
+        one ends the process (SIGCHLD, SIGURG, SIGWINCH and SIGCONT are
+        ignored). What follows describes other programs.
+
         The behavior of raise() follows the BSD semantics.
         For each signal the system keeps track of a signal handler is already
         being called.
@@ -55,8 +65,26 @@
 
 ******************************************************************************/
 {
-    struct signal_func_data *sigfuncdata = __stdc_sig_getfuncdata(signum);
+    const struct CRTSignalProvider *provider;
+    APTR process = __stdc_sigprocess(&provider);
+    struct signal_func_data *sigfuncdata;
 
+    /* In a process of the POSIX runtime the signal goes to the calling
+       thread through the same delivery as one sent by kill(): the
+       thread's mask, the process's actions and default actions apply. */
+    if (process)
+    {
+        int error = provider->sp_Raise(process, signum);
+
+        if (error)
+        {
+            errno = error;
+            return -1;
+        }
+        return 0;
+    }
+
+    sigfuncdata = __stdc_sig_getfuncdata(signum);
     if (!sigfuncdata)
         return -1;
 

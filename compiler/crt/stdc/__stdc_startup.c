@@ -16,6 +16,7 @@
 #include "__stdc_intbase.h"
 #include "__exitfunc.h"
 #include "debug.h"
+#include "__sigprovider.h"
 
 /*****************************************************************************
 
@@ -115,6 +116,15 @@
 
     if (!(StdCBase->flags & ABNORMAL_EXIT))
         __callexitfuncs();
+
+    /* The program is over: the other threads of its process stop. */
+    {
+        const struct CRTSignalProvider *provider;
+        APTR process = __stdc_sigprocess(&provider);
+
+        if (process)
+            provider->sp_ProgramEnd(process);
+    }
 }
 
 /*****************************************************************************
@@ -286,13 +296,23 @@
        __stdc_set_taskexit(), otherwise it is parked for good. */
     if (StdCBase->startup_task && FindTask(NULL) != StdCBase->startup_task)
     {
-        struct Task *me = FindTask(NULL);
+        const struct CRTSignalProvider *provider;
+        APTR process = __stdc_sigprocess(&provider);
 
-        kprintf("[%s] %s(%d) called by task '%s', not the program's task '%s': signalling that to break\n",
-            STDCNAME, normal ? "exit" : "abort", retcode,
-            me->tc_Node.ln_Name ? me->tc_Node.ln_Name : "",
-            StdCBase->startup_task->tc_Node.ln_Name ? StdCBase->startup_task->tc_Node.ln_Name : "");
-        Signal(StdCBase->startup_task, SIGBREAKF_CTRL_C);
+        if (process)
+            /* The process ends through the program's task, which runs the
+               exit functions (normal) on its own stack. */
+            provider->sp_Exit(process, normal, retcode);
+        else
+        {
+            struct Task *me = FindTask(NULL);
+
+            kprintf("[%s] %s(%d) called by task '%s', not the program's task '%s': signalling that to break\n",
+                STDCNAME, normal ? "exit" : "abort", retcode,
+                me->tc_Node.ln_Name ? me->tc_Node.ln_Name : "",
+                StdCBase->startup_task->tc_Node.ln_Name ? StdCBase->startup_task->tc_Node.ln_Name : "");
+            Signal(StdCBase->startup_task, SIGBREAKF_CTRL_C);
+        }
         if (StdCBase->taskexit)
             StdCBase->taskexit(retcode);
         for (;;)
@@ -352,4 +372,13 @@
         (struct StdCIntBase *)__aros_getbase_StdCBase();
 
     StdCBase->taskexit = taskexit;
+
+    /* The process's threads end the same way when a signal ends it. */
+    {
+        const struct CRTSignalProvider *provider;
+        APTR process = __stdc_sigprocess(&provider);
+
+        if (process)
+            provider->sp_SetThreadExit(process, taskexit);
+    }
 }
