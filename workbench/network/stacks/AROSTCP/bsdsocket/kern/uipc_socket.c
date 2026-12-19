@@ -236,6 +236,17 @@ register struct socket *so;
             panic("sofree dq");
         so->so_head = 0;
     }
+    /*
+     * A select or poll still queued on the send buffer must be let go
+     * before the socket is freed: unselect() writes through the chain.
+     * sorflush() does it for the receive buffer (socantrcvmore()).
+     */
+    SOCKBUF_LOCK(&so->so_snd);
+    if(so->so_snd.sb_flags & SB_SEL) {
+        so->so_snd.sb_flags &= ~SB_SEL;
+        selwakeup(&so->so_snd.sb_sel);
+    }
+    SOCKBUF_UNLOCK(&so->so_snd);
     sbrelease(&so->so_snd);
     sorflush(so);
     so->so_proto->pr_domain->dom_refs--;

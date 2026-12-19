@@ -14,8 +14,12 @@ LONG native_getsockopt(LONG,LONG,LONG,caddr_t,ULONG *,struct SocketBase *);
 LONG native_getsockname(LONG,caddr_t,ULONG *,struct SocketBase *);
 LONG native_getpeername(LONG,caddr_t,ULONG *,struct SocketBase *);
 LONG native_recvfrom(LONG,caddr_t,LONG,LONG,caddr_t,LONG *,struct SocketBase *);
-/* Internal shared wait engine: the scan runs under syscall exclusion. */
-struct SocketWaiter;
-typedef int (*native_poll_scan_fn)(struct SocketWaiter *, APTR, int *, int *);
-LONG __WaitNativePoll(ULONG, struct timeval *, struct SocketBase *, native_poll_scan_fn, APTR);
+/* Descriptor readiness over the selection engine (amiga_generic.c). The
+   caller is inside the fence; state is read at splnet. */
+struct socket;
+struct newselbuf;
+struct Task;
+struct newselbuf *socket_poll_arm(struct socket *, struct Task *, ULONG);
+void socket_poll_disarm(struct newselbuf *);
+UWORD socket_poll_state(struct socket *, UWORD);
 #endif

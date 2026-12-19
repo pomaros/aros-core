@@ -228,8 +228,38 @@ static LONG native_fcntl(APTR data,LONG fd,LONG cmd,IPTR arg,LONG *error)
     }
     FD_Release(&lease);return *error?-1:result;
 }
+static void native_poll_disarm(struct fd_poll_arm *arm)
+{
+    socket_poll_disarm(arm->fpa_Private[0]);
+}
+/* The caller (FD_Poll) holds a lease: the binding and its socket stay. */
+static UWORD native_poll(APTR data,LONG fd,UWORD events,struct fd_poll_arm *arm)
+{
+    struct socket *so=((struct native_binding *)data)->object->socket;
+    struct newselbuf *sb;
+    UWORD state;
+    spl_t level;
+    (void)fd;
+    syscall_fence_shared();
+    api_semaphore_obtain(TRUE);
+    level=splnet();
+    if (arm) {
+        if ((sb=socket_poll_arm(so,arm->fpa_Task,arm->fpa_Signals))==NULL)
+            arm->fpa_Error=ENOMEM;
+        else {
+            arm->fpa_Private[0]=sb;
+            arm->fpa_Disarm=native_poll_disarm;
+        }
+    }
+    state=socket_poll_state(so,events);
+    splx(level);
+    ReleaseSemaphore(&api_semaphore);
+    ReleaseSemaphore(&syscall_semaphore);
+    return state;
+}
 static const struct fd_hooks native_hooks={FD_HOOKS_VERSION,
-    native_read,native_write,native_close,NULL,native_ioctl,native_fcntl,NULL,native_dup};
+    native_read,native_write,native_close,NULL,native_ioctl,native_fcntl,NULL,native_dup,
+    native_poll};
 
 BOOL native_socket_setup(void)
 {
@@ -253,108 +283,35 @@ BOOL native_socket_withdraw(void)
     return ok;
 }
 
-/* A batch retains every reservation until the common native wait completes.
- * Scan callbacks run as select's do: inside the fence, with the calls' lock
- * to themselves (ObtainSyscallSemaphore()), at splnet; sbselqueue() takes
- * each buffer's own lock. Queueing both socket
- * buffers observes errors/shutdown even when no ordinary events are requested;
- * unrequested data does not turn into a ready result or a retry loop. */
-struct native_poll_state {
-    struct aros_socket_pollfd *fds;
-    struct socket **sockets;
-    ULONG count;
-};
-static int native_poll_scan(struct SocketWaiter *waiter, APTR data,
-                            int *ready, int *items)
-{
-    struct native_poll_state *state = data;
-    ULONG i;
-    spl_t level = splnet();
-    *ready = 0;
-    *items = 0;
-    for (i = 0; i < state->count; i++) {
-        struct aros_socket_pollfd *entry = &state->fds[i];
-        struct socket *so = state->sockets[i];
-        UWORD events = 0;
-        if (!so) {
-            if (entry->revents) (*ready)++;
-            continue;
-        }
-        if (so->so_error) events |= AROS_POLL_ERR; /* Do not consume SO_ERROR. */
-        if (so->so_type == SOCK_STREAM &&
-            (so->so_state & (SS_CANTRCVMORE | SS_CANTSENDMORE)) ==
-                           (SS_CANTRCVMORE | SS_CANTSENDMORE))
-            events |= AROS_POLL_HUP;
-        if ((entry->events & AROS_POLL_IN) &&
-            (soreadable(so) || (so->so_type == SOCK_DGRAM && so->so_rcv.sb_mb)))
-            events |= AROS_POLL_IN;
-        if (!(events & AROS_POLL_HUP) && (entry->events & AROS_POLL_OUT) && sowriteable(so)) events |= AROS_POLL_OUT;
-        if ((entry->events & AROS_POLL_PRI) &&
-            (so->so_oobmark || (so->so_rcv.sb_flags & SB_RCVATMARK))) events |= AROS_POLL_PRI;
-        entry->revents = events;
-        if (events) (*ready)++;
-        sbselqueue(&so->so_rcv, waiter);
-        sbselqueue(&so->so_snd, waiter);
-        *items += 2;
-    }
-    splx(level);
-    return 0;
-}
+/* POLL_BATCH is the common descriptor wait, fd.library FD_Poll(), over the
+ * caller's pollfd array: every owner's descriptors, leased for the call. */
 static LONG native_poll_batch(struct aros_socket_request *request)
 {
     struct aros_socket_pollfd *fds = request->buffer;
-    struct fd_lease *leases = NULL;
-    struct socket **sockets = NULL;
-    struct SocketBase *context = NULL;
-    struct native_poll_state state;
+    struct fd_pollsource *sources = NULL;
     struct timeval timeout;
     ULONG i, count;
-    LONG error = 0, result;
-    BOOL invalid = FALSE;
+    LONG error, ready = 0;
     request->result = -1;
-    if (request->arg1 < -1 || request->length > INT_MAX / 256 ||
+    if (request->arg1 < -1 || request->length > FD_POLL_MAX ||
         (request->length && !fds)) return EINVAL;
+    if (FDBase->lib_Version < 54) return ENOSYS;
     count = request->length;
-    for (i = 0; i < count; i++) fds[i].revents = 0;
     if (count) {
-        leases = AllocVec(count * sizeof(*leases), MEMF_ANY | MEMF_CLEAR);
-        sockets = AllocVec(count * sizeof(*sockets), MEMF_ANY | MEMF_CLEAR);
-        if (!leases || !sockets) { error = ENOMEM; goto done; }
+        sources = AllocVec(count * sizeof(*sources), MEMF_ANY | MEMF_CLEAR);
+        if (!sources) return ENOMEM;
     }
     for (i = 0; i < count; i++) {
-        fd_owner_t owner;
-        if (fds[i].fd < 0) continue;
-        owner = FD_GetOwner(fds[i].fd);
-        if (owner != FD_OWNER_NONE && owner != FD_OWNER_NATIVE_SOCKET) {
-            error = EOPNOTSUPP; goto done;
-        }
-        error = FD_Acquire(fds[i].fd, &leases[i]);
-        if (error == EBADF) {
-            fds[i].revents = AROS_POLL_NVAL;
-            invalid = TRUE; error = 0; continue;
-        }
-        if (error) goto done;
-        if (leases[i].owner != FD_OWNER_NATIVE_SOCKET) { error = EOPNOTSUPP; goto done; }
-        sockets[i] = ((struct native_binding *)leases[i].data)->object->socket;
+        sources[i].fd_Fd = fds[i].fd;
+        sources[i].fd_Events = (UWORD)fds[i].events;
     }
-    context = api_hookbase_open();
-    if (!context) { error = ENOMEM; goto done; }
-    context->dTable = sockets;
-    context->dTableSize = count;
-    state.fds = fds; state.sockets = sockets; state.count = count;
     timeout.tv_sec = request->arg1 < 0 ? 0 : request->arg1 / 1000;
     timeout.tv_usec = request->arg1 < 0 ? 0 : (request->arg1 % 1000) * 1000;
-    if (invalid) timeout.tv_sec = timeout.tv_usec = 0;
-    result = __WaitNativePoll(count, request->arg1 < 0 && !invalid ? NULL : &timeout,
-                             context, native_poll_scan, &state);
-    if (result < 0) error = context->defErrno;
-    else request->result = result;
-    context->dTable = NULL; context->dTableSize = 0;
-    api_hookbase_close(context);
-done:
-    if (leases) for (i = 0; i < count; i++)
-        if (leases[i].private_record) FD_Release(&leases[i]);
-    FreeVec(sockets); FreeVec(leases);
+    error = FD_Poll(sources, count, request->arg1 < 0 ? NULL : &timeout, NULL, &ready);
+    for (i = 0; i < count; i++)
+        fds[i].revents = error ? 0 : (WORD)sources[i].fd_Revents;
+    FreeVec(sources);
+    if (!error) request->result = ready;
     return error;
 }
 

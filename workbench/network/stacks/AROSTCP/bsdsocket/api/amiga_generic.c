@@ -325,6 +325,9 @@ struct newselbuf {
 #define	SB_WILLWAIT	1		/* will wait if not cleared */
 #define	SB_WAITING	2		/* waiting - wake up */
     int s_count;
+    /* A readiness poll's (socket_poll_arm()): signalled instead of woken */
+    struct Task *s_task;
+    ULONG s_signals;
     struct newselitem {
         struct	newselitem  	*si_next;	/* next selbuf in item chain */
         struct	newselitem 	**si_prev;	/* back pointer */
@@ -355,9 +358,8 @@ void select_init(void)
  * Althrough the fd_set is used as the type of the masks, the size
  * of the fd_set is not fixed, and is indeed calculated from nfds.
  */
-static LONG wait_select(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exeptfds,
-                  struct timeval *timeout, ULONG *sigmp, struct SocketBase *libPtr,
-                  native_poll_scan_fn scan, APTR scan_data)
+LONG __WaitSelect(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exeptfds,
+                  struct timeval *timeout, ULONG *sigmp, struct SocketBase *libPtr)
 {
     fd_mask *obits;
     u_int obitsize;  /* in bytes */
@@ -425,8 +427,7 @@ static LONG wait_select(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *e
      */
     w->sb = 0;
     ObtainSyscallSemaphore(libPtr);
-    error = scan ? scan(w, scan_data, &retval, &selitemcount) :
-        selscan(libPtr, w, readfds, writefds, exeptfds,
+    error = selscan(libPtr, w, readfds, writefds, exeptfds,
                 obits, nfds, &retval, &selitemcount);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -471,11 +472,12 @@ static LONG wait_select(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *e
 
                 newselbuf->s_state = SB_WILLWAIT;
                 newselbuf->s_count = 0;
+                newselbuf->s_task = NULL;
+                newselbuf->s_signals = 0;
                 w->sb = newselbuf;
 
                 ObtainSyscallSemaphore(libPtr);
-                error = scan ? scan(w, scan_data, &retval, &selitemcount) :
-                    selscan(libPtr, w, readfds, writefds, exeptfds,
+                error = selscan(libPtr, w, readfds, writefds, exeptfds,
                             obits, nfds, &retval, &selitemcount);
                 ReleaseSyscallSemaphore(libPtr);
                 if(error || retval) {
@@ -524,7 +526,7 @@ static LONG wait_select(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *e
                          * has expired.
                          */
                         if(error == ERESTART)
-                            error = scan ? EINTR : 0;
+                            error = 0;
                         else if(error == EWOULDBLOCK)
                             error = 0;
 
@@ -538,8 +540,7 @@ static LONG wait_select(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *e
                  */
                 w->sb = 0;
                 ReobtainSyscallSemaphore(libPtr);
-                error = scan ? scan(w, scan_data, &retval, &selitemcount) :
-                    selscan(libPtr, w, readfds, writefds, exeptfds,
+                error = selscan(libPtr, w, readfds, writefds, exeptfds,
                             obits, nfds, &retval, &selitemcount);
                 ReleaseSyscallSemaphore(libPtr);
                 if(error || retval)
@@ -580,19 +581,6 @@ Return:
     waiter_release(libPtr, w);
 
     return error == 0 ? retval : -1;
-}
-
-/* Keep the public select entry point and its bitset semantics unchanged. */
-LONG __WaitSelect(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
-                  struct timeval *timeout, ULONG *sigmp, struct SocketBase *libPtr)
-{
-    return wait_select(nfds, readfds, writefds, exceptfds, timeout, sigmp, libPtr, NULL, NULL);
-}
-
-LONG __WaitNativePoll(ULONG nfds, struct timeval *timeout, struct SocketBase *libPtr,
-                       native_poll_scan_fn scan, APTR data)
-{
-    return wait_select(nfds, NULL, NULL, NULL, timeout, NULL, libPtr, scan, data);
 }
 
 AROS_LH6(LONG, WaitSelect,
@@ -794,13 +782,75 @@ void selwakeup(struct newselitem **hdr)
         sb = si->si_selbuf;
         old_state = sb->s_state;
         sb->s_state = SB_CLEAR;
-        if(old_state == SB_WAITING)
+        if(sb->s_task)
+            Signal(sb->s_task, sb->s_signals);
+        else if(old_state == SB_WAITING)
             wakeup((caddr_t)sb);
     }
 
     /* clear the device chain */
     *(struct newselitem **)hdr = 0;
     ReleaseSemaphore(&select_semaphore);
+}
+
+/*
+ * Descriptor readiness (fd.library FD_Poll()) over the same selection
+ * engine: one select buffer per armed socket, queued on both of its
+ * buffers, whose selwakeup() signals the polling task instead of waking a
+ * sleeper. Both buffers are queued so that errors and shutdown are seen
+ * even when no ordinary event was asked for.
+ */
+struct newselbuf *socket_poll_arm(struct socket *so, struct Task *task, ULONG signals)
+{
+    struct newselbuf *sb;
+    struct SocketWaiter w;
+
+    sb = AllocVec(sizeof(*sb) + 2 * sizeof(struct newselitem), MEMF_PUBLIC | MEMF_CLEAR);
+    if(sb == NULL)
+        return NULL;
+    sb->s_state = SB_WAITING;
+    sb->s_task = task;
+    sb->s_signals = signals;
+    w.sb = sb;
+    sbselqueue(&so->so_rcv, &w);
+    sbselqueue(&so->so_snd, &w);
+    return sb;
+}
+
+/* After it returns no selwakeup() can reach sb or signal its task. */
+void socket_poll_disarm(struct newselbuf *sb)
+{
+    ObtainSemaphore(&select_semaphore);
+    unselect(sb);
+    ReleaseSemaphore(&select_semaphore);
+    FreeVec(sb);
+}
+
+/*
+ * The state of a socket at splnet, as poll() reports it. SO_ERROR is looked
+ * at, not consumed. HUP is a stream closed both ways; it never comes with
+ * OUT. A read half-close is a readable EOF; a queued empty datagram is
+ * readable too.
+ */
+UWORD socket_poll_state(struct socket *so, UWORD events)
+{
+    UWORD state = 0;
+
+    if(so->so_error)
+        state |= AROS_POLL_ERR;
+    if(so->so_type == SOCK_STREAM &&
+            (so->so_state & (SS_CANTRCVMORE | SS_CANTSENDMORE)) ==
+            (SS_CANTRCVMORE | SS_CANTSENDMORE))
+        state |= AROS_POLL_HUP;
+    if((events & AROS_POLL_IN) &&
+            (soreadable(so) || (so->so_type == SOCK_DGRAM && so->so_rcv.sb_mb)))
+        state |= AROS_POLL_IN;
+    if(!(state & AROS_POLL_HUP) && (events & AROS_POLL_OUT) && sowriteable(so))
+        state |= AROS_POLL_OUT;
+    if((events & AROS_POLL_PRI) &&
+            (so->so_oobmark || (so->so_rcv.sb_flags & SB_RCVATMARK)))
+        state |= AROS_POLL_PRI;
+    return state;
 }
 
 static int
@@ -840,6 +890,16 @@ soo_select(struct socket *so,
     splx(s);
     return (0);
 }
+
+#if defined(ENABLE_FDLIBRARY)
+/* A retired legacy number: the socket is not the reservation's to free. */
+static LONG fd_retired_number(APTR data, APTR cookie)
+{
+    (void)data;
+    (void)cookie;
+    return 0;
+}
+#endif
 
 /*
  * countSockets() counts how many references ONE task (SocketBase) have to a
@@ -940,9 +1000,20 @@ LONG closeSocketLocked(LONG fd, struct SocketBase *libPtr)
     so = libPtr->dTable[fd];
     libPtr->dTable[fd] = NULL;
 #if defined(ENABLE_FDLIBRARY)
-    /* Release the system-wide descriptor-number reservation. */
-    if(FDBase != NULL)
-        FD_Free(fd, FD_OWNER_BSDSOCKET);
+    /*
+     * Release the system-wide descriptor-number reservation. A number a
+     * hook caller has leased (a read, a poll) cannot be freed: it is
+     * retired, so that it leads nowhere at once and the lease ends on its
+     * own. The socket's life is its references', not the lease's.
+     */
+    if(FDBase != NULL) {
+        LONG close_error;
+
+        if(so == NULL ||
+                FD_RetireOwner(fd, FD_OWNER_BSDSOCKET, so, fd_retired_number, NULL,
+                               &close_error) != 0)
+            FD_Free(fd, FD_OWNER_BSDSOCKET);
+    }
 #endif
     error = 0;
     if(so == NULL)

@@ -312,6 +312,50 @@ static LONG fdh_sock_ioctl(APTR data, LONG fd, IPTR request, APTR arg, LONG *per
     return result;
 }
 
+/*
+ * Readiness. The number may have been closed since FD_Poll() leased it:
+ * check it still leads to the socket, and hold a reference while armed,
+ * as read() does while it sleeps, so that the socket the notification is
+ * queued on cannot be freed before the disarm.
+ */
+static void fdh_sock_disarm(struct fd_poll_arm *arm)
+{
+    api_lock();
+    socket_poll_disarm(arm->fpa_Private[0]);
+    releaseSocketRef((struct socket *)arm->fpa_Private[1]);
+    api_unlock();
+}
+
+static UWORD fdh_sock_poll(APTR data, LONG fd, UWORD events, struct fd_poll_arm *arm)
+{
+    struct socket *so = (struct socket *)data;
+    struct newselbuf *sb;
+    UWORD state = FD_POLLNVAL;
+    spl_t level;
+
+    api_lock();
+    if (fdh_valid(fd, so))
+    {
+        level = splnet();
+        if (arm)
+        {
+            if ((sb = socket_poll_arm(so, arm->fpa_Task, arm->fpa_Signals)) == NULL)
+                arm->fpa_Error = ENOMEM;
+            else
+            {
+                so->so_refcnt++;
+                arm->fpa_Private[0] = sb;
+                arm->fpa_Private[1] = so;
+                arm->fpa_Disarm = fdh_sock_disarm;
+            }
+        }
+        state = socket_poll_state(so, events);
+        splx(level);
+    }
+    api_unlock();
+    return state;
+}
+
 static const struct fd_hooks bsdsocket_fd_hooks =
 {
     FD_HOOKS_VERSION,
@@ -323,6 +367,7 @@ static const struct fd_hooks bsdsocket_fd_hooks =
     NULL,                /* fcntl  - handled posixc-side (O_NONBLOCK)   */
     NULL,                /* fstat  - TODO: S_IFSOCK                     */
     fdh_sock_dup,
+    fdh_sock_poll,
 };
 
 /* Called from api_init(): open fd.library and publish the network hooks. */
