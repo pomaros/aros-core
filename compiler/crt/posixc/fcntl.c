@@ -178,6 +178,15 @@
             arg &= (O_NONBLOCK|O_APPEND|O_ASYNC);
 
             __fcb_lock(desc->fcb);
+            /* A pidfd_open() descriptor has no file behind it: the status
+               flags are its own. */
+            if (desc->fcb->privflags & _FCB_PIDFD)
+            {
+                desc->fcb->flags &= ~(O_NONBLOCK|O_APPEND|O_ASYNC);
+                desc->fcb->flags |= arg;
+                __fcb_unlock(desc->fcb);
+                return 0;
+            }
             /* A PIPE: handle knows no ChangeMode(); its non-blocking mode
                is its own packet (dos/pipe.h). */
             if (__fcb_set_pipe_nonblock(desc->fcb, (arg & O_NONBLOCK) != 0))

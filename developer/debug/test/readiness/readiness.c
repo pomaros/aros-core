@@ -561,6 +561,11 @@ static void case_pidfd(void)
     fd = pidfd_open(pid, 0);
     if (fd < 0) { FAIL(name, "pidfd_open"); waitpid(pid, &status, 0); return; }
     if (poll1(fd, POLLIN, 0, &re) != 0) { FAIL(name, "running child readable %#x", re); goto out; }
+    /* the status flags are the descriptor's own: async runtimes set
+       O_NONBLOCK on every descriptor they wait on */
+    if (fcntl(fd, F_GETFL) & O_NONBLOCK) { FAIL(name, "non-blocking at open"); goto out; }
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0 || !(fcntl(fd, F_GETFL) & O_NONBLOCK))
+        { FAIL(name, "F_SETFL O_NONBLOCK"); goto out; }
     t0 = now_us();
     r = poll1(fd, POLLIN, 5000, &re);
     printf("[RDY] pidfd readable %ld us after the wait began (child sleeps 200 ms)\n", (long)(now_us() - t0));
