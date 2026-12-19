@@ -1,11 +1,13 @@
 /*
     Copyright (C) 1995-2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, John KNIPPER <code@jkn.me>.
 
     Desc: errno internals
 */
 
 #include <dos/dos.h>
 #include <dos/dosasl.h>
+#include <dos/pipe.h>
 #include <errno.h>
 
 /****************************************************************************
@@ -39,6 +41,7 @@
         ERROR_OBJECT_IN_USE            EBUSY
         ERROR_DIR_NOT_FOUND            ENOTDIR
         ERROR_RENAME_ACROSS_DEVICES    EXDEV
+        ERROR_PIPE_WOULD_BLOCK         EAGAIN
 
         Other values return MAX_ERRNO + ioerr.
 
@@ -97,6 +100,10 @@ int ioerr2errno (int ioerr)
 
         case ERROR_RENAME_ACROSS_DEVICES:
             return EXDEV;
+
+        /* a non-blocking read of an empty pipe (dos/pipe.h) */
+        case ERROR_PIPE_WOULD_BLOCK:
+            return EAGAIN;
     }
 
     return MAX_ERRNO+ioerr;
