@@ -36,8 +36,6 @@
 #include <aros/asmcall.h>
 #include <aros/macros.h>
 #include <signal.h>
-#include <aros/types/pid_t.h>
-#include <defines/posixc_LVO.h>
 
 #include "ptyld.h"
 
@@ -106,9 +104,12 @@ struct pty {
     ULONG break_id;
     SIPTR break_arg;                /* as ACTION_CHANGE_SIGNAL gave it */
 
-    /* posixc.library, opened by the unit on its first POSIX signal */
-    struct Library *posixc;
-    BOOL posixc_tried;
+    /* The posixc program attached to the terminal (ACTION_TTY_SETPOSIX),
+       through one of its slave handles, and the signals kept for it. */
+    struct pty_handle *posix_handle;
+    struct Task *posix_task;
+    ULONG posix_id;
+    ULONG posix_sigs;
 
     struct MsgPort *timer_port;
     struct timerequest *read_timer, *wait_timer;
@@ -197,25 +198,33 @@ static void send_break(struct pty *pty, ULONG signals)
     Permit();
 }
 
-/* A POSIX signal to the break target, through kill() of posixc.library:
-   TRUE when it took it, FALSE when the target is no POSIX process (an
-   AmigaDOS program, a Shell), which only knows breaks. */
+/* A POSIX signal for the posixc program attached to the terminal: kept for
+   it and announced with the break its posixc asks about. FALSE when no
+   such program is there: the caller falls back on AmigaDOS breaks. */
 static BOOL send_signal(struct pty *pty, int sig)
 {
-    int (*posixc_kill)(pid_t, int);
+    struct Task *task;
+    BOOL sent = FALSE;
 
-    if (!pty->break_task || !pty->break_id)
+    if (!pty->posix_task || sig < 1 || sig > 32)
         return FALSE;
-    if (!pty->posixc_tried) {
-        pty->posixc_tried = TRUE;
-        pty->posixc = OpenLibrary((CONST_STRPTR)"posixc.library", 0);
+    Forbid();
+    task = FindTaskByPID(pty->posix_id);
+    if (task == pty->posix_task) {
+        pty->posix_sigs |= 1UL << (sig - 1);
+        Signal(task, SIGBREAKF_CTRL_C);
+        sent = TRUE;
     }
-    if (!pty->posixc)
-        return FALSE;
-    D(bug("[PTY%ld] signal %d to %lu\n", (long)pty->unit, sig, (unsigned long)pty->break_id));
-    /* A stack-call library: its functions are plain C entries. */
-    posixc_kill = ((APTR *)pty->posixc)[-LVOkill];
-    return posixc_kill((pid_t)pty->break_id, sig) == 0;
+    Permit();
+    D(bug("[PTY%ld] signal %d: %s\n", (long)pty->unit, sig, sent ? "kept" : "no program"));
+    return sent;
+}
+
+/* Whether the break target is the attached posixc program, which takes
+   signals rather than breaks. */
+static BOOL target_is_posix(struct pty *pty)
+{
+    return pty->posix_task && pty->break_task == pty->posix_task;
 }
 
 static void ld_event(void *ctx, int ev)
@@ -224,8 +233,8 @@ static void ld_event(void *ctx, int ev)
 
     switch (ev) {
     case PTYLD_EV_INTR:
-        /* A POSIX program turns the break into SIGINT itself. */
-        send_break(pty, SIGBREAKF_CTRL_C);
+        if (!send_signal(pty, SIGINT) || !target_is_posix(pty))
+            send_break(pty, SIGBREAKF_CTRL_C);
         break;
     case PTYLD_EV_BREAK_D:
         send_break(pty, SIGBREAKF_CTRL_D);
@@ -615,13 +624,18 @@ static void hang_up(struct pty *pty)
     ptyld_end_input(&pty->ld);
     /* SIGHUP; to an AmigaDOS program, the breaks of a console window's
        close. */
-    if (!send_signal(pty, SIGHUP))
+    if (!send_signal(pty, SIGHUP) || !target_is_posix(pty))
         send_break(pty, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_D);
 }
 
 static void close_handle(struct pty *pty, struct pty_handle *h)
 {
     drop_pollers(pty, h);
+    if (h == pty->posix_handle) {
+        pty->posix_handle = NULL;
+        pty->posix_task = NULL;
+        pty->posix_sigs = 0;
+    }
     if (h->master) {
         drop_packets(&pty->master_reads, h, 0, 0);
         drop_packets(&pty->master_writes, h, -1, ERROR_TTY_HANGUP);
@@ -632,11 +646,18 @@ static void close_handle(struct pty *pty, struct pty_handle *h)
         drop_packets(&pty->slave_reads, h, 0, 0);
         drop_packets(&pty->slave_writes, h, -1, ERROR_TTY_HANGUP);
         pty->slave_write_off = 0;
-        /* ACTION_WAIT_CHAR names no handle: the last slave answers it. */
-        if (--pty->slaves == 0 && pty->waitchar) {
-            stop_timer(pty->wait_timer, &pty->wait_timer_on);
-            replypkt(pty->waitchar, DOSFALSE);
-            pty->waitchar = NULL;
+        if (--pty->slaves == 0) {
+            /* ACTION_WAIT_CHAR names no handle: the last slave answers it. */
+            if (pty->waitchar) {
+                stop_timer(pty->wait_timer, &pty->wait_timer_on);
+                replypkt(pty->waitchar, DOSFALSE);
+                pty->waitchar = NULL;
+            }
+            /* Nobody uses the terminal any more: its hangup or a later
+               key breaks no program that once read or wrote it. */
+            pty->break_task = NULL;
+            pty->break_id = 0;
+            pty->break_arg = 0;
         }
     }
     FreeMem(h, sizeof(*h));
@@ -988,9 +1009,10 @@ static void handle_packet(struct pty *pty, struct DosPacket *dp)
         /* A POSIX program gets the signal; an AmigaDOS program the break
            that stands for it, if one does. */
         if (dp->dp_Arg2 == SIGINT) {
-            send_break(pty, SIGBREAKF_CTRL_C);
+            if (!send_signal(pty, SIGINT) || !target_is_posix(pty))
+                send_break(pty, SIGBREAKF_CTRL_C);
             replypkt(dp, DOSTRUE);
-        } else if (dp->dp_Arg2 <= 0 || dp->dp_Arg2 > 64) {
+        } else if (dp->dp_Arg2 <= 0 || dp->dp_Arg2 > 32) {
             replypkt2(dp, DOSFALSE, ERROR_BAD_NUMBER);
         } else if (send_signal(pty, dp->dp_Arg2)) {
             replypkt(dp, DOSTRUE);
@@ -1004,6 +1026,33 @@ static void handle_packet(struct pty *pty, struct DosPacket *dp)
             replypkt2(dp, DOSFALSE, ERROR_NOT_IMPLEMENTED);
         }
         break;
+
+    case ACTION_TTY_SETPOSIX: {
+        struct Task *task = dp->dp_Port ? dp->dp_Port->mp_SigTask : NULL;
+
+        if (!h || h->master || !task) {
+            replypkt2(dp, DOSFALSE, ERROR_OBJECT_WRONG_TYPE);
+            break;
+        }
+        pty->posix_handle = h;
+        pty->posix_task = task;
+        pty->posix_id = GetETaskID(task);
+        pty->posix_sigs = 0;
+        replypkt(dp, DOSTRUE);
+        break;
+    }
+
+    case ACTION_TTY_TAKESIGNALS: {
+        struct Task *task = dp->dp_Port ? dp->dp_Port->mp_SigTask : NULL;
+        ULONG sigs = 0;
+
+        if (task && task == pty->posix_task) {
+            sigs = pty->posix_sigs;
+            pty->posix_sigs = 0;
+        }
+        replypkt2(dp, DOSTRUE, sigs);
+        break;
+    }
 
     case ACTION_TTY_ENDINPUT:
         if (!h->master) {
@@ -1132,8 +1181,6 @@ static void unit_run(struct pty *pty)
     D(bug("[PTY%ld] gone\n", (long)pty->unit));
     drop_pollers(pty, NULL);
     close_timers(pty);
-    if (pty->posixc)
-        CloseLibrary(pty->posixc);
     ptyld_free_all(&pty->ld);
     DeleteMsgPort(pty->port);
     FreeMem(pty, sizeof(*pty));

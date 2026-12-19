@@ -110,7 +110,8 @@ static inline void __tty_slave_name(char *buf, LONG unit, int unix_paths)
 
 /* The terminal on fd becomes the console (pr_ConsoleTask: Open("*"),
    CONSOLE:, /dev/tty) of the calling process, and the calling task the one
-   its break keys reach: TIOCSCTTY, login_tty(), POSIX_SPAWN_SETSID. With
+   its break keys and signals reach: TIOCSCTTY, login_tty(),
+   POSIX_SPAWN_SETSID. With
    fd not a terminal, the process is left without a console when detach
    is set (setsid() semantics), else -1 with errno ENOTTY. */
 static inline int __tty_attach(int fd, BOOL detach)
@@ -139,6 +140,10 @@ static inline int __tty_attach(int fd, BOOL detach)
     fh = BADDR(desc->fcb->handle);
     SetConsoleTask(fh->fh_Type);
     DoPkt(fh->fh_Type, ACTION_CHANGE_SIGNAL, fh->fh_Arg1, (SIPTR)self, 0, 0, 0);
+    /* Its signals (SIGHUP, SIGWINCH...) come as breaks this task's posixc
+       asks the terminal about, while this handle stays open. A console
+       without terminal packets ignores it. */
+    DoPkt(fh->fh_Type, ACTION_TTY_SETPOSIX, fh->fh_Arg1, 0, 0, 0, 0);
     return 0;
 }
 

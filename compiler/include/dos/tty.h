@@ -38,12 +38,19 @@
     one ACTION_CHANGE_SIGNAL named (Arg2: a task, or a process's
     pr_MsgPort). VINTR sends it SIGBREAKF_CTRL_C, which a posixc program
     takes as SIGINT; TTYDISC_AMIGA also sends CTRL_D, CTRL_E and CTRL_F for
-    those keys. Signals without a break go through kill() of posixc.library
-    when the target is a posixc process (its pid is its task's ETask ID):
-    VQUIT SIGQUIT, VSUSP SIGTSTP, a window size change SIGWINCH. Closing the
-    master hangs the terminal up: slave reads return what is left then 0,
-    and the break target gets SIGHUP, or SIGBREAKF_CTRL_C|CTRL_D when it is
-    no posixc process.
+    those keys. Closing the master hangs the terminal up: slave reads
+    return what is left then 0, and the break target gets
+    SIGBREAKF_CTRL_C|CTRL_D.
+
+    POSIX signals: a posixc program attached to the terminal (posix_spawn()
+    with POSIX_SPAWN_SETSID, login_tty(), TIOCSCTTY) registers its task with
+    ACTION_TTY_SETPOSIX through a slave handle, for as long as that handle
+    is open. The terminal then keeps the signals for it (VINTR SIGINT, VQUIT
+    SIGQUIT, VSUSP SIGTSTP, a window size change SIGWINCH, the hangup
+    SIGHUP, ACTION_TTY_SIGNAL) and wakes it with SIGBREAKF_CTRL_C; its
+    posixc takes them with ACTION_TTY_TAKESIGNALS and delivers them. The
+    handler calls no C library: the signals stay in the target's own
+    runtime.
 
     SetMode() and WaitForChar() carry no handle (Arg1 is the mode, the
     timeout): they act on the slave side.
@@ -76,11 +83,20 @@
 #define ACTION_TTY_GETDISC    0x54544744L /* 'TTGD' */
 #define ACTION_TTY_SETDISC    0x54545344L /* 'TTSD' */
 
-/* Master: a signal (Arg2, a number of <signal.h>) for the break target, as
-   TIOCSIG. SIGINT is SIGBREAKF_CTRL_C. Others go to a posixc process with
-   kill(); to another program SIGTERM and SIGKILL are CTRL_C, SIGHUP is
-   CTRL_C|CTRL_D, and the rest is refused (ERROR_NOT_IMPLEMENTED). */
+/* Master: a signal (Arg2, a number of <signal.h>, 1 to 32), as TIOCSIG.
+   To a registered posixc program, that signal; otherwise SIGINT, SIGTERM
+   and SIGKILL are SIGBREAKF_CTRL_C, SIGHUP is CTRL_C|CTRL_D, and the rest
+   is refused (ERROR_NOT_IMPLEMENTED). */
 #define ACTION_TTY_SIGNAL     0x54545347L /* 'TTSG' */
+
+/* Slave: the sending task takes the terminal's POSIX signals, until the
+   handle in Arg1 is closed (see above). */
+#define ACTION_TTY_SETPOSIX   0x54545058L /* 'TTPX' */
+
+/* The signals kept for the sending task, as a mask (bit sig - 1) in Res2
+   with Res1 DOSTRUE, then cleared; 0 when it is not the registered task.
+   Needs no handle (Arg1 0): posixc sends it to pr_ConsoleTask. */
+#define ACTION_TTY_TAKESIGNALS 0x5454544bL /* 'TTTK' */
 
 /* Master: no more input; slave reads return what is left, then 0, for
    good (a half-typed canonical line is read as it is). Output goes on. */

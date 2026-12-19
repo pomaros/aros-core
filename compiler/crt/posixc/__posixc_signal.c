@@ -47,6 +47,8 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/stdc.h>
+#include <dos/dosextens.h>
+#include <dos/tty.h>
 #include <exec/memory.h>
 #include <exec/tasks.h>
 #include <aros/symbolsets.h>
@@ -94,6 +96,7 @@ struct __posixc_sigproc
     int termsig;
     int exitnormal, exitcode;
     BOOL main_exiting;          /* the program's task is in its exit */
+    BOOL tty_ask;               /* a break came that the terminal may explain */
     void (*threadexit)(int);
 };
 
@@ -447,6 +450,11 @@ static BOOL must_act(struct PosixCIntBase *base, struct __posixc_sigthread *thr)
         if (thr->task != proc->main || !proc->main_exiting)
             return TRUE;
     }
+    /* The terminal is asked even when SIGINT is ignored or blocked: the
+       break may stand for another signal. */
+    if (thr->task == proc->main && __atomic_load_n(&proc->tty_ask, __ATOMIC_ACQUIRE)
+        && __stdc_get_errorptr() != NULL)
+        return TRUE;
     avail = (__atomic_load_n(&proc->pending, __ATOMIC_ACQUIRE) |
              __atomic_load_n(&thr->pending, __ATOMIC_ACQUIRE)) & ~blocked(base);
     if (!avail)
@@ -468,18 +476,51 @@ BOOL __posixc_sig_ready(ULONG received)
     {
         ULONG posted = __atomic_load_n(&proc->posted, __ATOMIC_ACQUIRE);
 
-        /* A break nobody posted, to the program's task: CTRL-C. To
-           another thread it is someone else's (pthread_cancel()). */
+        /* A break nobody posted, to the program's task: CTRL-C, or a
+           signal of its terminal, which delivery asks for. To another
+           thread it is someone else's (pthread_cancel()). */
         if (posted == thr->seen)
         {
             if (thr->task == proc->main && !proc->main_exiting)
+            {
+                __atomic_store_n(&proc->tty_ask, TRUE, __ATOMIC_RELEASE);
                 post(proc, NULL, SIGINT, 0);
+            }
             else
                 thr->foreign = TRUE;
         }
         thr->seen = __atomic_load_n(&proc->posted, __ATOMIC_ACQUIRE);
     }
     return must_act(base, thr);
+}
+
+/* A break that reached the program's task: a pseudo-terminal it is
+   attached to (POSIX_SPAWN_SETSID, login_tty(), TIOCSCTTY) wakes it so for
+   its signals (<dos/tty.h>, ACTION_TTY_TAKESIGNALS) and says which; another
+   console knows none, and the break is a CTRL-C (SIGINT). Asked here, where
+   the interrupted call holds nothing, so the packet has the port. */
+static void tty_signals(struct __posixc_sigproc *proc)
+{
+    struct Process *me = (struct Process *)FindTask(NULL);
+    SIPTR mask;
+    int sig;
+
+    if (me->pr_Task.tc_Node.ln_Type != NT_PROCESS || !me->pr_ConsoleTask)
+        return;
+    if (!DoPkt(me->pr_ConsoleTask, ACTION_TTY_TAKESIGNALS, 0, 0, 0, 0, 0))
+        return;
+    mask = IoErr();
+    if (!mask)
+        return;
+    ObtainSemaphore(&proc->lock);
+    /* the SIGINT the break was taken for, unless the terminal sent one or
+       kill() did (a sender) */
+    if (!(mask & (1UL << (SIGINT - 1))) && proc->sender[SIGINT - 1] == 0)
+        proc->pending &= ~BIT(SIGINT);
+    ReleaseSemaphore(&proc->lock);
+    for (sig = 1; sig <= 32 && sig <= _SIGMAX; sig++)
+        if (sig != SIGINT && (mask & (1UL << (sig - 1))))
+            post(proc, NULL, sig, 0);
 }
 
 int __posixc_sig_deliver(void)
@@ -492,6 +533,9 @@ int __posixc_sig_deliver(void)
     if (!thr)
         return 0;
     proc = thr->proc;
+    if (thr->task == proc->main && __stdc_get_errorptr() != NULL
+        && __atomic_exchange_n(&proc->tty_ask, FALSE, __ATOMIC_ACQ_REL))
+        tty_signals(proc);
     for (;;)
     {
         struct action act;
