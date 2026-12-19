@@ -52,6 +52,26 @@ static inline void refusal_SetName(struct TaskRefusal *refusal, const char *name
         refusal->tr_Name[i] = 0;
 }
 
+/* The task went on without it: take the newest record of the same refusal out. */
+static inline void refusal_Forget(struct IntETask *iet, const struct TaskRefusal *refusal)
+{
+    ULONG held = iet->iet_RefusalCount, i, j;
+    ULONG base = iet->iet_RefusalNext + TASK_REFUSAL_COUNT - held;  /* the oldest, before the modulo */
+
+    for (i = held; i-- > 0; )
+    {
+        if (!refusal_Same(&iet->iet_Refusal[(base + i) % TASK_REFUSAL_COUNT], refusal))
+            continue;
+        /* The newer ones move one place down */
+        for (j = i; j + 1 < held; j++)
+            iet->iet_Refusal[(base + j) % TASK_REFUSAL_COUNT] =
+                iet->iet_Refusal[(base + j + 1) % TASK_REFUSAL_COUNT];
+        iet->iet_RefusalCount = held - 1;
+        iet->iet_RefusalNext = (base + held - 1) % TASK_REFUSAL_COUNT;
+        return;
+    }
+}
+
 static inline void refusal_Note(struct Task *task, const struct TaskRefusal *refusal)
 {
     struct IntETask *iet = refusal_Record(task);
@@ -59,6 +79,11 @@ static inline void refusal_Note(struct Task *task, const struct TaskRefusal *ref
 
     if (!iet || !refusal->tr_Kind)
         return;
+    if (refusal->tr_Flags & TRF_HANDLED)
+    {
+        refusal_Forget(iet, refusal);
+        return;
+    }
     if (iet->iet_RefusalCount)
     {
         slot = &iet->iet_Refusal[(iet->iet_RefusalNext + TASK_REFUSAL_COUNT - 1) % TASK_REFUSAL_COUNT];

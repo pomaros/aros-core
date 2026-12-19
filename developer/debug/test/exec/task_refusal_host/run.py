@@ -46,7 +46,10 @@ clear = 'iet->iet_RefusalCount = 0;'
 bare = "if (!task || !(task->tc_Flags & TF_ETASK))"
 terminate = 'd.buffer[d.length < d.size ? d.length : d.size - 1] = 0;'
 first_size = 'return a->tr_Arg2 == b->tr_Arg2;'
-for needle in (fold, oldest, clear, bare, first_size):
+handled = 'if (refusal->tr_Flags & TRF_HANDLED)'
+forget_next = 'iet->iet_RefusalNext = (base + held - 1) % TASK_REFUSAL_COUNT;'
+forget_newest = 'for (i = held; i-- > 0; )'
+for needle in (fold, oldest, clear, bare, first_size, handled, forget_next, forget_newest):
     assert record.count(needle) == 1, needle
 assert describe.count(terminate) == 1
 
@@ -62,6 +65,12 @@ variants = {
     'no-clear': (record.replace(clear, ''), describe),
     # A task without an ETask is dereferenced.
     'no-etask-check': (record.replace(bare, 'if (!task)'), describe),
+    # A refusal the task went on without is recorded like any other.
+    'handled-recorded': (record.replace(handled, 'if (0)'), describe),
+    # Taking one out leaves the place of the next refusal where it was.
+    'forget-keeps-next': (record.replace(forget_next, ''), describe),
+    # Nothing is ever taken out.
+    'forget-nothing': (record.replace(forget_newest, 'for (i = 0; i-- > 0; )'), describe),
     # A cut text is left without its terminator.
     'unterminated': (record, describe.replace(terminate, 'if (d.length < d.size) d.buffer[d.length] = 0;')),
 }

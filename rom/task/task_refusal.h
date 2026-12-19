@@ -15,6 +15,11 @@
  *
  * A record belongs to the task that was refused. It is written and read by
  * that task only: NoteTaskRefusal() and ReadTaskRefusals() act on the caller.
+ *
+ * Code that tries for something optional and has a way on without it says so
+ * (TRF_HANDLED), or a program that later fails for a reason of its own is
+ * said to have lacked it: the C library does for the libraries it can do
+ * without.
  */
 
 enum TaskRefusalKind {
@@ -37,6 +42,10 @@ enum TaskRefusalLoad {
 
 /* tr_Flags */
 #define TRF_IMPOSSIBLE  1UL /* this machine can never grant it, whatever is free */
+#define TRF_HANDLED     2UL /* NoteTaskRefusal() only: the caller asked for
+                               something it can do without, and went on
+                               without it. Nothing is recorded; the same
+                               refusal, if the task holds it, is forgotten. */
 
 #define TASK_REFUSAL_NAME   40
 #define TASK_REFUSAL_COUNT  4

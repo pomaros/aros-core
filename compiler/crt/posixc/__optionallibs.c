@@ -14,6 +14,7 @@
 
 #include "__posixc_intbase.h"
 #include "__optionallibs.h"
+#include "__optional_absent.h"
 
 /* stdc internals, already used by posixc (mbsnrtowcs.c, wcsnrtombs.c): the
    program's exit list, which stdc's __callexitfuncs drains at exit. */
@@ -84,8 +85,10 @@ int __usergroup_available(struct PosixCIntBase *PosixCBase)
             (struct StdCIntBase *)__aros_getbase_StdCBase();
 
         PosixCBase->PosixCUserGroupBase = OpenLibrary("usergroup.library", 0);
-        if (PosixCBase->PosixCUserGroupBase == NULL)
+        if (PosixCBase->PosixCUserGroupBase == NULL) {
+            __optional_absent("usergroup.library", 0);
             return 0;
+        }
 
         /* StdCBase is the program's C library base, set by the posixc
            startup code linked into programs. Without it no exit list will
@@ -120,8 +123,11 @@ int __entropy_available(struct PosixCIntBase *PosixCBase)
 
 int __dos64_available(struct PosixCIntBase *PosixCBase)
 {
-    if (PosixCBase->PosixCDOS64Base == NULL)
+    if (PosixCBase->PosixCDOS64Base == NULL) {
         PosixCBase->PosixCDOS64Base = OpenLibrary("dos64.library", 50);
+        if (PosixCBase->PosixCDOS64Base == NULL)
+            __optional_absent("dos64.library", 50);
+    }
 
     return PosixCBase->PosixCDOS64Base != NULL;
 }

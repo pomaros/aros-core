@@ -15,6 +15,7 @@
 #include "__stdcio_intbase.h"
 #include "__stdio.h"
 #include "__stdcio_dos64.h"
+#include "__optional_absent.h"
 
 #include <proto/dos64.h>
 
@@ -23,8 +24,11 @@ static struct Library *__stdcio_dos64base(void)
     struct StdCIOIntBase *StdCIOBase =
         (struct StdCIOIntBase *)__aros_getbase_StdCIOBase();
 
-    if (StdCIOBase->StdCIODOS64Base == NULL)
+    if (StdCIOBase->StdCIODOS64Base == NULL) {
         StdCIOBase->StdCIODOS64Base = OpenLibrary("dos64.library", 50);
+        if (StdCIOBase->StdCIODOS64Base == NULL)
+            __optional_absent("dos64.library", 50);
+    }
 
     return StdCIOBase->StdCIODOS64Base;
 }

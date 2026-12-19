@@ -166,6 +166,40 @@ int main(void)
         assert(!strcmp(text(&r), "it asked for 2 KB of memory below 16 MB (MEMF_24BITDMA), and that much was not free"));
     }
 
+    /* A refusal the task went on without is taken back out: the newest
+       record of it goes and the others keep their order. Another version,
+       or a name the task does not hold, changes nothing. */
+    assert(refusal_Read(&task, NULL, 0, TRUE) <= 4);
+    note(TRK_LIBRARY, 0, 0, 50, 0, "dos64.library");
+    note(TRK_MEMORY, 0, 0, 300, 0, NULL);
+    note(TRK_LIBRARY, 0, 0, 0, 0, "usergroup.library");
+    note(TRK_LIBRARY, 0, TRF_HANDLED, 50, 0, "dos64.library");
+    assert(refusal_Read(&task, out, 4, FALSE) == 2);
+    assert(out[0].tr_Kind == TRK_MEMORY && !strcmp(out[1].tr_Name, "usergroup.library"));
+    note(TRK_LIBRARY, 0, TRF_HANDLED, 51, 0, "usergroup.library");
+    note(TRK_LIBRARY, 0, TRF_HANDLED, 50, 0, "never.library");
+    assert(refusal_Read(&task, out, 4, FALSE) == 2);
+    note(TRK_LIBRARY, 0, TRF_HANDLED, 0, 0, "usergroup.library");
+    assert(refusal_Read(&task, out, 4, FALSE) == 1 && out[0].tr_Kind == TRK_MEMORY);
+    note(TRK_MEMORY, 0, TRF_HANDLED, 1, 0, NULL);
+    assert(refusal_Read(&task, out, 4, FALSE) == 0);
+    note(TRK_LIBRARY, 0, TRF_HANDLED, 50, 0, "dos64.library");
+    assert(refusal_Read(&task, out, 4, FALSE) == 0);
+
+    /* The same in a record that is full and has wrapped round: of six, the
+       last four are held; one from the middle goes, and the next refusal
+       comes after the three that are left. */
+    for (i = 0; i < 6; i++)
+        note(TRK_LIBRARY, 0, 0, 10 + i, 0, "ring.library");
+    note(TRK_LIBRARY, 0, TRF_HANDLED, 13, 0, "ring.library");
+    assert(refusal_Read(&task, out, 4, FALSE) == 3);
+    assert(out[0].tr_Arg1 == 12 && out[1].tr_Arg1 == 14 && out[2].tr_Arg1 == 15);
+    note(TRK_LIBRARY, 0, 0, 16, 0, "ring.library");
+    note(TRK_LIBRARY, 0, 0, 17, 0, "ring.library");
+    assert(refusal_Read(&task, out, 4, FALSE) == 4);
+    assert(out[0].tr_Arg1 == 14 && out[1].tr_Arg1 == 15 && out[2].tr_Arg1 == 16 && out[3].tr_Arg1 == 17);
+    assert(record.guard == 0x600dcafe);
+
     for (i = 0; i < 40; i++)
         note(TRK_LIBRARY, 0, 0, i, 0, "x.library");
     assert(refusal_Read(&task, out, 4, FALSE) == 4 && out[3].tr_Arg1 == 39 && out[0].tr_Arg1 == 36);
