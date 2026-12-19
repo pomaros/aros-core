@@ -20,9 +20,66 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 
-/* Altered (2026 John KNIPPER): publish static initialization through Exec. */
+/* Altered (2026 John KNIPPER): publish static initialization through Exec;
+   POSIX signals are delivered while waiting. */
+#include <signal.h>
 #include "pthread_intern.h"
 #include "debug.h"
+
+// Wait for sem as a bid message (Procure()), so that a POSIX signal can
+// take the thread out of the queue: it then holds nothing while the signal
+// is delivered, and bids again. FALSE when no signal bit is free.
+static BOOL ObtainInterruptibly(struct SignalSemaphore *sem)
+{
+    struct MsgPort port;
+    struct SemaphoreMessage bid;
+    BYTE sigbit;
+
+    for (;;)
+    {
+        if (AttemptSemaphore(sem))
+            return TRUE;
+        sigbit = AllocSignal(-1);
+        if (sigbit == -1)
+            return FALSE;
+        memset(&port, 0, sizeof(port));
+        port.mp_Node.ln_Type = NT_MSGPORT;
+        port.mp_Flags = PA_SIGNAL;
+        port.mp_SigBit = sigbit;
+        port.mp_SigTask = GET_THIS_TASK;
+        NEWLIST(&port.mp_MsgList);
+        memset(&bid, 0, sizeof(bid));
+        bid.ssm_Message.mn_ReplyPort = &port;
+        bid.ssm_Message.mn_Node.ln_Name = NULL; // exclusive
+
+        Procure(sem, &bid);
+        for (;;)
+        {
+            int ready;
+
+            if (GetMsg(&port))
+            {
+                FreeSignal(sigbit);
+                return TRUE; // granted: owned as by ObtainSemaphore()
+            }
+            __posixc_signal_wait(1UL << sigbit, &ready);
+            if (GetMsg(&port))
+            {
+                FreeSignal(sigbit);
+                return TRUE;
+            }
+            if (ready)
+                break;
+        }
+        // Withdraw the bid; granted meanwhile, Vacate() releases it. The
+        // bid comes back either way.
+        Vacate(sem, &bid);
+        WaitPort(&port);
+        GetMsg(&port);
+        FreeSignal(sigbit);
+        __posixc_signal_deliver();
+    }
+}
 
 /****************************************************************************
     NAME */
@@ -48,6 +105,9 @@
     NOTES
         Include <pthread.h>; link with pthread. Call from task context where
         waiting is permitted. There is no timeout or cancellation check.
+        A POSIX signal sent to the waiting thread is delivered during the
+        wait (its default action may end the process there); the wait then
+        goes on.
         Pair every successful acquisition with pthread_mutex_unlock().
         Static first use is serialized and published before acquisition.
 
@@ -82,7 +142,10 @@
     if (mutex->kind == PTHREAD_MUTEX_ERRORCHECK && SemaphoreIsMine(sem))
         return EDEADLK;
 
-    ObtainSemaphore(sem);
+    // pthread_mutex_lock() never fails with EINTR: a signal handler runs,
+    // then the wait goes on
+    if (!ObtainInterruptibly(sem))
+        ObtainSemaphore(sem);
 
 #if 0 // let's just deadlock here, to be compatible with normal mutexes on other platforms
     if (mutex->kind == PTHREAD_MUTEX_NORMAL && sem->ss_NestCount > 1) {

@@ -18,6 +18,7 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 
+/* Altered (2026 John KNIPPER): notes on signal delivery. */
 #include "pthread_intern.h"
 
 #include <aros/debug.h>
@@ -53,12 +54,12 @@
     NOTES
         On AROS the signal mask sigprocmask() maintains is already per-task:
         it lives in the caller's PosixCBase, and a pthread is an exec task
-        with its own base. Process-wide and thread-local masks are therefore
-        the same thing here, so this forwards and only adapts the error
+        with its own base, so this forwards and only adapts the error
         convention.
 
-        As sigprocmask() notes, AROS does not deliver asynchronous signals,
-        so the mask only affects what raise() would do.
+        A signal sent to the process (kill()) is delivered in a thread
+        that does not block it, at that thread's next wait or C library
+        call; see sigprocmask().
 
     EXAMPLE
 

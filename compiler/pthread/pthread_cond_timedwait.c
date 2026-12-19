@@ -20,7 +20,9 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 
+/* Altered (2026 John KNIPPER): POSIX signals end the wait. */
 #include <proto/timer.h>
+#include <signal.h>
 #include <string.h>
 
 #include "pthread_intern.h"
@@ -47,6 +49,7 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
     struct MsgPort timermp;
     struct timerequest timerio;
     struct Task *task;
+    BOOL timedout = FALSE, signal_ready;
 
     DB2(bug("%s(%p, %p, %p, %d)\n", __FUNCTION__, cond, mutex, abstime, relative));
 
@@ -151,12 +154,16 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
     AddTail((struct List *)&cond->waiters, (struct Node *)&waiter);
     ReleaseSemaphore(&cond->semaphore);
 
-    // wait for the condition to be signalled or the timeout
+    // wait for the condition to be signalled or the timeout; the break
+    // signal is also the wake of POSIX signals (kill())
     mutex->incond++;
     pthread_mutex_unlock(mutex);
-    sigs = Wait(sigs);
-    pthread_mutex_lock(mutex);
-    mutex->incond--;
+    {
+        int ready;
+
+        sigs = __posixc_signal_wait(sigs, &ready);
+        signal_ready = ready != 0;
+    }
 
     // remove the node from the list, unless a signal took it off already;
     // a signalled waiter leaves the condition alone, as POSIX lets a
@@ -176,18 +183,22 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
     {
         // clean up the timerequest
         CloseTimerDevice((struct IORequest *)&timerio);
+        timedout = (sigs & (1 << timermp.mp_SigBit)) != 0;
+    }
 
-        // did we timeout?
-        if (sigs & (1 << timermp.mp_SigBit))
-            return ETIMEDOUT;
-        else if (sigs & SIGBREAKF_CTRL_C)
-            CondCancelPoint(mutex);
-    }
-    else
-    {
-        if (sigs & SIGBREAKF_CTRL_C)
-            CondCancelPoint(mutex);
-    }
+    // A POSIX signal is delivered here, holding nothing, not even the
+    // mutex: its default action may end the thread. A handler that ran
+    // makes this a spurious wakeup, as POSIX allows.
+    if (signal_ready)
+        __posixc_signal_deliver();
+
+    pthread_mutex_lock(mutex);
+    mutex->incond--;
+
+    if (timedout)
+        return ETIMEDOUT;
+    if (sigs & SIGBREAKF_CTRL_C)
+        CondCancelPoint(mutex);
 
     return 0;
 }

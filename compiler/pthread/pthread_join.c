@@ -22,6 +22,8 @@
 
 #include <string.h>
 
+/* Altered (2026 John KNIPPER): POSIX signals are delivered while joining. */
+#include <signal.h>
 #include "pthread_intern.h"
 #include "debug.h"
 
@@ -101,9 +103,24 @@
     inf->waiter = GET_THIS_TASK;
     while (!inf->finished && !inf->detached && inf->task == task)
     {
+        int ready;
+
         ReleaseSemaphore(&thread_sem);
-        Wait(SIGF_PARENT);
+        __posixc_signal_wait(SIGF_PARENT, &ready);
         ObtainSemaphore(&thread_sem);
+        if (ready)
+        {
+            // A POSIX signal: delivered holding nothing, and with no task
+            // for the joined thread to wake should this one end. The join
+            // goes on afterwards (POSIX: never EINTR).
+            if (inf->task == task)
+                inf->waiter = NULL;
+            ReleaseSemaphore(&thread_sem);
+            __posixc_signal_deliver();
+            ObtainSemaphore(&thread_sem);
+            if (inf->task == task)
+                inf->waiter = GET_THIS_TASK;
+        }
     }
     if (!inf->finished || inf->task != task)
     {

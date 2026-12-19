@@ -2873,9 +2873,6 @@ void __pthread_Exit_Func(void)
         return;
 
     __pthread_exiting = TRUE;
-#ifdef __AROS__
-    __stdc_set_taskexit(NULL);
-#endif
 
     // if we don't do this we can easily end up with unloaded code being executed
     for (i = 1; i < threads_used; i++)
@@ -2902,6 +2899,13 @@ void __pthread_Exit_Func(void)
             waited++;
         }
     }
+
+#ifdef __AROS__
+    // Until here a worker that the end of the program stops at a delivery
+    // point of the C library (__stdc_program_end() told its process) ends
+    // through pthread_exit(); from here no thread is to run program code.
+    __stdc_set_taskexit(NULL);
+#endif
 
     // park the survivors: their tasks and stacks are leaked on purpose
     for (i = 1; i < threads_used; i++)
