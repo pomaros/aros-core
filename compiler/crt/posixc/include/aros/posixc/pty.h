@@ -6,9 +6,10 @@
     Licensed under the AROS Public License (APL), Version 1.1.
 
     BSD pseudo-terminal helpers, declared where GNU declares them.
-    openpty() is built on posix_openpt() and its family in <stdlib.h>.
-    Both fail with ENOSYS until AROS has a pseudo-terminal device; that work
-    keeps these entry points.
+    openpty() is built on posix_openpt() and its family in <stdlib.h>, over
+    the PTY: handler (<dos/tty.h>). login_tty() makes the terminal the
+    console of the calling process; AROS has no fork(), so a child gets the
+    same with posix_spawn() and POSIX_SPAWN_SETSID. No forkpty().
 */
 
 #include <aros/system.h>

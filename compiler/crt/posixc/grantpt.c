@@ -7,6 +7,8 @@
 
 #include <errno.h>
 
+#include "__tty.h"
+
 /*****************************************************************************
 
     NAME */
@@ -28,9 +30,9 @@
         0 on success, -1 with errno set on error.
 
     NOTES
-        AROS has no pseudo-terminal device yet. The call fails with
-        ENOSYS until the terminal work provides one; it then keeps this
-        vector.
+        A pseudo-terminal's slave belongs to whoever opens it and is
+        usable as soon as the master exists: the call only checks that fd
+        is a master.
 
     EXAMPLE
 
@@ -43,7 +45,18 @@
 
 ******************************************************************************/
 {
-    (void)fd;
-    errno = ENOSYS;
-    return -1;
+    struct TTYInfo info;
+
+    if (__tty_info(fd, &info) != 0)
+    {
+        if (errno == ENOTTY)
+            errno = EINVAL;
+        return -1;
+    }
+    if (!(info.ti_Flags & TTYF_MASTER))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
 } /* grantpt() */

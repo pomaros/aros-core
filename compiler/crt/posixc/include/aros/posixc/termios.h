@@ -154,8 +154,8 @@ void cfmakeraw(struct termios *);
 int cfsetspeed(struct termios *, speed_t);
 #endif
 int tcdrain(int);
-/* tcflow(), tcflush(), tcgetsid() and tcsendbreak() fail with ENOSYS until
-   AROS has a terminal-control layer; that work keeps these entry points. */
+/* tcflush() works on a pseudo-terminal (PTY:). tcflow(), tcgetsid() and
+   tcsendbreak() fail with ENOSYS. */
 int tcflow(int, int);
 int tcflush(int, int);
 int tcgetattr(int __fd, struct termios *__termios_p);

@@ -54,11 +54,16 @@
         status has WIFEXITED() true and WEXITSTATUS() equal to the low eight bits
         of the program's return code.
 
-        Honoured flags: POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETSIGMASK and
+        Honoured flags: POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETSIGMASK,
         POSIX_SPAWN_SETSIGDEF (a new program starts with every signal at its
-        default action). POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSID,
-        POSIX_SPAWN_SETSCHEDPARAM and POSIX_SPAWN_SETSCHEDULER fail with ENOTSUP:
-        AROS has no process groups or sessions and no scheduling policy for a
+        default action) and POSIX_SPAWN_SETSID: after the file actions, the
+        terminal on the child's descriptor 0 becomes its console
+        (pr_ConsoleTask: Open("*"), CONSOLE:, /dev/tty) and the child the
+        task its break keys reach, which is what setsid() followed by
+        ioctl(0, TIOCSCTTY) does in a forked child; with no terminal on
+        descriptor 0 the child has no console. POSIX_SPAWN_SETPGROUP,
+        POSIX_SPAWN_SETSCHEDPARAM and POSIX_SPAWN_SETSCHEDULER fail with
+        ENOTSUP: AROS has no process groups and no scheduling policy for a
         process.
 
         The program gets the larger of the caller's stack, the caller's CLI

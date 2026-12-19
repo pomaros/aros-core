@@ -5,6 +5,7 @@
 #include <proto/dos.h>
 
 #include "__fdesc.h"
+#include "__tty.h"
 
 /*****************************************************************************
 
@@ -34,10 +35,10 @@
         -1      - error
 
     NOTES
-        Currently supports only ICANON. For compatibility, TCSANOW,
-        TCSADRAIN and TCSAFLUSH all apply the mode immediately. Output drain
-        and input flush are not implemented; accepting these actions does
-        not provide their full POSIX semantics.
+        A pseudo-terminal (PTY:) takes every flag and control character it
+        implements (see <dos/tty.h>). Another interactive handle (a CON:
+        window) only switches between cooked and raw with SetMode(), after
+        ICANON.
 
     EXAMPLE
 
@@ -68,17 +69,24 @@
         errno = EINVAL;
         return -1;
     }
-    if ((fdesc->fcb->privflags & _FCB_ISDIR) ||
+    if ((fdesc->fcb->privflags & (_FCB_ISDIR | _FCB_PIDFD)) ||
         !IsInteractive(fdesc->fcb->handle))
     {
         errno = ENOTTY;
         return -1;
     }
-    if (!SetMode(fdesc->fcb->handle, (t->c_lflag & ICANON) ? 0 : 1))
+
+    /* struct TTYModes is the start of struct termios */
+    if (__tty_packet(fd, ACTION_TTY_SETATTR, (SIPTR)t, opt, NULL) != 0)
     {
-        errno = __stdc_ioerr2errno(IoErr());
-        if (!errno) errno = EIO;
-        return -1;
+        if (errno != ENOTTY)
+            return -1;
+        if (!SetMode(fdesc->fcb->handle, (t->c_lflag & ICANON) ? 0 : 1))
+        {
+            errno = __stdc_ioerr2errno(IoErr());
+            if (!errno) errno = EIO;
+            return -1;
+        }
     }
     /* Do not claim a mode transition that the handler rejected. */
     if (t->c_lflag & ICANON)

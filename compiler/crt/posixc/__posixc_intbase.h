@@ -142,6 +142,9 @@ struct PosixCIntBase {
 
     /* __posixc_signal.c: this thread in its process, at the end likewise */
     struct __posixc_sigthread sigthread;
+
+    /* ptsname.c, ttyname.c: the name they return, at the end likewise */
+    char tty_name[32];
 };
 
 /* Select the calling Task's live runtime binding, including nested opens. */

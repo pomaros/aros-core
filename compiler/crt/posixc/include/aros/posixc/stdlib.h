@@ -76,8 +76,7 @@ int getloadavg(double loadavg[], int n);
 char *mkdtemp(char *);
 #endif
 
-/* XSI pseudo-terminals. They fail with ENOSYS until AROS has a
-   pseudo-terminal device; that work keeps these entry points. */
+/* XSI pseudo-terminals, over the PTY: handler (<dos/tty.h>) */
 #if defined(_GNU_SOURCE) || defined(_XOPEN_SOURCE) || defined(__USE_XOPEN_EXTENDED)
 int grantpt(int);
 int posix_openpt(int);

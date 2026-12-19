@@ -7,6 +7,8 @@
 
 #include <errno.h>
 
+#include "__tty.h"
+
 /*****************************************************************************
 
     NAME */
@@ -30,9 +32,8 @@
         0 on success, -1 with errno set on error.
 
     NOTES
-        AROS has no terminal-control layer for this request yet. The call
-        fails with ENOSYS until the terminal work provides one; it then
-        keeps this vector.
+        Only a pseudo-terminal (PTY:) has queues to discard; anything else
+        fails with ENOTTY.
 
     EXAMPLE
 
@@ -45,8 +46,10 @@
 
 ******************************************************************************/
 {
-    (void)fd;
-    (void)queue;
-    errno = ENOSYS;
-    return -1;
+    if (queue != TCIFLUSH && queue != TCOFLUSH && queue != TCIOFLUSH)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return __tty_packet(fd, ACTION_TTY_FLUSH, queue, 0, NULL);
 } /* tcflush() */

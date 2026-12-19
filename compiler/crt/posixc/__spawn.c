@@ -37,6 +37,7 @@
 #include "__posixc_children.h"
 #include "__posixc_signal.h"
 #include "__spawn.h"
+#include "__tty.h"
 
 /* Lives on the caller's stack until the child has reported. */
 struct spawn_request {
@@ -231,6 +232,11 @@ static LONG spawn_launcher(void)
        starts with every signal at its default action. */
 
     error = apply_actions(request->actions);
+    /* POSIX_SPAWN_SETSID: a new session whose controlling terminal is the
+       one on descriptor 0, as setsid() then TIOCSCTTY in a forked child.
+       Without a terminal there, no console. */
+    if (!error && attr && (attr->__flags & POSIX_SPAWN_SETSID))
+        __tty_attach(0, TRUE);
     if (!error)
     {
         __close_on_exec_fdescs();

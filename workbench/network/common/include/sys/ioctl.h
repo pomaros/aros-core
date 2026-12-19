@@ -54,8 +54,16 @@ __END_DECLS
  * Console I/O controls
  */
 #define TIOCSWINSZ  _IOW('t', 103, struct winsize)  /* set window size */
-#define TIOCSCTTY   _IO('t', 97)            /* become controlling tty; AROS has none */
+#define TIOCSCTTY   _IO('t', 97)            /* the tty becomes the process console */
 #define TIOCGWINSZ  _IOR('t', 104, struct winsize)  /* get window size */
+#define TIOCNOTTY   _IO('t', 113)           /* leave the process console */
+#define TIOCGETD    _IOR('t', 26, int)      /* get line discipline */
+#define TIOCSETD    _IOW('t', 27, int)      /* set line discipline */
+#define TIOCSIG     _IO('t', 95)            /* pty master: raise signal (int, by value) */
+
+/* Line disciplines (<dos/tty.h> TTYDISC_TTY, TTYDISC_AMIGA) */
+#define TTYDISC     0                       /* POSIX termios */
+#define AMIGADISC   1                       /* Amiga console: CSI, ISO-8859-1 */
 
 /* 
  * File I/O controls

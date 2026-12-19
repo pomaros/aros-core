@@ -372,6 +372,27 @@ static const char *__path_devstuff_u2a(const char *path)
                     return "ERR:";
             }
             else
+            if (strcmp(path + 5, "ptmx") == 0)
+                /* a new pseudo-terminal (posix_openpt()) */
+                return "PTY:";
+            else
+            if (strcmp(path + 5, "tty") == 0)
+                /* the controlling terminal: the process's console */
+                return "CONSOLE:";
+            else
+            if (strncmp(path + 5, "pts/", 4) == 0 && path[9] >= '0' && path[9] <= '9'
+                && strlen(path + 9) <= 9 && strspn(path + 9, "0123456789") == strlen(path + 9))
+            {
+                /* a pseudo-terminal's slave: PTY:<unit> */
+                char *buf = __upath_buf(__cwd_runtime_base(), 4 + strlen(path + 9) + 1);
+
+                if (!buf)
+                    return NULL;
+                strcpy(buf, "PTY:");
+                strcpy(buf + 4, path + 9);
+                return buf;
+            }
+            else
             if (path[5] == '\0')
                 return "DEV:";
         }

@@ -34,10 +34,10 @@
         0, or EINVAL for an unknown flag.
 
     NOTES
-        posix_spawn() honours RESETIDS, SETSIGDEF and SETSIGMASK. It fails
-        with ENOTSUP when SETPGROUP, SETSID, SETSCHEDPARAM or SETSCHEDULER is
-        set: AROS has no process groups or sessions, and no scheduling policy
-        for a process.
+        posix_spawn() honours RESETIDS, SETSIGDEF, SETSIGMASK and SETSID (the
+        terminal on the child's descriptor 0 becomes its console). It fails
+        with ENOTSUP when SETPGROUP, SETSCHEDPARAM or SETSCHEDULER is set:
+        AROS has no process groups and no scheduling policy for a process.
 
     EXAMPLE
 

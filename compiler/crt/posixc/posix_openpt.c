@@ -6,6 +6,10 @@
 */
 
 #include <errno.h>
+#include <fcntl.h>
+
+#include "__fdesc.h"
+#include "__cwd_runtime.h"
 
 /*****************************************************************************
 
@@ -27,9 +31,9 @@
         A descriptor of the master side, or -1 with errno set.
 
     NOTES
-        AROS has no pseudo-terminal device yet. The call fails with
-        ENOSYS until the terminal work provides one; it then keeps this
-        vector.
+        The master is a DOS handle on PTY: (L:pty-handler, see <dos/tty.h>);
+        /dev/ptmx is the same in Unix path mode. O_NOCTTY is implied: AROS
+        has no controlling terminal that an open could take.
 
     EXAMPLE
 
@@ -42,7 +46,11 @@
 
 ******************************************************************************/
 {
-    (void)oflag;
-    errno = ENOSYS;
-    return -1;
+    if ((oflag & O_ACCMODE) != O_RDWR || (oflag & ~(O_ACCMODE | O_NOCTTY | O_CLOEXEC)))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return __open(__FD_FIRSTFREE, __cwd_runtime_conversion() ? "/dev/ptmx" : "PTY:",
+                  O_RDWR | (oflag & O_CLOEXEC), 0);
 } /* posix_openpt() */

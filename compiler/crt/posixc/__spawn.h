@@ -26,7 +26,7 @@ struct __posix_spawn_action {
 
 /* The flags posix_spawn() honours; setflags() accepts all POSIX ones. */
 #define __SPAWN_HONOURED (POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETSIGDEF | \
-                          POSIX_SPAWN_SETSIGMASK)
+                          POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSID)
 #define __SPAWN_KNOWN    (__SPAWN_HONOURED | POSIX_SPAWN_SETPGROUP | \
                           POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER | \
                           POSIX_SPAWN_SETSID)
