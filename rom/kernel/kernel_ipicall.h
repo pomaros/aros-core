@@ -81,6 +81,20 @@ ULONG krnIPIAck(ULONG bits);
  */
 ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, ULONG nargs, IPTR *args);
 
+/*
+ * The same call in two steps, for a sender that may not wait and has
+ * something to do that it cannot take back once the call is certain to go.
+ * Reserve gives an entry for one asynchronous call to 'cpu', or NULL when
+ * all of the calling CPU's entries are on their way or that CPU has no
+ * queue: nothing waits and no call is run meanwhile. Commit sends the call
+ * and cannot fail; 'cpu' is the one the entry was reserved for. Unreserve
+ * gives the entry back unused. The entry may be committed or given back on
+ * another CPU than the one that reserved it.
+ */
+APTR krnIPICallReserve(ULONG cpu);
+void krnIPICallCommit(APTR reserved, ULONG cpu, struct Hook *hook, ULONG nargs, IPTR *args);
+void krnIPICallUnreserve(APTR reserved);
+
 /* Run the calls queued for the calling CPU. Interrupts are off. For its IPI handler. */
 void krnIPICallDrain(void);
 

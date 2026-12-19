@@ -154,6 +154,48 @@ int main(void)
         assert(runs[1] == 3 && last_order == 3 && host_daif[0] == m);
     }
 
+    /*
+     * A call in two steps, for a sender that may not wait. With the pool
+     * empty the reserve returns at once: it does not pause, and it runs
+     * none of this CPU's own calls although the CPU cannot take its IPI.
+     * An entry given back can be reserved again. A committed call runs on
+     * its target, and its entry comes back to the pool.
+     */
+    reset();
+    host_daif[0] = 0xc0;
+    for (n = 0; n < KRN_IPICALL_POOL - 1; n++)
+        send(0, 1, TRUE, 0);
+    send(1, 0, TRUE, 0);
+    on_pause = cpu1_drains;
+    {
+        IPTR args[1] = { 0 };
+        APTR last, none;
+
+        assert(krnIPICallReserve(5) == NULL);
+        last = krnIPICallReserve(1);
+        assert(last != NULL);
+        none = krnIPICallReserve(1);
+        assert(none == NULL && pauses == 0 && runs[0] == 0 && "reserve-does-not-wait");
+        krnIPICallUnreserve(last);
+        last = krnIPICallReserve(1);
+        assert(last != NULL && pauses == 0 && "reserve-after-unreserve");
+        assert(runs[1] == 0);
+        krnIPICallCommit(last, 1, &hook, 1, args);
+        assert(runs[1] == 0);
+        cpu_drains(1);
+        assert(runs[1] == KRN_IPICALL_POOL && "committed-call-runs");
+        for (n = 0; n < KRN_IPICALL_POOL; n++)
+        {
+            last = krnIPICallReserve(1);
+            assert(last != NULL && "entries-come-back");
+            krnIPICallCommit(last, 1, &hook, 1, args);
+        }
+        assert(krnIPICallReserve(1) == NULL && pauses == 0);
+        cpu_drains(1);
+        cpu_drains(0);
+        assert(runs[1] == 2 * KRN_IPICALL_POOL && runs[0] == 1);
+    }
+
     /* A target with no queues, or past the last CPU, is not sent to. */
     reset();
     {
@@ -164,6 +206,6 @@ int main(void)
         assert(!raised[0] && !raised[1]);
     }
 
-    puts("IPI call queues and Apple port: mask restoration, serve predicate, inline serve on an empty pool, synchronous order PASS");
+    puts("IPI call queues and Apple port: mask restoration, serve predicate, inline serve on an empty pool, synchronous order, reserved calls PASS");
     return 0;
 }

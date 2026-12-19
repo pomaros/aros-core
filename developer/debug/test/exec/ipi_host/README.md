@@ -21,12 +21,17 @@ and then restores the caller's masks, that a sender whose pool is empty runs
 its own queued call before it waits only when it cannot take its interrupt,
 and that a synchronous call returns once the target has run it, with calls
 run in the order they were sent. Targets past the last CPU and too many
-arguments send nothing. Everything runs under ASan/UBSan.
+arguments send nothing. A call in two steps (`krnIPICallReserve`,
+`krnIPICallCommit`, `krnIPICallUnreserve`) is checked too: with the pool empty
+the reserve returns NULL at once, without a pause and without running the
+sender's own calls; an entry given back can be reserved again; a committed call
+runs on its target and its entry comes back. Everything runs under ASan/UBSan.
 
-Four negative controls must fail their intended assertion: a restore that
+Seven negative controls must fail their intended assertion: a restore that
 loses the IRQ mask, the native FIQ-only predicate in place of Apple's IRQ/FIQ
-one, a sender that waits on an empty pool without serving, and serving
-without the Disable() level.
+one, a sender that waits on an empty pool without serving, serving without
+the Disable() level, a reserve that waits, an unreserve that loses the entry,
+and a commit that sends nothing.
 
 These are deterministic host contracts. They do not execute AArch64 privileged
 instructions, the idle-poll kick, real interrupts, inter-CPU races or guest

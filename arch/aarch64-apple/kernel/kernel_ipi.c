@@ -98,6 +98,23 @@ void core_CancelCallIPIs(APTR hookEntry, IPTR matchArg)
     krnIPICallCancel(hookEntry, matchArg);
 }
 
+APTR core_TryClaimCallIPI(int cpu)
+{
+    if (cpu < 0 || cpu >= KRN_IPICALL_MAXCPUS || !(AROSAppleSMPOnlineMask() & (1U << cpu)))
+        return NULL;
+    return krnIPICallReserve(cpu);
+}
+
+void core_CommitCallIPI(APTR claim, int cpu, struct Hook *hook, int nargs, IPTR *args)
+{
+    krnIPICallCommit(claim, cpu, hook, nargs, args);
+}
+
+void core_AbortCallIPI(APTR claim)
+{
+    krnIPICallUnreserve(claim);
+}
+
 int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async,
                    int nargs, IPTR *args, APTR _KB)
 {

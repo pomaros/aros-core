@@ -151,6 +151,32 @@ ULONG krnIPIAck(ULONG bits)
 }
 
 /*
+ * An entry from the calling CPU's pool if one is free now, the ones that
+ * have come back included. *queues says whether the CPU has a pool at all.
+ */
+static struct KrnIPICall *krnIPICallTake(BOOL *queues)
+{
+    ULONG flags = krnIPIPortIntrDisable();
+    struct KrnIPICPU *kcp = krnIPIData(krnIPIPortThisCPU());
+    struct KrnIPICall *call = NULL;
+
+    if (kcp)
+    {
+        if (!kcp->kcp_Free)
+            kcp->kcp_Free = __atomic_exchange_n(&kcp->kcp_Returned, NULL, __ATOMIC_ACQUIRE);
+
+        call = kcp->kcp_Free;
+        if (call)
+            kcp->kcp_Free = call->kic_Next;
+    }
+
+    krnIPIPortIntrRestore(flags);
+
+    *queues = (kcp != NULL);
+    return call;
+}
+
+/*
  * An entry from the calling CPU's pool. When all of them are on their way
  * the sender waits for one to come back; a CPU that cannot take its own
  * IPI meanwhile runs its own calls, or two such CPUs that call each other
@@ -160,23 +186,10 @@ static struct KrnIPICall *krnIPICallAlloc(void)
 {
     for (;;)
     {
-        ULONG flags = krnIPIPortIntrDisable();
-        struct KrnIPICPU *kcp = krnIPIData(krnIPIPortThisCPU());
-        struct KrnIPICall *call = NULL;
+        BOOL queues;
+        struct KrnIPICall *call = krnIPICallTake(&queues);
 
-        if (kcp)
-        {
-            if (!kcp->kcp_Free)
-                kcp->kcp_Free = __atomic_exchange_n(&kcp->kcp_Returned, NULL, __ATOMIC_ACQUIRE);
-
-            call = kcp->kcp_Free;
-            if (call)
-                kcp->kcp_Free = call->kic_Next;
-        }
-
-        krnIPIPortIntrRestore(flags);
-
-        if (call || !kcp)
+        if (call || !queues)
             return call;
 
         if (krnIPIPortCanServe())
@@ -185,10 +198,35 @@ static struct KrnIPICall *krnIPICallAlloc(void)
     }
 }
 
+/*
+ * Make an entry a call for one CPU and tell that CPU. 'done' is the
+ * counter of a synchronous call, counted up already, or NULL.
+ */
+static void krnIPICallSend(struct KrnIPICPU *target, ULONG cpu, struct KrnIPICall *call,
+                           struct Hook *hook, ULONG nargs, IPTR *args, ULONG *done)
+{
+    ULONG state, i;
+
+    call->kic_Hook.ih_Hook.h_Entry = hook->h_Entry;
+    call->kic_Hook.ih_Hook.h_SubEntry = hook->h_SubEntry;
+    call->kic_Hook.ih_Hook.h_Data = hook->h_Data;
+    for (i = 0; i < nargs; i++)
+        call->kic_Hook.ih_Args[i] = args[i];
+
+    call->kic_Done = done;
+
+    /* From here the entry is a call, for the target and for a cancel */
+    state = __atomic_load_n(&call->kic_State, __ATOMIC_RELAXED);
+    __atomic_store_n(&call->kic_State, (state & ~3UL) | KIC_QUEUED, __ATOMIC_RELEASE);
+
+    krnIPIPush(&target->kcp_Queue, call);
+    krnIPIPost(cpu, KRN_IPIF_CALL);
+}
+
 ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, ULONG nargs, IPTR *args)
 {
     ULONG done = 0;
-    ULONG cpu, i, sent = 0;
+    ULONG cpu, sent = 0;
 
     if (!hook || !mask || (nargs > IPI_CALL_HOOK_MAX_ARGS))
         return 0;
@@ -197,7 +235,6 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
     {
         struct KrnIPICPU *target;
         struct KrnIPICall *call;
-        ULONG state;
 
         if (!(mask[cpu / 32] & (1UL << (cpu % 32))))
             continue;
@@ -206,27 +243,11 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
         if (!(call = krnIPICallAlloc()))
             continue;
 
-        call->kic_Hook.ih_Hook.h_Entry = hook->h_Entry;
-        call->kic_Hook.ih_Hook.h_SubEntry = hook->h_SubEntry;
-        call->kic_Hook.ih_Hook.h_Data = hook->h_Data;
-        for (i = 0; i < nargs; i++)
-            call->kic_Hook.ih_Args[i] = args[i];
-
-        if (async)
-            call->kic_Done = NULL;
-        else
-        {
-            /* Before it is queued: the target may run it straight away */
+        /* Counted before it is queued: the target may run it straight away */
+        if (!async)
             __atomic_fetch_add(&done, 1, __ATOMIC_RELAXED);
-            call->kic_Done = &done;
-        }
 
-        /* From here the entry is a call, for the target and for a cancel */
-        state = __atomic_load_n(&call->kic_State, __ATOMIC_RELAXED);
-        __atomic_store_n(&call->kic_State, (state & ~3UL) | KIC_QUEUED, __ATOMIC_RELEASE);
-
-        krnIPIPush(&target->kcp_Queue, call);
-        krnIPIPost(cpu, KRN_IPIF_CALL);
+        krnIPICallSend(target, cpu, call, hook, nargs, args, async ? NULL : &done);
         sent++;
     }
 
@@ -260,6 +281,30 @@ static inline void krnIPICallRelease(struct KrnIPICPU *me, ULONG mycpu, struct K
 
         krnIPIPush(&owner->kcp_Returned, call);
     }
+}
+
+APTR krnIPICallReserve(ULONG cpu)
+{
+    BOOL queues;
+
+    if (!krnIPIData(cpu))
+        return NULL;
+
+    return krnIPICallTake(&queues);
+}
+
+void krnIPICallCommit(APTR reserved, ULONG cpu, struct Hook *hook, ULONG nargs, IPTR *args)
+{
+    krnIPICallSend(krnIPIData(cpu), cpu, reserved, hook, nargs, args, NULL);
+}
+
+void krnIPICallUnreserve(APTR reserved)
+{
+    ULONG flags = krnIPIPortIntrDisable();
+    ULONG mycpu = krnIPIPortThisCPU();
+
+    krnIPICallRelease(krnIPIData(mycpu), mycpu, reserved);
+    krnIPIPortIntrRestore(flags);
 }
 
 void krnIPICallDrain(void)

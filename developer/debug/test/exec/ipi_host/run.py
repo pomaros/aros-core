@@ -69,6 +69,18 @@ variants = {
     'serve-without-nest': (masks, shared,
                            replace_once(replace_once(apple_code, '    IDNESTCOUNT_INC;\n', ''), '    IDNESTCOUNT_DEC;\n', ''),
                            'run_daif == 0xc0 && run_idnest == 0'),
+    # A reserve that waits for an entry, as an ordinary call does.
+    'reserve-waits': (masks, replace_once(shared, '    return krnIPICallTake(&queues);\n}\n\nvoid krnIPICallCommit',
+                                          '    (void)queues;\n    return krnIPICallAlloc();\n}\n\nvoid krnIPICallCommit'),
+                      apple_code, 'reserve-does-not-wait'),
+    # An entry given back unused is lost to the pool.
+    'unreserve-loses-entry': (masks, replace_once(shared, '    krnIPICallRelease(krnIPIData(mycpu), mycpu, reserved);\n',
+                                                  '    (void)mycpu; (void)reserved;\n'),
+                              apple_code, 'reserve-after-unreserve'),
+    # A committed call never reaches its target.
+    'commit-not-sent': (masks, replace_once(shared, '    krnIPICallSend(krnIPIData(cpu), cpu, reserved, hook, nargs, args, NULL);\n',
+                                            '    (void)cpu; (void)reserved; (void)hook; (void)nargs; (void)args;\n'),
+                        apple_code, 'committed-call-runs'),
 }
 
 # Assertion failures in negative controls must not leave core dumps.

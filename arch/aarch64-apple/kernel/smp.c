@@ -32,6 +32,7 @@ const struct AROSAppleExecSMPAPI AROSAppleExecSMPAPI = {
  api_spin_init,api_spin_lock,api_spin_unlock,
  core_SysCallReschedTask,core_SysCallRemSwitch,
  core_DoCallIPI,core_CancelCallIPIs,
+ core_TryClaimCallIPI,core_CommitCallIPI,core_AbortCallIPI,
  api_external_exit_fence
 };
 struct AROSSMPSharedState AROSSMPState;

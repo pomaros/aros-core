@@ -162,16 +162,123 @@ void Exec_CancelSignalIPIs(struct Task *task, struct ExecBase *SysBase)
 }
 
 /*
- * TryProcessMessage() may not wait, and a Signal() for a task that runs on
- * another CPU can: it sends a call there and waits for a free entry to send
- * it in. Until there is a call that fails instead of waiting, the function
- * is not available with more than one CPU.
+ * TryProcessMessage() may not wait, and a Signal() for a task that another
+ * CPU owns can: it sends a call there, and waits for an entry to send it
+ * in when none is free. So the entry is reserved first, without waiting,
+ * and the message goes into the port only once the call that wakes its
+ * owner is certain to go.
+ *
+ * The wake-up is always a call, to this CPU as well: it runs Signal() when
+ * the registry lock is no longer held, so nothing of the scheduler runs
+ * under that lock.
+ *
+ * The registry is held for reading with interrupts off from the identity
+ * test to the commit. RemTask() makes the identity invisible first, under
+ * the same lock for writing, and only then makes the task terminal and
+ * drops the calls queued for it: a call committed here is in the queue
+ * before RemTask() looks for it.
  */
 ULONG Exec_TryProcessMessage(struct Task *task, ULONG id,
     struct Message *message, ULONG signals, struct ExecBase *SysBase)
 {
+#if defined(KERNEL_IPI_TRY_CLAIM)
+    struct KernelBase *KernelBase = __kernelBase;
+    struct MsgPort *port;
+    struct Hook hook;
+    IPTR args[3];
+    APTR claim;
+    ULONG result, state;
+    int cpu;
+
+    result = Exec_LockProcessIdentity(task, id, SysBase);
+    if (result != TPM_OK)
+        return result;
+
+    state = __atomic_load_n(&task->tc_State, __ATOMIC_ACQUIRE);
+    if ((state == TS_INVALID) || (state == TS_REMOVED) || (state == TS_TOMBSTONED))
+    {
+        result = TPM_BUSY;
+        goto done;
+    }
+
+    /* A query of the identity */
+    if ((message == NULL) && (signals == 0))
+        goto done;
+
+    port = &((struct Process *)task)->pr_MsgPort;
+    if (message != NULL)
+    {
+        if (((port->mp_Flags & PF_ACTION) != PA_SIGNAL) ||
+            (port->mp_SigTask != task) || (port->mp_SigBit >= 32))
+        {
+            result = TPM_INVALID;
+            goto done;
+        }
+        signals |= 1UL << port->mp_SigBit;
+    }
+
+    /*
+     * The CPU that can tell whether the task has to be woken: the one it
+     * runs on, or one that may run it. If the task has moved by the time
+     * the call is run, Signal() sends it on from there.
+     */
+    cpu = KrnGetCPUNumber();
+    if (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity)
+    {
+        struct IntETask *iet = IntETask(task->tc_UnionETask.tc_ETask);
+
+        if (state == TS_RUN)
+            cpu = iet->iet_CpuNumber;
+        else if (!KrnCPUInMask(cpu, iet->iet_CpuAffinity))
+        {
+            int count = KrnGetCPUCount();
+
+            for (cpu = 0; cpu < count; cpu++)
+            {
+                if (KrnCPUInMask(cpu, iet->iet_CpuAffinity))
+                    break;
+            }
+            if (cpu == count)
+            {
+                result = TPM_BUSY;
+                goto done;
+            }
+        }
+    }
+
+    claim = core_TryClaimCallIPI(cpu);
+    if (claim == NULL)
+    {
+        result = TPM_BUSY;
+        goto done;
+    }
+
+    /* Nothing can fail from here, and the message is the process's */
+    if (message != NULL)
+    {
+        EXEC_SPINLOCK_LOCK(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+        AddTail(&port->mp_MsgList, &message->mn_Node);
+        /* The type after the node is linked, as PutMsg() does */
+        __atomic_store_n(&message->mn_Node.ln_Type, NT_MESSAGE, __ATOMIC_RELEASE);
+        EXEC_SPINLOCK_UNLOCK(&port->mp_SpinLock);
+    }
+
+    hook.h_Entry = signal_hook;
+    hook.h_SubEntry = NULL;
+    hook.h_Data = NULL;
+    args[0] = (IPTR)SysBase;
+    args[1] = (IPTR)task;
+    args[2] = (IPTR)signals;
+    core_CommitCallIPI(claim, cpu, &hook, 3, args);
+
+done:
+    Exec_UnlockProcessIdentity(SysBase);
+    return result;
+#else
+    /* This port has no call that fails instead of waiting */
     (void)task; (void)id; (void)message; (void)signals; (void)SysBase;
     return TPM_UNSUPPORTED;
+#endif
 }
 #endif
 

@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <aros/apple/runtime_local.h>
 struct Task;
-#define AROS_APPLE_EXEC_SMP_API_VERSION 6
+#define AROS_APPLE_EXEC_SMP_API_VERSION 7
 struct AROSAppleExecSMPAPI {
     uint32_t version, bytes;
     uint64_t (*irq_save)(void);
@@ -23,6 +23,10 @@ struct AROSAppleExecSMPAPI {
     /* Hook calls on other CPUs (rom/kernel/kernel_ipicall.c). */
     int (*do_call_ipi)(struct Hook *, void *, int, int, IPTR *, APTR);
     void (*cancel_call_ipis)(APTR, IPTR);
+    /* One call in two steps, for a sender that may not wait. */
+    APTR (*try_claim_call_ipi)(int);
+    void (*commit_call_ipi)(APTR, int, struct Hook *, int, IPTR *);
+    void (*abort_call_ipi)(APTR);
     int (*external_exit_fence)(void *);
 };
 extern const struct AROSAppleExecSMPAPI AROSAppleExecSMPAPI;
@@ -30,7 +34,8 @@ static inline int AROSAppleExecSMPAPIValid(const struct AROSAppleExecSMPAPI *tab
 {
     return table && table->version==AROS_APPLE_EXEC_SMP_API_VERSION &&
         table->bytes==sizeof(*table) && table->resched_task &&
-        table->rem_switch && table->do_call_ipi && table->external_exit_fence;
+        table->rem_switch && table->do_call_ipi && table->try_claim_call_ipi &&
+        table->commit_call_ipi && table->abort_call_ipi && table->external_exit_fence;
 }
 static inline const struct AROSAppleExecSMPAPI *AROSAppleExecSMPAPIGet(void)
 {
