@@ -1,0 +1,17 @@
+# Copyright (C) 2026, John KNIPPER <code@jkn.me>.
+# Distributed under the AROS Public License 1.1.
+
+include $(SRCDIR)/config/aros.cfg
+
+EXEDIR := $(AROS_TESTS)/pty
+
+#MM- test : test-pty
+
+#MM test-pty : includes includes-copy linklibs kernel
+
+USER_CPPFLAGS := -D_GNU_SOURCE
+
+%build_prog mmake=test-pty \
+    progname=PtyTest files=ptytest targetdir=$(EXEDIR)
+
+%common
