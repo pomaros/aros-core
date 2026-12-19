@@ -18,8 +18,6 @@
 #if defined(__AROSEXEC_SMP__)
 #include "../exec/tls.h"
 static inline int GetCPUNumber(void) { return (int)TLS_GET(CPUNumber); }
-int cpu_SoftIntAllowed(void);
-#define CPU_SOFTINT_ALLOWED() cpu_SoftIntAllowed()
 #else
 static inline int GetCPUNumber(void) { return 0; }
 #endif
@@ -58,12 +56,28 @@ _Static_assert(sizeof(struct AROSAppleSIMDContext) ==
 #define goUser()
 #define goBack(mode)
 
+/* A refused call comes back with an error code in x0. */
 #define krnSysCall(number)                                                \
     do {                                                                  \
         __asm__ volatile("svc %0" ::                                     \
             "i"(AROS_APPLE_RUNTIME_SVC_KERNEL_BASE + (number))           \
+            : "x0", "memory", "cc");                                     \
+    } while (0)
+
+/* The same with two arguments, in x0 and x1. */
+#define krnSysCall2(number, arg1, arg2)                                   \
+    do {                                                                  \
+        register uint64_t __sc_x0 __asm__("x0") =                         \
+            (uint64_t)(uintptr_t)(arg1);                                  \
+        register uint64_t __sc_x1 __asm__("x1") = (uint64_t)(arg2);       \
+        __asm__ volatile("svc %2" : "+r"(__sc_x0), "+r"(__sc_x1) :        \
+            "i"(AROS_APPLE_RUNTIME_SVC_KERNEL_BASE + (number))           \
             : "memory", "cc");                                           \
     } while (0)
+
+/* Where the trap handler finds them (rom/kernel/kernel_intr.c). */
+#define KRNSYSCALL_ARG1(regs) ((regs)->x[0])
+#define KRNSYSCALL_ARG2(regs) ((regs)->x[1])
 
 struct Task;
 /* Copy the frame into the task's saved context; 0 when it has none. */

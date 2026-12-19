@@ -140,7 +140,14 @@ void xhciScheduleAsyncTDs(struct PCIController *hc, struct List *txlist, ULONG t
             pciusbError("xHCI",
                         DEBUGWARNCOLOR_SET "xHCI: Missing prepared transfer context for Dev=%u EP=%u" DEBUGCOLOR_RESET" \n",
                         ioreq->iouh_DevAddr, ioreq->iouh_Endpoint);
+#if defined(__AROSEXEC_SMP__)
+            /* the request queues are shared with other tasks and the NAK timeout soft interrupt */
+            xhciUnitLock(unit);
+#endif
             Remove(&ioreq->iouh_Req.io_Message.mn_Node);
+#if defined(__AROSEXEC_SMP__)
+            xhciUnitUnlock(unit);
+#endif
             ioreq->iouh_Req.io_Error = UHIOERR_HOSTERROR;
             xhciRollbackUnsubmitted(unit, ioreq, driprivate, devadrep);
             ioreq->iouh_DriverPrivate1 = NULL;
@@ -161,7 +168,13 @@ void xhciScheduleAsyncTDs(struct PCIController *hc, struct List *txlist, ULONG t
             if((txtype == UHCMD_BULKXFER) && (ioreq->iouh_Dir == UHDIR_IN))
                 trbflags |= TRBF_FLAG_ISP;
 
+#if defined(__AROSEXEC_SMP__)
+            xhciUnitLock(unit);
+#endif
             Remove(&ioreq->iouh_Req.io_Message.mn_Node);
+#if defined(__AROSEXEC_SMP__)
+            xhciUnitUnlock(unit);
+#endif
             unit->hu_NakTimeoutFrame[devadrep] =
                 (ioreq->iouh_Flags & UHFF_NAKTIMEOUT) ? hc->hc_FrameCounter + (ioreq->iouh_NakTimeout << XHCI_NAKTOSHIFT) : 0;
             pciusbXHCIDebugV("xHCI",
@@ -196,9 +209,9 @@ void xhciScheduleAsyncTDs(struct PCIController *hc, struct List *txlist, ULONG t
                     FreeMem(driprivate, sizeof(*driprivate));
                     ReplyMsg(&ioreq->iouh_Req.io_Message);
                 } else {
-                    Disable();
+                    xhciUnitLock(unit);
                     AddHead(txlist, (struct Node *) ioreq);
-                    Enable();
+                    xhciUnitUnlock(unit);
                 }
             }
         }

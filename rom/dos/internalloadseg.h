@@ -19,12 +19,14 @@ struct HunkRelocList
     ULONG                 *offsets;
     ULONG                  noffsets, ocap;
     BOOL                   lost;
+    ULONG                 *memreq;
+    ULONG                  nmem;
 };
 #endif
 
 /* segdata node of a SEGTYPE_HUNK seglist.
-   hsn_Relocs (non-68k): the groups and offsets follow the node in the same
-   allocation, so UnLoadSeg() frees them with the node (GSLI_68KRELOCS).
+   hsn_Relocs, hsn_Memory (non-68k): the groups, offsets and requirements
+   follow the node in the same allocation and are freed with it.
    hsn_Image: on 64-bit hosts an AllocVec'd copy of the hunk file, because
    the seglist's own payload (loaded above 4GB, truncated relocations) is not
    interpretable there - the 68k execution router re-loads from these bytes.
@@ -34,13 +36,11 @@ struct HunkSegNode
     struct Node             hsn_Node;
 #ifndef __mc68000
     struct HunkRelocTable   hsn_Relocs;
+    struct HunkMemTable     hsn_Memory;
 #endif
     APTR                    hsn_Image;
     ULONG                   hsn_ImageSize;
 };
-
-/* Transitional spellings of the same node, still used by rom/dos/unloadseg.c
-   and rom/dos/emu68k_route.c; drop once those use struct HunkSegNode. */
 
 BPTR InternalLoadSeg_AOS(BPTR file,
                          BPTR table,

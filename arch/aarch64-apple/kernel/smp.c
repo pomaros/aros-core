@@ -1,7 +1,6 @@
 /* Copyright (C) 2026 John KNIPPER <code@jkn.me>
  * Licensed under the AROS Public License (APL) Version 1.1. */
 #include "smp.h"
-#include "self_exit.h"
 #include <exec/tasks.h>
 #include "platform_smp.h"
 #include "page_allocator.h"
@@ -13,41 +12,27 @@
 #include "kernel_cpu.h"
 #include "kernel_intr.h"
 #include "kernel_ipi.h"
+#include "kernel_scheduler.h"
 #include <aros/apple/runtime.h>
 #include <exec_platform.h>
 #include "../exec/smp_api.h"
 #include <proto/kernel.h>
-extern spinlock_t *Kernel_51_KrnSpinTryLock(spinlock_t *, ULONG, void *);
 static void api_spin_init(spinlock_t *lock) { Kernel_49_KrnSpinInit(lock,NULL); }
 static spinlock_t *api_spin_lock(spinlock_t *lock,struct Hook *hook,ULONG mode)
 { return Kernel_52_KrnSpinLock(lock,hook,mode,NULL); }
 static void api_spin_unlock(spinlock_t *lock) { Kernel_53_KrnSpinUnLock(lock,NULL); }
-static spinlock_t *api_spin_trylock(spinlock_t *lock,ULONG mode)
-{ return Kernel_51_KrnSpinTryLock(lock,mode,NULL); }
 static int api_external_exit_fence(void *task);
-static struct AppleSelfExit self_exit[AROS_APPLE_SMP_MAX_CPUS];
-static int api_self_exit_queue(void *task, void *base, AppleExitPublish publish)
-{
- unsigned cpu=AROSCPUCurrentIndex();
- if(cpu>=AROS_APPLE_SMP_MAX_CPUS || !task ||
-    task!=(void *)TLS_GET(ThisTask) || TLS_GET(IDNestCnt)<0 ||
-    ((struct Task *)task)->tc_State!=TS_TOMBSTONED) return 0;
- return AppleSelfExitQueue(&self_exit[cpu],cpu,task,base,publish);
-}
-int AROSAppleSelfExitDetached(void *departing)
-{
- unsigned cpu=AROSCPUCurrentIndex();
- return cpu<AROS_APPLE_SMP_MAX_CPUS &&
-     AppleSelfExitDetached(&self_exit[cpu],cpu,departing);
-}
+/* The run list moves and the calls between CPUs are the kernel's: Exec is
+ * linked on its own and reaches them through this table. */
+extern void core_SysCallReschedTask(struct Task *, ULONG);
+extern void core_SysCallRemSwitch(void);
 const struct AROSAppleExecSMPAPI AROSAppleExecSMPAPI = {
- 5,sizeof(struct AROSAppleExecSMPAPI),
+ AROS_APPLE_EXEC_SMP_API_VERSION,sizeof(struct AROSAppleExecSMPAPI),
  AROSAppleRuntimeIRQSave,AROSAppleRuntimeIRQRestore,
  api_spin_init,api_spin_lock,api_spin_unlock,
- core_ClaimCallIPI,core_CommitCallIPI,core_AbortCallIPI,core_CancelCallIPIs,
- core_TryClaimCallIPI,
- api_spin_trylock,
- api_self_exit_queue,api_external_exit_fence
+ core_SysCallReschedTask,core_SysCallRemSwitch,
+ core_DoCallIPI,core_CancelCallIPIs,
+ api_external_exit_fence
 };
 struct AROSSMPSharedState AROSSMPState;
 uint64_t AROSAppleSMPBootTicks(void)
@@ -74,6 +59,8 @@ uint64_t AROSAppleSMPTimeUS(void)
  * cooperates while waiting, despite masked IRQ/FIQ. The participant executes
  * no allocator, DOS, device, or scheduler operation while stopped. */
 #define AROS_APPLE_MEMORY_IPI (1U << 21)
+_Static_assert(!((AROS_APPLE_MEMORY_IPI|AROS_APPLE_TIMER_IPI)&0x3ffU),
+    "the platform's own requests must stay clear of the shared IPI_* bits");
 #define MEMORY_RENDEZVOUS_TIMEOUT_US UINT64_C(100000)
 /* A peer in WFI under a hypervisor can take longer than one window to run
  * (HVF deschedules idle vCPUs); its IPI is sent again each window. */
@@ -246,8 +233,9 @@ void AROSApplePageMutationEnd(uint64_t token)
  AROSAppleMemoryRendezvousEnd(&memory_rendezvous);
  memory_release_parked();
 }
-/* PageMapLock serializes the rendezvous and this target. Terminal freeze
- * prevents redispatch; no task storage is released until all peers detach. */
+/* PageMapLock serializes the rendezvous and this target. RemTask has taken
+ * the task off every run list, so no CPU dispatches it again; no task
+ * storage is released until every CPU that last ran it has let go of it. */
 static void *retiring_task;
 static uintptr_t retirement_fence(void)
 {
@@ -323,7 +311,6 @@ static uint32_t ap_tick_lapsed[AROS_APPLE_SMP_MAX_CPUS];
 static void ap_timer_arm(void);
 int AROSAppleSMPHandleIPI(uint32_t id)
 {
- extern void handle_ipi(uint32_t,uint32_t);
  if(id!=SCHEDULER_SGI) return 0;
  unsigned cpu=AROSCPUCurrentIndex();
  if(cpu>=AROS_APPLE_SMP_MAX_CPUS) return 1;
@@ -393,6 +380,7 @@ static void scheduler_tick(void)
   UWORD left=TLS_GET(Elapsed);
   if(left) --left;
   TLS_SET(Elapsed,left);
+  /* This CPU's own word, from its own handler. */
   if(!left) TLS_SET(ScheduleFlags,TLS_GET(ScheduleFlags)|TLSSF_Quantum|TLSSF_Switch);
  }
 }
@@ -456,6 +444,10 @@ int AROSAppleSMPPrepare(void)
 {
  bug("[SMP] IPI counters version=1 at %p cpus=%u stride=%u\n",
      (void *)AROSAppleIPIStats,AROS_APPLE_SMP_MAX_CPUS,(unsigned)sizeof(struct AROSIPIStats));
+ /* The shared scheduler runs soft interrupts on CPU 0 only. */
+ if(AROSCPUMonitorTopology()->boot_cpu!=0)
+  bug("[SMP] boot CPU is %u; soft interrupts need CPU 0 online\n",
+      (unsigned)AROSCPUMonitorTopology()->boot_cpu);
  return AROSPlatformSMPPrepare();
 }
 static uintptr_t start_one(void)

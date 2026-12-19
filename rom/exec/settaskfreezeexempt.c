@@ -61,6 +61,15 @@
     if (iet == NULL)
         return FALSE;
 
+#if defined(__AROSEXEC_SMP__)
+    /* The scheduler changes the other bits from any CPU (core_Switch) */
+    if (exempt)
+        old = (__atomic_fetch_or(&iet->iet_FreezeFlags, IETF_FREEZE_EXEMPT,
+                                 __ATOMIC_ACQ_REL) & IETF_FREEZE_EXEMPT) != 0;
+    else
+        old = (__atomic_fetch_and(&iet->iet_FreezeFlags, (UBYTE)~IETF_FREEZE_EXEMPT,
+                                  __ATOMIC_ACQ_REL) & IETF_FREEZE_EXEMPT) != 0;
+#else
     Disable();
     old = (iet->iet_FreezeFlags & IETF_FREEZE_EXEMPT) != 0;
     if (exempt)
@@ -68,6 +77,7 @@
     else
         iet->iet_FreezeFlags &= ~IETF_FREEZE_EXEMPT;
     Enable();
+#endif
 
     return old;
 

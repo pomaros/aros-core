@@ -175,9 +175,6 @@ void SetDefaultNetworkPrefsValues()
     SetInterfaceCount(0);
     SetDomain(DEFAULTDOMAIN);
     SetHostname(DEFAULTHOST);
-    SetDNS(0, DEFAULTDNS);
-    SetDNS(1, DEFAULTDNS);
-    SetDHCP(FALSE);
 
     SetAutostart(FALSE);
 
@@ -1270,8 +1267,6 @@ void ReadNetworkPrefs(CONST_STRPTR directory)
 
     /* This function will not fail. It will load as much data as possible. Rest will be default values */
 
-    SetDHCP(FALSE);
-
     CombinePath3P(filename, filenamelen, directory, "db", "general.config");
     OpenTokenFile(&tok, filename);
     while (!tok.fend)
@@ -1377,31 +1372,6 @@ void ReadNetworkPrefs(CONST_STRPTR directory)
                 }
             }
         }
-    }
-    CloseTokenFile(&tok);
-
-    CombinePath3P(filename, filenamelen, directory, "db", "netdb-myhost");
-    OpenTokenFile(&tok, filename);
-    int dnsc = 0;
-    while (!tok.fend)
-    {
-        GetNextToken(&tok, " \n");
-        if (tok.token)
-        {
-            // Host and Domain are already read from general.config
-            if (strncmp(tok.token, "NAMESERVER", 10) == 0)
-            {
-                GetNextToken(&tok, " \n");
-                SetDNS(dnsc, tok.token);
-                dnsc++;
-                if (dnsc > 1) dnsc = 1;
-            }
-        }
-    }
-    // Assume DHCP if there is no nameserver
-    if (dnsc == 0)
-    {
-        SetDHCP(TRUE);
     }
     CloseTokenFile(&tok);
 
@@ -2118,11 +2088,6 @@ LONG GetTunnelTTL(struct Interface *iface)
     return iface->tunnelTTL;
 }
 
-STRPTR GetDNS(LONG m)
-{
-    return prefs.DNS[m];
-}
-
 STRPTR GetHostname(void)
 {
     return prefs.host;
@@ -2141,11 +2106,6 @@ LONG GetInterfaceCount(void)
 BOOL GetAutostart(void)
 {
     return prefs.autostart;
-}
-
-BOOL GetDHCP(void)
-{
-    return prefs.DHCP;
 }
 
 
@@ -2208,15 +2168,6 @@ void SetTunnelTTL(struct Interface *iface, LONG w)
     iface->tunnelTTL = w;
 }
 
-void SetDNS(LONG m, STRPTR w)
-{
-    if (!IsLegal(w, IPCHARS))
-    {
-        w = DEFAULTDNS;
-    }
-    strlcpy(prefs.DNS[m], w, IPBUFLEN);
-}
-
 void SetHostname(STRPTR w)
 {
     if (!IsLegal(w, NAMECHARS))
@@ -2243,11 +2194,6 @@ void SetInterfaceCount(LONG w)
 void SetAutostart(BOOL w)
 {
     prefs.autostart = w;
-}
-
-void SetDHCP(BOOL w)
-{
-    prefs.DHCP = w;
 }
 
 void InitHost(struct Host *host)

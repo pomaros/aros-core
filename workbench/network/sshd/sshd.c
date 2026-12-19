@@ -1,16 +1,16 @@
 /*
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
  * Copyright (C) 2026 John KNIPPER.
- * Author: Fabian Schmieder (@metaneutrons)
  *
- * AROS SSH Server (sshd) using libssh 0.12.0 + mbedTLS 3.6.6
+ * AROS SSH server using libssh and mbedTLS
  *
  * Features:
  *   - Host key generation on first run (RSA 2048)
  *   - Public-key auth (ENVARC:SSH/authorized_keys, OpenSSH format)
  *   - Password auth (SHA-256 hash in ENVARC:SSH/password)
- *   - Concurrent sessions via CreateNewProc
- *   - Interactive terminal and streaming shell and command output
+ *   - One program instance per session
+ *   - Interactive shell: the session task is the new CLI's console
+ *   - Remote commands with streamed standard I/O and exit status
  *   - CTRL-C signal to shutdown
  */
 
@@ -25,18 +25,33 @@ struct Library *__libssh_SocketBase(void);
 #include <proto/dos.h>
 #include <proto/socket.h>
 #include <proto/netservice.h>
+#include <proto/timer.h>
 #include <libraries/bsdsocket.h>
+#include <exec/ports.h>
+#include <exec/execbase.h>
 #include <exec/types.h>
+#include <devices/timer.h>
 #include <dos/dostags.h>
+#include <dos/cliinit.h>     /* CLI_NEWCLI */
 #include <dos/dos.h>
-#include <dos/pipe.h>
-#include <dos/cliinit.h>
 #include <libraries/netservice.h>
 #include <utility/tagitem.h>
+#include <sys/socket.h>
+#include <errno.h>
 
+#if defined(__AROSPLATFORM_SMP__)
+#include <aros/types/spinlock_s.h>
+#include <proto/execlock.h>
+#include <resources/execlock.h>
+#endif
+
+/* libssh exposes the server-side SFTP lifetime API under this guard. */
+#define WITH_SERVER 1
 #include <libssh/libssh.h>
 #include <libssh/server.h>
 #include <libssh/callbacks.h>
+#include <libssh/sftp.h>
+#include <libssh/sftpserver.h>
 
 #include <mbedtls/pk.h>
 #include <mbedtls/rsa.h>
@@ -44,33 +59,311 @@ struct Library *__libssh_SocketBase(void);
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/error.h>
+#include <mbedtls/version.h>
 
-#include <errno.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static const char __attribute__((used)) verstag[] = "\0$VER: sshd 0.1 (19.8.2026)\r\n";
+#define SSHD_VERSION "0.2"
+static const char __attribute__((used)) verstag[] = "\0$VER: sshd " SSHD_VERSION " (4.12.2026)\r\n";
 
 #define SSHD_PORT           22
+
+/* A session instance is started like a command, with a shell's default
+ * stack; the key exchange and mbedTLS need far more. The startup code
+ * swaps to a stack this large if it was given less. */
+ULONG __stack = 131072;
 #define SSHD_HOST_KEY       "ENVARC:SSH/host_key"
 #define SSHD_AUTH_KEYS      "ENVARC:SSH/authorized_keys"
 #define SSHD_PASSWORD_FILE  "ENVARC:SSH/password"
 #define SSHD_CONFIG_DIR     "ENVARC:SSH"
-#define SSHD_BANNER         "AROS SSH Server 0.1"
+#define SSHD_HOME_VAR       "SSH/Home"  /* ENV: variable: where sessions start */
+#define SSHD_HOME_DEFAULT   "SYS:"
+#define SSHD_SELF_DEFAULT   "SYS:System/Network/Services/sshd"
+#define SSHD_MAX_UNAUTHENTICATED 4
+#define SSHD_MIN_MEMORY_FLOOR    (2UL * 1024 * 1024)
+#define SSHD_MEMORY_SHARE        8UL
+#define SSHD_SESSION_MEMORY_EST  (512UL * 1024)
+#define SSHD_HANDOFF_TIMEOUT     10UL
+#define SSHD_KEX_TIMEOUT         60L
+#define SSHD_PORT_NAME           "sshd.auth.%08lx"
+#define SSHD_BANNER         "AROS SSH Server " SSHD_VERSION
 #define RSA_KEY_BITS        2048
 #define MAX_LINE            1024
 #define BUF_SIZE            4096
 
-/* Each listener or session is a separate DOS program with its own runtime. */
+/* A select() set for one descriptor. bsdsocket descriptor numbers come
+ * from a table shared by the whole system and can be far above
+ * FD_SETSIZE; WaitSelect() reads as many words as its first argument
+ * asks for, so the set is sized from the descriptor itself. */
+struct OneFdSet {
+    fd_mask *words;
+    size_t   nwords;
+    int      fd;
+};
+
+static BOOL onefd_init(struct OneFdSet *set, int fd)
+{
+    set->fd = fd;
+    set->nwords = fd >= 0 ? (size_t)fd / NFDBITS + 1 : 1;
+    set->words = calloc(set->nwords, sizeof(*set->words));
+    return set->words != NULL;
+}
+
+static fd_set *onefd_arm(struct OneFdSet *set)
+{
+    memset(set->words, 0, set->nwords * sizeof(*set->words));
+    if (set->fd >= 0)
+        set->words[set->fd / NFDBITS] = (fd_mask)1 << (set->fd % NFDBITS);
+    return (fd_set *)set->words;
+}
+
+static BOOL onefd_isset(const struct OneFdSet *set)
+{
+    return set->fd >= 0 &&
+           (set->words[set->fd / NFDBITS] &
+            ((fd_mask)1 << (set->fd % NFDBITS))) != 0;
+}
+
+static void onefd_free(struct OneFdSet *set)
+{
+    free(set->words);
+    set->words = NULL;
+}
+
+/* The main task's base. Every other task of this program that touches a
+ * socket keeps its own in tc_UserData; since sessions became program
+ * instances of their own, none of them does. */
+static struct Task *DaemonTask;
 static struct Library *DaemonSocketBase;
+
+/* Only the listener mutates slots. A worker first requests its socket,
+ * then releases its slot on authentication or startup failure. */
+struct AdmissionNotice {
+    struct Message msg;
+    ULONG token, worker_id;
+    LONG socket_id;
+    BOOL ready, obtained;
+};
+
+struct PendingAdmission {
+    ULONG token, worker_id, since;
+    LONG accepted_fd, socket_id;
+};
+
+static struct PendingAdmission PendingAdmissions[SSHD_MAX_UNAUTHENTICATED];
+static struct MsgPort *AdmissionPort;
+static char AdmissionPortName[32];
+struct Device *TimerBase;
+static struct timerequest AdmissionTimerReq;
+static IPTR AdmissionMemoryFloor;
+static ULONG NextAdmissionToken;
+
+/* These globals belong to the independently loaded worker. */
+static struct MsgPort *WorkerReply;
+static ULONG WorkerToken;
+static BOOL WorkerObtained;
+
+static BOOL send_to_admission_port(CONST_STRPTR name, struct AdmissionNotice *notice)
+{
+    struct MsgPort *port;
+
+#if defined(__AROSPLATFORM_SMP__)
+    void *ExecLockBase = OpenResource("execlock.resource");
+    if (ExecLockBase == NULL)
+        return FALSE;
+    ObtainSystemLock(&SysBase->PortList, SPINLOCK_MODE_READ, LOCKF_FORBID);
+#else
+    Forbid();
+#endif
+    port = (struct MsgPort *)FindName(&SysBase->PortList, name);
+    if (port)
+        PutMsg(port, &notice->msg);
+#if defined(__AROSPLATFORM_SMP__)
+    ReleaseSystemLock(&SysBase->PortList, LOCKF_FORBID);
+#else
+    Permit();
+#endif
+    return port != NULL;
+}
+
+/* netlib's strerror() asks bsdsocket.library through the global SocketBase,
+ * which this daemon never sets (each task has its own base, above), so any
+ * strerror() call - libssh logs with it - would jump through a NULL base.
+ * The C library's table covers the same errno values. */
+char *__posixc_strerror(int n);
+char *strerror(int n)
+{
+    return __posixc_strerror(n);
+}
 
 struct Library *__libssh_SocketBase(void)
 {
-    return DaemonSocketBase;
+    struct Task *me = FindTask(NULL);
+
+    if (me == DaemonTask)
+        return DaemonSocketBase;
+    return (struct Library *)me->tc_UserData;
 }
 struct Library *NetServicesBase;        /* optional: set when run as a managed service */
 static volatile BOOL g_shutdown = FALSE;
+
+static ULONG admission_now(void)
+{
+    struct timeval tv;
+
+    GetUpTime(&tv);
+    return (ULONG)tv.tv_secs;
+}
+
+static struct PendingAdmission *find_pending(ULONG token)
+{
+    for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+        if (PendingAdmissions[i].token == token)
+            return &PendingAdmissions[i];
+    return NULL;
+}
+
+/* EWOULDBLOCK means the worker already took the unique ID. Other errors,
+ * e.g. a temporarily full descriptor table, must leave the ID for retry. */
+static void retire_admission(struct PendingAdmission *slot)
+{
+    if (slot->accepted_fd >= 0)
+        CloseSocket(slot->accepted_fd);
+    if (slot->socket_id >= 0)
+    {
+        LONG fd = ObtainSocket(slot->socket_id, 0, 0, 0);
+        if (fd < 0 && Errno() != EWOULDBLOCK)
+            return;
+        if (fd >= 0)
+            CloseSocket(fd);
+    }
+    slot->token = 0;
+}
+
+static BOOL create_admission_port(void)
+{
+    ULONG daemon_id = GetETaskID(DaemonTask);
+
+#if defined(__AROSPLATFORM_SMP__)
+    if (OpenResource("execlock.resource") == NULL)
+        return FALSE;
+#endif
+    snprintf(AdmissionPortName, sizeof(AdmissionPortName),
+             SSHD_PORT_NAME, (unsigned long)daemon_id);
+    AdmissionPort = CreateMsgPort();
+    if (AdmissionPort == NULL)
+        return FALSE;
+
+    AdmissionPort->mp_Node.ln_Name = (STRPTR)AdmissionPortName;
+    AddPort(AdmissionPort);
+    return TRUE;
+}
+
+/* Synchronous replies keep both the request and its reply port alive. */
+static LONG worker_notice(BOOL ready)
+{
+    struct AdmissionNotice notice = {0};
+
+    notice.msg.mn_Length = sizeof(notice);
+    notice.msg.mn_ReplyPort = WorkerReply;
+    notice.token = WorkerToken;
+    notice.worker_id = GetETaskID(DaemonTask);
+    notice.ready = ready;
+    notice.obtained = WorkerObtained;
+    notice.socket_id = -1;
+    if (send_to_admission_port(AdmissionPortName, &notice))
+    {
+        WaitPort(WorkerReply);
+        GetMsg(WorkerReply);
+    }
+    return notice.socket_id;
+}
+
+static void finish_admission(void)
+{
+    if (WorkerReply)
+    {
+        worker_notice(FALSE);
+        DeleteMsgPort(WorkerReply);
+        WorkerReply = NULL;
+    }
+}
+
+static void service_admissions(void)
+{
+    struct AdmissionNotice *notice;
+    ULONG now = admission_now();
+
+    while ((notice = (struct AdmissionNotice *)GetMsg(AdmissionPort)))
+    {
+        struct PendingAdmission *slot = NULL;
+        if (notice->msg.mn_Length == sizeof(*notice) && notice->token)
+            slot = find_pending(notice->token);
+        if (slot)
+        {
+            if (notice->ready && slot->accepted_fd >= 0 &&
+                now - slot->since < SSHD_HANDOFF_TIMEOUT)
+            {
+                notice->socket_id = ReleaseSocket(slot->accepted_fd, UNIQUE_ID);
+                if (notice->socket_id >= 0)
+                {
+                    slot->accepted_fd = -1;
+                    slot->socket_id = notice->socket_id;
+                    slot->worker_id = notice->worker_id;
+                    slot->since = now;
+                }
+                else
+                    retire_admission(slot);
+            }
+            else if (!notice->ready && slot->worker_id == notice->worker_id)
+            {
+                if (notice->obtained)
+                    slot->socket_id = -1;
+                retire_admission(slot);
+            }
+        }
+        ReplyMsg(&notice->msg);
+    }
+
+    for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+    {
+        struct PendingAdmission *slot = &PendingAdmissions[i];
+        if (!slot->token || now - slot->since < SSHD_HANDOFF_TIMEOUT)
+            continue;
+        if (slot->accepted_fd >= 0 || !FindTaskByPID(slot->worker_id))
+            retire_admission(slot);
+        else if (slot->socket_id >= 0)
+        {
+            LONG fd = ObtainSocket(slot->socket_id, 0, 0, 0);
+            if (fd >= 0)
+            {
+                CloseSocket(fd);
+                slot->token = 0;
+            }
+            else if (Errno() == EWOULDBLOCK)
+                slot->socket_id = -1; /* still counts until auth or exit */
+        }
+    }
+}
+
+static void destroy_admission_port(void)
+{
+    if (AdmissionPort)
+    {
+        struct Message *msg;
+
+        RemPort(AdmissionPort);
+        while ((msg = GetMsg(AdmissionPort)))
+            ReplyMsg(msg); /* READY requests start with a refused socket ID */
+        DeleteMsgPort(AdmissionPort);
+        for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+            if (PendingAdmissions[i].token)
+                retire_admission(&PendingAdmissions[i]);
+        CloseDevice((struct IORequest *)&AdmissionTimerReq);
+    }
+}
 
 /* --- Utility: SHA-256 hex digest --- */
 static void sha256_hex(const char *input, char *output)
@@ -84,6 +377,22 @@ static void sha256_hex(const char *input, char *output)
     output[64] = '\0';
 }
 
+/*
+ * Start libssh. ssh_init() fails when libssh cannot seed its random
+ * generator; it counts a failed call too, so balance it.
+ */
+static BOOL start_libssh(void)
+{
+    if (ssh_init() < 0)
+    {
+        ssh_finalize();
+        Printf("sshd: cannot initialise libssh; "
+               "is a random source (entropy.resource) present?\n");
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* --- Host key generation using mbedTLS --- */
 static BOOL generate_host_key(void)
 {
@@ -94,6 +403,7 @@ static BOOL generate_host_key(void)
     unsigned char buf[16384];
     int ret;
     BPTR fh;
+    size_t pem_len;
 
     Printf("sshd: Generating RSA %ld-bit host key...\n", (long)RSA_KEY_BITS);
 
@@ -120,13 +430,36 @@ static BOOL generate_host_key(void)
     /* Ensure config directory exists */
     BPTR lock = CreateDir(SSHD_CONFIG_DIR);
     if (lock) UnLock(lock);
+    lock = Lock(SSHD_CONFIG_DIR, SHARED_LOCK);
+    if (!lock)
+    {
+        ret = -1;
+        goto fail;
+    }
+    UnLock(lock);
 
     /* Save to file */
     fh = Open(SSHD_HOST_KEY, MODE_NEWFILE);
-    if (!fh) goto fail;
+    if (!fh)
+    {
+        ret = -1;
+        goto fail;
+    }
 
-    Write(fh, buf, strnlen((char *)buf, sizeof(buf)));
-    Close(fh);
+    pem_len = strnlen((char *)buf, sizeof(buf));
+    if (!pem_len || Write(fh, buf, pem_len) != (LONG)pem_len)
+    {
+        Close(fh);
+        DeleteFile(SSHD_HOST_KEY);
+        ret = -1;
+        goto fail;
+    }
+    if (!Close(fh))
+    {
+        DeleteFile(SSHD_HOST_KEY);
+        ret = -1;
+        goto fail;
+    }
 
     Printf("sshd: Host key saved to %s\n", (IPTR)SSHD_HOST_KEY);
 
@@ -136,7 +469,7 @@ static BOOL generate_host_key(void)
     return TRUE;
 
 fail:
-    Printf("sshd: Failed to generate host key (mbedtls error %ld)\n", (long)ret);
+    Printf("sshd: Failed to create host key (error %ld)\n", (long)ret);
     mbedtls_pk_free(&pk);
     mbedtls_ctr_drbg_free(&ctr_drbg);
     mbedtls_entropy_free(&entropy);
@@ -163,24 +496,36 @@ static BOOL ensure_host_key(void)
  * and never queues it for ssh_message_get(): a channel open would be refused
  * ("administratively prohibited"). So the channel and its requests are taken
  * by callbacks too, and recorded here. */
+struct ShellCon;
+static void con_break(struct ShellCon *con);
+
 struct SessionCtx {
     int authenticated;
-    BOOL peer_closed;
+    BOOL peer_closed;                   /* the client closed the session channel */
     ssh_channel channel;                /* the session channel, one per connection */
     struct ssh_channel_callbacks_struct chan_cb;
     int got_shell;                      /* a shell or exec request was accepted */
     char *exec_cmd;                     /* exec: the command, strdup()ed */
     int pty;                            /* a pty was asked for: a terminal is at the other end */
     int cols, rows;                     /* the terminal's size, from pty-req and window-change */
+    sftp_session sftp;                  /* the sftp subsystem, when asked for */
+    struct ShellCon *con;               /* the console of the shell or command */
 };
+
+static void mark_authenticated(struct SessionCtx *ctx)
+{
+    if (!ctx->authenticated)
+    {
+        ctx->authenticated = 1;
+        finish_admission();
+    }
+}
 
 /* --- Public key authentication callback --- */
 static int auth_pubkey_cb(ssh_session session, const char *user,
                           struct ssh_key_struct *pubkey,
                           char signature_state, void *userdata)
 {
-    struct SessionCtx *ctx = userdata;
-
     (void)session;
 
     if (strcmp(user, "root") != 0)
@@ -242,7 +587,7 @@ static int auth_pubkey_cb(ssh_session session, const char *user,
 
     Close(fh);
     if (found)
-        ctx->authenticated = 1;
+        mark_authenticated(userdata);
     return found ? SSH_AUTH_SUCCESS : SSH_AUTH_DENIED;
 }
 
@@ -250,8 +595,6 @@ static int auth_pubkey_cb(ssh_session session, const char *user,
 static int auth_password_cb(ssh_session session, const char *user,
                             const char *password, void *userdata)
 {
-    struct SessionCtx *ctx = userdata;
-
     (void)session;
 
     if (strcmp(user, "root") != 0)
@@ -276,21 +619,22 @@ static int auth_password_cb(ssh_session session, const char *user,
     char computed_hash[65];
     sha256_hex(password, computed_hash);
 
-    if (strcmp(computed_hash, stored_hash) == 0)
+    /* In constant time: how far two hashes agree must not show in how
+     * long the answer takes */
     {
-        ctx->authenticated = 1;
-        return SSH_AUTH_SUCCESS;
+        unsigned char diff = (len == 64) ? 0 : 1;
+        int k;
+
+        for (k = 0; k < 64; k++)
+            diff |= (unsigned char)(computed_hash[k] ^ stored_hash[k]);
+        if (diff == 0)
+        {
+            mark_authenticated(userdata);
+            return SSH_AUTH_SUCCESS;
+        }
     }
 
     return SSH_AUTH_DENIED;
-}
-
-static void peer_closed_channel(ssh_session session, ssh_channel channel, void *userdata)
-{
-    struct SessionCtx *ctx = userdata;
-    (void)session;
-    (void)channel;
-    ctx->peer_closed = TRUE;
 }
 
 /* --- Channel callbacks: pty-req, shell, exec, window-change --- */
@@ -329,6 +673,18 @@ static int chan_exec_cb(ssh_session session, ssh_channel channel, const char *co
     return 0;
 }
 
+/* A "signal" request (RFC 4254 6.9): AmigaDOS has one break for all of
+ * them, ^C, as a terminal's ^C would send. */
+static void chan_signal_cb(ssh_session session, ssh_channel channel,
+                           const char *signal, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    (void)session; (void)channel; (void)signal;
+    if (ctx->con)
+        con_break(ctx->con);
+}
+
 static int chan_winch_cb(ssh_session session, ssh_channel channel,
                          int width, int height, int pxwidth, int pxheight, void *userdata)
 {
@@ -338,6 +694,48 @@ static int chan_winch_cb(ssh_session session, ssh_channel channel,
     ctx->cols = width;
     ctx->rows = height;
     return 0;
+}
+
+/* The sftp subsystem: libssh's own SFTP server, on POSIX file calls
+ * (posixc), so clients see Unix paths such as /RAM/x or /SYS/Prefs. It
+ * serves file transfer for sftp, WinSCP and OpenSSH's scp, which speaks
+ * SFTP since OpenSSH 9. */
+static int chan_subsystem_cb(ssh_session session, ssh_channel channel,
+                             const char *subsystem, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    if (ctx->got_shell ||
+        sftp_channel_default_subsystem_request(session, channel, subsystem,
+                                               &ctx->sftp) != SSH_OK)
+        return SSH_ERROR;
+    ctx->got_shell = 1;
+    return SSH_OK;
+}
+
+/* Channel data: the sftp server's while it runs (libssh's default
+ * callback, which waits for a packet to be complete; patched in this
+ * tree's libssh, see workbench/libs/libssh). Otherwise none of it is
+ * taken here, and it stays for ssh_channel_read(). */
+static int chan_data_cb(ssh_session session, ssh_channel channel, void *data,
+                        uint32_t len, int is_stderr, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    if (ctx->sftp == NULL)
+        return 0;
+    return sftp_channel_default_data_callback(session, channel, data, len,
+                                              is_stderr, &ctx->sftp);
+}
+
+/* The client's channel close: the session's last exchange before the
+ * disconnect waits for it. */
+static void chan_close_cb(ssh_session session, ssh_channel channel, void *userdata)
+{
+    struct SessionCtx *ctx = userdata;
+
+    (void)session; (void)channel;
+    ctx->peer_closed = TRUE;
 }
 
 /* A session channel, once the client is authenticated: one per connection. */
@@ -351,11 +749,14 @@ static ssh_channel chan_open_cb(ssh_session session, void *userdata)
         return NULL;
     memset(&ctx->chan_cb, 0, sizeof(ctx->chan_cb));
     ctx->chan_cb.userdata = ctx;
-    ctx->chan_cb.channel_close_function = peer_closed_channel;
+    ctx->chan_cb.channel_close_function = chan_close_cb;
     ctx->chan_cb.channel_pty_request_function = chan_pty_cb;
     ctx->chan_cb.channel_shell_request_function = chan_shell_cb;
     ctx->chan_cb.channel_exec_request_function = chan_exec_cb;
     ctx->chan_cb.channel_pty_window_change_function = chan_winch_cb;
+    ctx->chan_cb.channel_subsystem_request_function = chan_subsystem_cb;
+    ctx->chan_cb.channel_signal_function = chan_signal_cb;
+    ctx->chan_cb.channel_data_function = chan_data_cb;
     ssh_callbacks_init(&ctx->chan_cb);
     ssh_set_channel_callbacks(ctx->channel, &ctx->chan_cb);
     return ctx->channel;
@@ -371,8 +772,11 @@ static ssh_channel chan_open_cb(ssh_session session, void *userdata)
  * been typed, the handles are interactive (the shell prompts), and ^C
  * breaks the shell's command. */
 
-
 #define CON_INMAX   2048
+/* DOS returns fh_Arg1 in dp_Arg1. Tag the original input handle so a
+ * later CLI cannot be mistaken for this one after its input is closed. */
+#define CON_STDERR  1
+#define CON_STDIN   2
 #define CON_READQ   8
 
 struct ShellCon {
@@ -385,13 +789,77 @@ struct ShellCon {
     int               nread;
     int               opens;            /* handles of ours still open */
     BOOL              eof;              /* no more input */
-    struct Task      *breaktask;        /* gets ^C: the console's last reader */
+    LONG              exit_rc;          /* the shell's return code as it closed */
+    BOOL              linewise;         /* a read gets one line at most */
+    BPTR              in_fh;            /* the input handle given to the shell or command */
     /* the line discipline, for a client that asked for a pty */
     char              line[512];
     int               len;
     int               esc;              /* 1 after ESC, 2 inside ESC [ ... */
     BOOL              last_cr;
 };
+
+/* Whether the console's handles say they are interactive. A shell without
+ * a terminal at the other end (ssh host < script) is told no, so it
+ * neither prompts nor announces its end, as a Unix shell reading a pipe
+ * would not. A single command is told yes: the shell that starts it would
+ * otherwise read ahead of a non-interactive input and swallow what the
+ * command was to read. */
+static LONG con_interactive(struct ShellCon *con)
+{
+    return (con->ctx->pty || !con->linewise) ? DOSTRUE : DOSFALSE;
+}
+
+/* ^C to what runs on the console. That is the CLI process whose standard
+ * input is this console's handle: the command, or the shell a command runs
+ * in. A command that neither reads nor writes the console (Wait 60) is
+ * found that way. A queued read also identifies a live task until we reply. */
+static void con_break(struct ShellCon *con)
+{
+    struct RootNode *root = DOSBase->dl_Root;
+    struct Task *t = NULL;
+    ULONG i, max;
+
+    /* Keep a matched process alive through Signal(), including on SMP.
+     * Inspect process fields only: DOS can already be freeing its CLI. */
+    ObtainSemaphore(&root->rn_RootLock);
+    max = MaxCli();
+    for (i = 1; i <= max && !t; i++)
+    {
+        struct Process *pr = FindCliProc(i);
+        if (pr && (pr->pr_ConsoleTask == con->port ||
+                   (con->in_fh && pr->pr_CIS == con->in_fh)))
+        {
+            t = (struct Task *)pr;
+            Signal(t, SIGBREAKF_CTRL_C);
+        }
+    }
+    ReleaseSemaphore(&root->rn_RootLock);
+    if (!t && con->nread && con->readq[0]->dp_Port)
+    {
+        t = con->readq[0]->dp_Port->mp_SigTask;
+        if (t)
+            Signal(t, SIGBREAKF_CTRL_C);
+    }
+}
+
+/* The return code a shell holds, sampled from a packet's sender: a CLI
+ * process that reads its next line, or closes its console as it ends,
+ * holds the return code of the command it ran last. The sender waits for
+ * the reply meanwhile, so its CLI structure stays put. */
+static void con_sample_rc(struct ShellCon *con, struct DosPacket *dp)
+{
+    struct Task *t = dp->dp_Port ? dp->dp_Port->mp_SigTask : NULL;
+
+    if (t && t->tc_Node.ln_Type == NT_PROCESS)
+    {
+        struct CommandLineInterface *cli =
+            BADDR(((struct Process *)t)->pr_CLI);
+
+        if (cli)
+            con->exit_rc = cli->cli_ReturnCode;
+    }
+}
 
 /* Answer the waiting reads from what has been typed, or with the end. */
 static void con_serve_reads(struct ShellCon *con)
@@ -401,12 +869,31 @@ static void con_serve_reads(struct ShellCon *con)
         struct DosPacket *dp = con->readq[0];
         LONG n = con->ilen < dp->dp_Arg3 ? con->ilen : dp->dp_Arg3;
 
+        /* A shell gets a line per read, as from a console. When it starts
+         * a command, RunCommand() puts the command's arguments into the
+         * input buffer for ReadArgs(), and whatever the shell had read
+         * beyond its line would be lost: a script sent in one piece ran
+         * its first line only. */
+        if (con->linewise)
+        {
+            char *nl = memchr(con->in, '\n', n);
+
+            if (nl)
+                n = nl - con->in + 1;
+        }
+
         memcpy((APTR)dp->dp_Arg2, con->in, n);
         memmove(con->in, con->in + n, con->ilen - n);
         con->ilen -= n;
         memmove(con->readq, con->readq + 1, --con->nread * sizeof(con->readq[0]));
         ReplyPkt(dp, n, 0);
     }
+}
+
+/* Reserve space for the pending terminal line when Return submits it. */
+static int con_input_room(const struct ShellCon *con)
+{
+    return CON_INMAX - con->ilen - con->len;
 }
 
 static void con_queue_input(struct ShellCon *con, const char *s, int n)
@@ -455,8 +942,7 @@ static void con_input(struct ShellCon *con, const char *in, int n)
         {
             ssh_channel_write(con->channel, "^C\r\n", 4);
             con->len = 0;
-            if (con->breaktask)
-                Signal(con->breaktask, SIGBREAKF_CTRL_C);
+            con_break(con);
         }
         else if (c == 0x04)                         /* ^D on an empty line: the end */
         {
@@ -506,10 +992,7 @@ static void con_packets(struct ShellCon *con)
         switch (dp->dp_Type)
         {
         case ACTION_READ:
-            /* ^C goes to whoever reads the console: the shell, and so
-             * the command it runs (as con-handler does) */
-            if (dp->dp_Port && dp->dp_Port->mp_SigTask)
-                con->breaktask = dp->dp_Port->mp_SigTask;
+            con_sample_rc(con, dp);
             if (con->nread < CON_READQ)
             {
                 con->readq[con->nread++] = dp;
@@ -519,7 +1002,18 @@ static void con_packets(struct ShellCon *con)
                 ReplyPkt(dp, -1, ERROR_OBJECT_IN_USE);
             break;
         case ACTION_WRITE:
-            con_output(con, (const char *)dp->dp_Arg2, dp->dp_Arg3);
+            if (con->channel == NULL)
+            {
+                ReplyPkt(dp, dp->dp_Arg3, 0);
+                break;
+            }
+            if ((dp->dp_Arg1 & CON_STDERR) && !con->ctx->pty)
+                /* the command's error output, apart from its output */
+                ssh_channel_write_stderr(con->channel,
+                                         (const char *)dp->dp_Arg2,
+                                         dp->dp_Arg3);
+            else
+                con_output(con, (const char *)dp->dp_Arg2, dp->dp_Arg3);
             ReplyPkt(dp, dp->dp_Arg3, 0);
             break;
         case ACTION_WAIT_CHAR:
@@ -532,12 +1026,15 @@ static void con_packets(struct ShellCon *con)
             struct FileHandle *fh = BADDR(dp->dp_Arg1);
 
             fh->fh_Arg1 = (SIPTR)con;
-            fh->fh_Interactive = DOSTRUE;
+            fh->fh_Interactive = con_interactive(con);
             con->opens++;
             ReplyPkt(dp, DOSTRUE, 0);
             break;
         }
         case ACTION_END:
+            if (dp->dp_Arg1 & CON_STDIN)
+                con->in_fh = BNULL;
+            con_sample_rc(con, dp);
             con->opens--;
             ReplyPkt(dp, DOSTRUE, 0);
             break;
@@ -557,16 +1054,17 @@ static void con_packets(struct ShellCon *con)
     }
 }
 
-/* One of the console's handles. */
-static BPTR con_handle(struct ShellCon *con)
+/* One of the handles served by this console. */
+
+static BPTR con_handle(struct ShellCon *con, int stream_flag)
 {
     struct FileHandle *fh = AllocDosObject(DOS_FILEHANDLE, NULL);
 
     if (fh == NULL)
         return BNULL;
     fh->fh_Type = con->port;
-    fh->fh_Arg1 = (SIPTR)con;
-    fh->fh_Interactive = DOSTRUE;
+    fh->fh_Arg1 = (SIPTR)con | stream_flag;
+    fh->fh_Interactive = con_interactive(con);
     con->opens++;
     return MKBADDR(fh);
 }
@@ -576,7 +1074,8 @@ static BPTR con_handle(struct ShellCon *con)
  * its console - this session task, which must be free to answer. */
 struct ShellStart {
     struct Message msg;
-    BPTR           in, out;
+    BPTR           in, out, err;
+    const char    *cmd;     /* NULL: an interactive shell */
     LONG           rc;
 };
 
@@ -587,48 +1086,84 @@ static void shell_starter_entry(void)
 
     WaitPort(&me->pr_MsgPort);
     ss = (struct ShellStart *)GetMsg(&me->pr_MsgPort);
+    if (ss->cmd)
+    {
+        /* One command, run to its end here while the session task serves
+         * its console. A synchronous SystemTags() leaves the handles open,
+         * so they are closed here, which is what ends the session's loop. */
+        ss->rc = SystemTags(ss->cmd,
+            SYS_Input,      (IPTR)ss->in,
+            SYS_Output,     (IPTR)ss->out,
+            SYS_Error,      (IPTR)ss->err,
+            NP_WindowPtr,   (IPTR)-1,
+            TAG_DONE);
+        if (ss->rc != -1)
+        {
+            Close(ss->in);
+            Close(ss->out);
+            Close(ss->err);
+        }
+        return;
+    }
     /* A new interactive CLI (CLI_NEWCLI) that takes its commands from its
      * input until that ends - a SYSTEM one would run one line and stop.
      * The handles are its, and it closes them when it ends. */
     ss->rc = SystemTags("",
         SYS_Input,      (IPTR)ss->in,
         SYS_Output,     (IPTR)ss->out,
+        SYS_Error,      (IPTR)ss->err,
         SYS_CliType,    CLI_NEWCLI,
         SYS_UserShell,  TRUE,
+        NP_WindowPtr,   (IPTR)-1,
         TAG_DONE);
-    ReplyMsg(&ss->msg);
 }
 
-/* --- Interactive shell over the channel ---
- * Window changes arrive through chan_winch_cb() while the channel is read,
- * and land in ctx. */
-static void handle_terminal(ssh_session session, ssh_channel channel, struct SessionCtx *ctx)
+/* --- A shell or a command over the channel ---
+ * With cmd NULL an interactive shell, otherwise that one command; either
+ * way its input and output are this session's console, so data flows both
+ * ways while it runs (scp needs that) and binary data passes unchanged
+ * when the client asked for no pty. Window changes arrive through
+ * chan_winch_cb() while the channel is read, and land in ctx. */
+static void handle_shell(ssh_session session, ssh_channel channel, ssh_event event,
+                         struct SessionCtx *ctx, const char *cmd)
 {
     struct ShellCon *con;
-    BPTR in, out;
+    BPTR in, out, err;
     char buf[BUF_SIZE];
     int fd = ssh_get_fd(session);
-    BOOL in_eof_seen = FALSE, started = FALSE;
-    struct MsgPort *starter_reply = NULL;
+    BOOL in_eof_seen = FALSE, starter_done = FALSE, client_lost = FALSE;
+    LONG last_break = -1;
     struct Process *starter = NULL;
+    ULONG starter_id;
     struct ShellStart start = {0};
+    struct OneFdSet rset;
 
+    if (!onefd_init(&rset, fd))
+    {
+        ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
+        return;
+    }
     if ((con = AllocVec(sizeof(*con), MEMF_ANY | MEMF_CLEAR)) == NULL ||
         (con->port = CreateMsgPort()) == NULL)
     {
         ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
         FreeVec(con);
+        onefd_free(&rset);
         return;
     }
     con->channel = channel;
     con->ctx = ctx;
-    in = con_handle(con);
-    out = con_handle(con);
-    starter_reply = CreateMsgPort();
-    if (in && out && starter_reply)
+    con->linewise = (cmd == NULL);
+    in = con_handle(con, CON_STDIN);
+    con->in_fh = in;
+    out = con_handle(con, 0);
+    err = con_handle(con, CON_STDERR);
+    if (in && out && err)
         starter = CreateNewProcTags(
             NP_Entry,     (IPTR)shell_starter_entry,
             NP_Name,      (IPTR)"sshd_shell_start",
+            NP_WindowPtr, (IPTR)-1,
+            NP_NotifyOnDeath, TRUE,
             NP_StackSize, 16384,
             TAG_DONE);
     if (starter == NULL)
@@ -636,55 +1171,63 @@ static void handle_terminal(ssh_session session, ssh_channel channel, struct Ses
         ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
         if (in) FreeDosObject(DOS_FILEHANDLE, BADDR(in));
         if (out) FreeDosObject(DOS_FILEHANDLE, BADDR(out));
-        if (starter_reply) DeleteMsgPort(starter_reply);
+        if (err) FreeDosObject(DOS_FILEHANDLE, BADDR(err));
         DeleteMsgPort(con->port);
         FreeVec(con);
+        onefd_free(&rset);
         return;
     }
-    start.msg.mn_ReplyPort = starter_reply;
+    ctx->con = con;
+    starter_id = GetETaskID(starter);
     start.msg.mn_Length = sizeof(start);
     start.in = in;
     start.out = out;
+    start.err = err;
+    start.cmd = cmd;
     PutMsg(&starter->pr_MsgPort, &start.msg);
 
-    /* Serve the console while the shell starts */
-    while (!started)
+    /* The starter can still execute this program's code after SystemTags
+     * returns. Wait for its actual exit and for every console handle. */
+    for (;;)
     {
-        con_packets(con);
-        if (GetMsg(starter_reply))
-            started = TRUE;
-        else
-            Wait((1UL << con->port->mp_SigBit) | (1UL << starter_reply->mp_SigBit));
-    }
-    DeleteMsgPort(starter_reply);
-    if (start.rc == -1)
-    {
-        /* no shell: the handles were not taken */
-        ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
-        FreeDosObject(DOS_FILEHANDLE, BADDR(in));
-        FreeDosObject(DOS_FILEHANDLE, BADDR(out));
-        DeleteMsgPort(con->port);
-        FreeVec(con);
-        return;
-    }
-
-    /* Until the shell has closed its console */
-    while (con->opens > 0)
-    {
-        fd_set rfds;
         struct timeval tv = { 0, 200000 };
-        ULONG sigs = (1UL << con->port->mp_SigBit) | SIGBREAKF_CTRL_C;
+        ULONG sigs = (1UL << con->port->mp_SigBit) | SIGF_CHILD | SIGBREAKF_CTRL_C;
+        BOOL watch_socket;
 
         con_packets(con);
-        if (con->opens <= 0)
+        if (!starter_done && ChildStatus(starter_id) == CHILD_EXITED)
+        {
+            ChildFree(starter_id);
+            starter_done = TRUE;
+            if (start.rc == -1)
+            {
+                /* DOS did not take the three handles on launch failure. */
+                FreeDosObject(DOS_FILEHANDLE, BADDR(in));
+                FreeDosObject(DOS_FILEHANDLE, BADDR(out));
+                FreeDosObject(DOS_FILEHANDLE, BADDR(err));
+                con->opens -= 3;
+            }
+        }
+        if (starter_done && con->opens == 0)
             break;
 
-        if (ssh_channel_is_open(channel))
+        if (!client_lost && ssh_channel_is_open(channel))
         {
-            int nbytes = ssh_channel_read_nonblocking(channel, buf, sizeof(buf), 0);
+            /* Only what the console can hold: a command that reads slowly
+             * (an upload to a file) holds the client back instead of
+             * losing what it sent */
+            int room = con_input_room(con);
+            int nbytes = 0;
+
+            if (room > (int)sizeof(buf))
+                room = sizeof(buf);
+            if (room > 0)
+                nbytes = ssh_channel_read_nonblocking(channel, buf, room, 0);
 
             if (nbytes > 0)
                 con_input(con, buf, nbytes);
+            if (nbytes == SSH_ERROR)
+                client_lost = TRUE;
             if (nbytes == SSH_ERROR || !ssh_channel_is_open(channel) ||
                 (ssh_channel_is_eof(channel) && !in_eof_seen))
             {
@@ -701,219 +1244,84 @@ static void handle_terminal(ssh_session session, ssh_channel channel, struct Ses
             con_serve_reads(con);
         }
 
-        FD_ZERO(&rfds);
-        FD_SET(fd, &rfds);
-        if (WaitSelect(fd + 1, &rfds, NULL, NULL, &tv, &sigs) < 0)
-            break;
+        if (client_lost || !ssh_channel_is_open(channel) ||
+            !ssh_is_connected(session) ||
+            (ssh_get_status(session) & (SSH_CLOSED | SSH_CLOSED_ERROR)))
+        {
+            struct DateStamp now;
+            LONG second;
+
+            client_lost = TRUE;
+            con->channel = NULL;
+            con->ilen = 0;
+            con->eof = TRUE;
+            DateStamp(&now);
+            second = now.ds_Minute * 60 + now.ds_Tick / TICKS_PER_SECOND;
+            if (second != last_break)
+            {
+                con_break(con);
+                last_break = second;
+            }
+            con_serve_reads(con);
+        }
+
+        /* Leave a readable socket alone until the command makes room.
+         * Console packets and the timer still wake WaitSelect(). */
+        watch_socket = !client_lost && con_input_room(con) > 0;
+        if (watch_socket && ssh_channel_poll(channel, 0) > 0)
+            tv.tv_usec = 0;
+        LONG sel = WaitSelect(watch_socket ? fd + 1 : 0,
+                         watch_socket ? onefd_arm(&rset) : NULL,
+                         NULL, NULL, &tv, &sigs);
+        if (sel < 0)
+        {
+            /* The socket failed: the client is gone; the console is still
+               served (above) until what runs on it ends */
+            if (client_lost)
+                Delay(10); /* the socket library itself may be shutting down */
+            client_lost = TRUE;
+            sigs = 0;
+        }
+        else if (sel > 0 && watch_socket && onefd_isset(&rset))
+        {
+            /* Let libssh take what came in. Once the client has sent the
+             * end of its input (and only then: before, reading the channel
+             * does this itself), reading the channel no longer does: the
+             * client's channel close and disconnect would stay unread,
+             * libssh would never see it go, and a command that ignores its
+             * input (Wait 60) would outlive its client. A readable socket
+             * with nothing in it is the peer's close itself. */
+            char c;
+
+            if ((in_eof_seen &&
+                 ssh_event_dopoll(event, 0) == SSH_ERROR) ||
+                recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0)
+                client_lost = TRUE;
+        }
         if (sigs & SIGBREAKF_CTRL_C)
         {
             /* the daemon is stopping: end the shell's input */
             con->eof = TRUE;
             con_serve_reads(con);
-            if (con->breaktask)
-                Signal(con->breaktask, SIGBREAKF_CTRL_C);
+            con_break(con);
         }
     }
 
-    if (con->opens > 0)
+    if (!client_lost && ssh_channel_is_open(channel))
     {
-        /* The shell still has its console: the port must stay for it. */
-        Printf("sshd: the shell did not end; its console is left open\n");
-        return;
+        LONG status = cmd ? start.rc : con->exit_rc;
+        if (start.rc == -1)
+        {
+            static const char error[] = "Error: cannot start remote command or shell\r\n";
+            ssh_channel_write(channel, error, sizeof(error) - 1);
+            status = 127;
+        }
+        ssh_channel_request_send_exit_status(channel, status);
     }
-    ssh_channel_request_send_exit_status(channel, 0);
+    ctx->con = NULL;
     DeleteMsgPort(con->port);
     FreeVec(con);
-}
-
-struct CommandExit {
-    struct Message message;
-    LONG status;
-};
-
-static void command_exited(IPTR rc, IPTR userdata)
-{
-    struct CommandExit *exit = (struct CommandExit *)userdata;
-    exit->status = (LONG)rc;
-    PutMsg(exit->message.mn_ReplyPort, &exit->message);
-}
-
-struct ShellBridge {
-    BPTR        shell_in;   /* our write end -> shell reads from this pipe */
-    BPTR        shell_out;  /* our read end  <- shell writes to this pipe */
-};
-
-/* --- Unique pipe name generator --- */
-static ULONG g_pipe_seq = 0;
-
-static void make_pipe_name(char *buf, size_t len, const char *tag)
-{
-    snprintf(buf, len, "PIPE:sshd_%s_%p_%lx/32768", tag, (void *)FindTask(NULL), (unsigned long)++g_pipe_seq);
-}
-
-/* --- Launch shell with pipe I/O --- */
-static BOOL launch_shell(struct ShellBridge *sb, struct CommandExit *exit)
-{
-    char in_name[64], out_name[64];
-
-    make_pipe_name(in_name, sizeof(in_name), "in");
-    make_pipe_name(out_name, sizeof(out_name), "out");
-
-    /* Open write end of stdin pipe (we write, shell reads) */
-    sb->shell_in = Open(in_name, MODE_NEWFILE);
-    if (!sb->shell_in)
-        return FALSE;
-
-    /* Create the shell's stdout writer before opening our reader. */
-    BPTR shell_stdout = Open(out_name, MODE_NEWFILE);
-    if (!shell_stdout)
-    {
-        Close(sb->shell_in);
-        sb->shell_in = BNULL;
-        return FALSE;
-    }
-
-    /* Open the other ends for the shell process */
-    BPTR shell_stdin = Open(in_name, MODE_OLDFILE);
-    sb->shell_out = Open(out_name, MODE_OLDFILE);
-
-    if (!shell_stdin || !sb->shell_out)
-    {
-        if (shell_stdin) Close(shell_stdin);
-        Close(shell_stdout);
-        Close(sb->shell_in);
-        if (sb->shell_out) Close(sb->shell_out);
-        sb->shell_in = BNULL;
-        sb->shell_out = BNULL;
-        return FALSE;
-    }
-
-    /* Launch C:Shell asynchronously */
-    struct FileHandle *reader = BADDR(sb->shell_out);
-    if (!DoPkt(reader->fh_Type, ACTION_PIPE_SET_NONBLOCK, reader->fh_Arg1, TRUE, 0, 0, 0))
-    {
-        Close(shell_stdin);
-        Close(shell_stdout);
-        Close(sb->shell_in);
-        Close(sb->shell_out);
-        return FALSE;
-    }
-    LONG rc = SystemTags("",
-        SYS_Input,      (IPTR)shell_stdin,
-        SYS_Output,     (IPTR)shell_stdout,
-        SYS_Asynch,     TRUE,
-        SYS_UserShell,  TRUE,
-        SYS_Background, FALSE,
-        NP_ExitCode, (IPTR)command_exited, NP_ExitData, (IPTR)exit,
-        TAG_DONE);
-
-    if (rc == -1)
-    {
-        Close(shell_stdin);
-        Close(shell_stdout);
-        Close(sb->shell_in);
-        if (sb->shell_out) Close(sb->shell_out);
-        sb->shell_in = BNULL;
-        sb->shell_out = BNULL;
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/* --- Bidirectional shell bridge with PTY emulation --- */
-static void handle_shell(ssh_channel channel)
-{
-    struct ShellBridge sb = {0};
-    struct CommandExit exit = {0};
-    exit.message.mn_ReplyPort = CreateMsgPort();
-
-    if (!exit.message.mn_ReplyPort || !launch_shell(&sb, &exit))
-    {
-        if (exit.message.mn_ReplyPort) DeleteMsgPort(exit.message.mn_ReplyPort);
-        ssh_channel_write(channel, "Error: cannot start shell\r\n", 27);
-        ssh_channel_request_send_exit_status(channel, RETURN_FAIL);
-        return;
-    }
-
-    char buf[BUF_SIZE];
-
-    while (ssh_channel_is_open(channel))
-    {
-        LONG n = Read(sb.shell_out, buf, sizeof(buf));
-        if (n == 0 || (n < 0 && IoErr() != ERROR_PIPE_WOULD_BLOCK)) break;
-        for (LONG pos = 0; pos < n;)
-        {
-            int written = ssh_channel_write(channel, buf + pos, n - pos);
-            if (written <= 0) goto close_shell;
-            pos += written;
-        }
-
-        if (sb.shell_in)
-        {
-            int count = ssh_channel_read_nonblocking(channel, buf, sizeof(buf), 0);
-            if (count > 0)
-            {
-                if (Write(sb.shell_in, buf, count) != count) break;
-            }
-            else if (count == SSH_ERROR) break;
-            else if (ssh_channel_is_eof(channel))
-            {
-                Close(sb.shell_in);
-                sb.shell_in = BNULL;
-            }
-            if (n < 0 && count <= 0) Delay(1);
-        }
-        else if (n < 0) Delay(1);
-        if (SetSignal(0L, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) break;
-    }
-
-close_shell:
-    if (sb.shell_in) Close(sb.shell_in);
-    Close(sb.shell_out);
-    WaitPort(exit.message.mn_ReplyPort);
-    GetMsg(exit.message.mn_ReplyPort);
-    DeleteMsgPort(exit.message.mn_ReplyPort);
-    ssh_channel_request_send_exit_status(channel, exit.status);
-}
-
-static void execute_request(ssh_channel channel, const char *command)
-{
-    struct CommandExit exit = {0};
-    char name[64], buf[BUF_SIZE];
-    LONG size, rc = RETURN_FAIL;
-    make_pipe_name(name, sizeof(name), "exec");
-    BPTR writer = Open(name, MODE_NEWFILE);
-    BPTR reader = writer ? Open(name, MODE_OLDFILE) : BNULL;
-    BPTR input = Open("NIL:", MODE_OLDFILE);
-    exit.message.mn_ReplyPort = CreateMsgPort();
-    if (reader && input && exit.message.mn_ReplyPort &&
-        SystemTags(command, SYS_Asynch, TRUE, SYS_Input, (IPTR)input,
-            SYS_Output, (IPTR)writer, NP_ExitCode, (IPTR)command_exited,
-            NP_ExitData, (IPTR)&exit, TAG_DONE) != -1)
-    {
-        /* The asynchronous shell owns input and writer. Drain as it runs
-         * so large output can never fill the pipe and block the child. */
-        input = writer = BNULL;
-        BOOL connected = TRUE;
-        while ((size = Read(reader, buf, sizeof(buf))) > 0)
-        {
-            for (LONG pos = 0; connected && pos < size;)
-            {
-                int n = ssh_channel_write(channel, buf + pos, size - pos);
-                if (n <= 0) connected = FALSE;
-                else pos += n;
-            }
-        }
-        WaitPort(exit.message.mn_ReplyPort);
-        GetMsg(exit.message.mn_ReplyPort);
-        if (size == 0) rc = exit.status;
-    }
-    if (writer) Close(writer);
-    if (reader) Close(reader);
-    if (input) Close(input);
-    if (exit.message.mn_ReplyPort) DeleteMsgPort(exit.message.mn_ReplyPort);
-    ssh_channel_request_send_exit_status(channel, rc);
+    onefd_free(&rset);
 }
 
 /* --- Per-connection session handler --- */
@@ -924,7 +1332,6 @@ static void handle_session(ssh_session session)
 
     ssh_channel channel;
     const char *exec_cmd;
-    ssh_event event = NULL;
 
     ctx.cols = 80;
     ctx.rows = 24;
@@ -946,8 +1353,12 @@ static void handle_session(ssh_session session)
     /* Authentication, the session channel and its pty/shell/exec requests
      * all arrive through the callbacks: run the session until a shell or a
      * command is asked for, for a minute at most. */
-    event = ssh_event_new();
-    if (!event || ssh_event_add_session(event, session) != SSH_OK) goto done;
+    ssh_event event = ssh_event_new();
+    if (event == NULL || ssh_event_add_session(event, session) != SSH_OK)
+    {
+        ssh_event_free(event);
+        goto done;
+    }
 
     int polls = 0;
     while (!ctx.got_shell && polls++ < 60)
@@ -956,6 +1367,25 @@ static void handle_session(ssh_session session)
             break;
     }
 
+    if (ctx.sftp)
+    {
+        /* The sftp server runs from the data callback: keep the session
+           going until the client closes the channel */
+        while (ssh_channel_is_open(ctx.channel) &&
+               !ssh_channel_is_eof(ctx.channel))
+        {
+            if (ssh_event_dopoll(event, 1000) == SSH_ERROR)
+                break;
+        }
+        /* The client takes a session without an exit status as failed
+           (OpenSSH's scp then returns 1 for a good transfer) */
+        if (ssh_channel_is_open(ctx.channel))
+            ssh_channel_request_send_exit_status(ctx.channel, 0);
+        /* sftp_server_new() borrows the session channel. */
+        sftp_server_free(ctx.sftp);
+        ctx.sftp = NULL;
+        goto cleanup_channel;
+    }
 
     if (!ctx.authenticated)
     {
@@ -967,40 +1397,59 @@ static void handle_session(ssh_session session)
     exec_cmd = ctx.exec_cmd;
     if (!channel || !ctx.got_shell) goto cleanup_channel;
 
-    if (exec_cmd)
-        execute_request(channel, exec_cmd);
-    else if (ctx.pty)
-        handle_terminal(session, channel, &ctx);
-    else
-        handle_shell(channel);
+    /* A command, or an interactive shell when none was given */
+    handle_shell(session, channel, event, &ctx, exec_cmd);
 
 cleanup_channel:
     if (ctx.channel)
     {
         ssh_channel_send_eof(ctx.channel);
+        /* Disconnect only once the client has closed its end too (a second
+         * at most): a disconnect that overtakes the client's close makes
+         * it report a lost connection, and its exit status with it. */
         if (ssh_channel_close(ctx.channel) == SSH_OK)
         {
             for (int i = 0; i < 10 && !ctx.peer_closed && ssh_is_connected(session); ++i)
-                if (ssh_event_dopoll(event, 100) == SSH_ERROR) break;
+                if (ssh_event_dopoll(event, 100) == SSH_ERROR)
+                    break;
         }
         ssh_channel_free(ctx.channel);
     }
+    ssh_event_remove_session(event, session);
+    ssh_event_free(event);
     free(ctx.exec_cmd);
 
 done:
-    if (event) ssh_event_free(event);
     ssh_disconnect(session);
     ssh_free(session);
 }
 
-/* Serve an accepted socket owned by the calling task's base. */
+/* --- Sessions ---
+ * Every session runs as a program instance of its own: the daemon parks the
+ * accepted socket with ReleaseSocket() once the new instance is ready
+ * to adopt it with ObtainSocket(). A
+ * process sharing the daemon's code would share its C library bases (the
+ * posixc descriptor table, its path mode), libssh's globals and mbedTLS's
+ * random generator, none of them made for several processes at once: under
+ * parallel sessions that ended in a double free. A fresh instance has its
+ * own of everything, as a forked sshd does on Unix. */
+
+/* Serve an accepted socket owned by this program's base. */
 static void serve_socket(ssh_bind sshbind, LONG fd)
 {
     ssh_session session = ssh_new();
+    long kex_timeout = SSHD_KEX_TIMEOUT;
 
     if (session == NULL)
     {
         CloseSocket(fd);
+        return;
+    }
+
+    if (ssh_options_set(session, SSH_OPTIONS_TIMEOUT, &kex_timeout) != SSH_OK)
+    {
+        CloseSocket(fd);
+        ssh_free(session);
         return;
     }
 
@@ -1015,51 +1464,150 @@ static void serve_socket(ssh_bind sshbind, LONG fd)
     handle_session(session);
 }
 
-/* Load the session as a DOS program. A raw NP_Entry task has no C runtime
- * startup, including the per-task errno cell used by libssh. The new image
- * owns its library bases and host keys even if the listener is stopped. */
+/* Where the session starts - its shell, its commands, the sftp server's
+ * ".", and so where "scp file host:" puts a file - rather than the
+ * daemon's own directory: ENV:SSH/Home, else SYS:. The lock the process
+ * started with is unlocked here; the process ends with PRF_FREECURRDIR,
+ * which unlocks the new one. */
+static void enter_home(void)
+{
+    char home[256];
+    BPTR lock = BNULL;
+
+    if (GetVar(SSHD_HOME_VAR, home, sizeof(home), GVF_GLOBAL_ONLY) > 0)
+        lock = Lock(home, SHARED_LOCK);
+    if (lock == BNULL)
+        lock = Lock(SSHD_HOME_DEFAULT, SHARED_LOCK);
+    if (lock != BNULL)
+        UnLock(CurrentDir(lock));
+}
+
+/* Adopt the descriptor in this process's socket base. */
+static int run_session(LONG socket_id)
+{
+    ssh_bind sshbind;
+    LONG fd;
+
+    enter_home();
+    if (!start_libssh())
+        return RETURN_FAIL;
+    sshbind = ssh_bind_new();
+    if (sshbind == NULL)
+    {
+        ssh_finalize();
+        return RETURN_FAIL;
+    }
+    ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_HOSTKEY, SSHD_HOST_KEY);
+    ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_BANNER, SSHD_BANNER);
+
+    fd = ObtainSocket(socket_id, 0, 0, 0);
+    if (fd >= 0)
+    {
+        WorkerObtained = TRUE;
+        serve_socket(sshbind, fd);      /* imports the host key itself */
+    }
+    else
+        Printf("sshd: ObtainSocket failed (%ld)\n", (long)Errno());
+
+    ssh_bind_free(sshbind);
+    ssh_finalize();
+    return fd >= 0 ? RETURN_OK : RETURN_FAIL;
+}
+
+/* This program's own file, to run again for every session. */
+static char self_path[512];
+
+/* Use a candidate path if a file is there */
+static BOOL try_self(const char *path, size_t capacity)
+{
+    const char *end = memchr(path, '\0', capacity);
+    BPTR lock;
+
+    if (end == NULL || end == path || (size_t)(end - path) >= sizeof(self_path))
+        return FALSE;
+    lock = Lock(path, SHARED_LOCK);
+    if (lock == BNULL)
+        return FALSE;
+    UnLock(lock);
+    memcpy(self_path, path, end - path + 1);
+    return TRUE;
+}
+
+/* The name the program was run by, if that is a full path; else its
+ * directory and name - but a service manager may run it with its own
+ * directory as the program directory, so each candidate must exist;
+ * else where the service is installed. */
+static BOOL find_self(void)
+{
+    char name[256];
+
+    self_path[0] = 0;
+    if (GetProgramName(name, sizeof(name)))
+    {
+        char path[512];
+
+        if (strchr(name, ':') && try_self(name, sizeof(name)))
+            return TRUE;
+        if (NameFromLock(GetProgramDir(), path, sizeof(path)) &&
+            AddPart(path, FilePart(name), sizeof(path)) && try_self(path, sizeof(path)))
+            return TRUE;
+    }
+    return try_self(SSHD_SELF_DEFAULT, sizeof(SSHD_SELF_DEFAULT));
+}
+
 static void spawn_session(ssh_bind sshbind, LONG fd)
 {
-    char program[512], executable[512] = "PROGDIR:", args[48];
-    BPTR seg = BNULL, input = BNULL;
-    LONG socket_id;
+    struct PendingAdmission *slot = find_pending(0);
+    IPTR reserve = SSHD_SESSION_MEMORY_EST;
+    char cmd[sizeof(self_path) + 64];
+    BPTR in, out;
+    LONG rc = -1;
 
-    if (GetProgramDir() && GetProgramName(program, sizeof(program)) && program[0] &&
-        AddPart(executable, FilePart(program), sizeof(executable)))
-        seg = LoadSeg(executable);
-    if (!seg)
-        seg = LoadSeg("SYS:System/Network/Services/sshd");
-    if (seg)
-        input = Open("NIL:", MODE_OLDFILE);
-    if (!input)
+    for (unsigned i = 0; i < SSHD_MAX_UNAUTHENTICATED; i++)
+        if (PendingAdmissions[i].token)
+            reserve += SSHD_SESSION_MEMORY_EST;
+    if (!slot || AvailMem(MEMF_ANY) < AdmissionMemoryFloor + reserve)
     {
-        if (seg) UnLoadSeg(seg);
+        CloseSocket(fd);
+        return;
+    }
+    if (!AdmissionPort)
+    {
         serve_socket(sshbind, fd);
         return;
     }
-    socket_id = ReleaseSocket(fd, UNIQUE_ID);
-    if (socket_id >= 0)
+
+    do {
+        NextAdmissionToken++;
+    } while (!NextAdmissionToken || find_pending(NextAdmissionToken));
+    slot->token = NextAdmissionToken;
+    slot->worker_id = 0;
+    slot->accepted_fd = fd;
+    slot->socket_id = -1;
+    slot->since = admission_now();
+
+    snprintf(cmd, sizeof(cmd), "\"%s\" -session-worker %lu %lu",
+             self_path, (unsigned long)GetETaskID(DaemonTask),
+             (unsigned long)slot->token);
+    in = Open("NIL:", MODE_OLDFILE);
+    out = Open("NIL:", MODE_NEWFILE);
+    if (in && out)
+        rc = SystemTags(cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out,
+                        SYS_Asynch, TRUE, NP_Name, (IPTR)"sshd_session", TAG_DONE);
+    if (rc == -1)
     {
-        snprintf(args, sizeof(args), "--session %ld\n", (long)socket_id);
-        if (CreateNewProcTags(NP_Seglist, (IPTR)seg, NP_Cli, TRUE,
-                NP_Name, (IPTR)"sshd_session", NP_Arguments, (IPTR)args,
-                NP_Input, (IPTR)input, NP_CloseInput, TRUE,
-                NP_StackSize, 131072, TAG_DONE))
-            return;
-        fd = ObtainSocket(socket_id, 0, 0, 0);
-        if (fd >= 0) serve_socket(sshbind, fd);
+        if (in) Close(in);
+        if (out) Close(out);
+        retire_admission(slot);
     }
-    else
-        CloseSocket(fd);
-    Close(input);
-    UnLoadSeg(seg);
 }
 
 /* --- Main --- */
 int main(int argc, char **argv)
 {
     int port = SSHD_PORT;
-    LONG session_id = -1, session_fd = -1;
+    LONG session_id = -1;
+    ULONG daemon_id = 0;
     int i;
 
     /* Parse arguments */
@@ -1067,27 +1615,32 @@ int main(int argc, char **argv)
     {
         if (strcmp(argv[i], "-p") == 0 && i + 1 < argc)
             port = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--session") == 0 && i + 1 < argc)
+        else if (strcmp(argv[i], "-session-worker") == 0)
         {
-            char *end;
-            long id = strtol(argv[++i], &end, 10);
-            if (!*argv[i] || *end || id < 0 || id > 2147483647L)
-                return RETURN_FAIL;
-            session_id = id;
+            if (i + 2 >= argc)
+                return RETURN_ERROR;
+            daemon_id = strtoul(argv[++i], NULL, 10);
+            WorkerToken = strtoul(argv[++i], NULL, 10);
+            if (!daemon_id || !WorkerToken)
+                return RETURN_ERROR;
         }
+        else if (strcmp(argv[i], "-session") == 0 && i + 1 < argc)
+            session_id = atol(argv[++i]);
         else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0)
         {
-            Printf("AROS SSH Server 0.1 (libssh 0.12.0, mbedTLS 3.6.7)\n");
+            Printf(SSHD_BANNER " (libssh %s, mbedTLS %s)\n",
+                   (IPTR)ssh_version(0), (IPTR)MBEDTLS_VERSION_STRING);
             return RETURN_OK;
         }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "?") == 0)
         {
-            Printf("AROS SSH Server 0.1\n");
+            Printf(SSHD_BANNER "\n");
             Printf("Usage: sshd [-p port] [-V]\n");
             return RETURN_OK;
         }
     }
 
+    DaemonTask = FindTask(NULL);
     DaemonSocketBase = OpenLibrary("bsdsocket.library", 4);
     if (!DaemonSocketBase)
     {
@@ -1095,27 +1648,41 @@ int main(int argc, char **argv)
         return RETURN_FAIL;
     }
 
-    if (session_id >= 0)
+    if (daemon_id || session_id >= 0)
     {
-        session_fd = ObtainSocket(session_id, 0, 0, 0);
-        if (session_fd < 0)
+        int rc = RETURN_FAIL;
+        if (daemon_id)
         {
-            CloseLibrary(DaemonSocketBase);
-            return RETURN_FAIL;
+            snprintf(AdmissionPortName, sizeof(AdmissionPortName),
+                     SSHD_PORT_NAME, (unsigned long)daemon_id);
+            WorkerReply = CreateMsgPort();
+            session_id = WorkerReply ? worker_notice(TRUE) : -1;
         }
+        if (session_id >= 0)
+            rc = run_session(session_id);
+        finish_admission();
+        CloseLibrary(DaemonSocketBase);
+        return rc;
     }
-    if (session_fd < 0 && !ensure_host_key())
+    if (!find_self())
+        Printf("sshd: cannot find its own file; sessions run inline\n");
+
+    /* Ensure host key exists */
+    if (!ensure_host_key())
     {
         CloseLibrary(DaemonSocketBase);
         return RETURN_FAIL;
     }
 
-    ssh_init();
+    if (!start_libssh())
+    {
+        CloseLibrary(DaemonSocketBase);
+        return RETURN_FAIL;
+    }
 
     ssh_bind sshbind = ssh_bind_new();
     if (!sshbind)
     {
-        if (session_fd >= 0) CloseSocket(session_fd);
         Printf("sshd: Cannot create SSH bind\n");
         ssh_finalize();
         CloseLibrary(DaemonSocketBase);
@@ -1129,15 +1696,6 @@ int main(int argc, char **argv)
     ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_HOSTKEY, SSHD_HOST_KEY);
     ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_BANNER, SSHD_BANNER);
 
-    if (session_fd >= 0)
-    {
-        serve_socket(sshbind, session_fd);
-        ssh_bind_free(sshbind);
-        ssh_finalize();
-        CloseLibrary(DaemonSocketBase);
-        return RETURN_OK;
-    }
-
     if (ssh_bind_listen(sshbind) < 0)
     {
         Printf("sshd: Listen failed: %s\n", (IPTR)ssh_get_error(sshbind));
@@ -1146,6 +1704,20 @@ int main(int argc, char **argv)
         CloseLibrary(DaemonSocketBase);
         return RETURN_FAIL;
     }
+
+    AdmissionMemoryFloor = AvailMem(MEMF_ANY) / SSHD_MEMORY_SHARE;
+    if (AdmissionMemoryFloor < SSHD_MIN_MEMORY_FLOOR)
+        AdmissionMemoryFloor = SSHD_MIN_MEMORY_FLOOR;
+
+    if (self_path[0] && OpenDevice(TIMERNAME, UNIT_MICROHZ,
+                                   (struct IORequest *)&AdmissionTimerReq, 0) == 0)
+    {
+        TimerBase = AdmissionTimerReq.tr_node.io_Device;
+        if (!create_admission_port())
+            CloseDevice((struct IORequest *)&AdmissionTimerReq);
+    }
+    if (!AdmissionPort)
+        Printf("sshd: serving one connection at a time\n");
 
     Printf("sshd: " SSHD_BANNER " listening on port %ld\n", (long)port);
 
@@ -1164,6 +1736,7 @@ int main(int argc, char **argv)
     ULONG mStop  = (sStop  >= 0) ? (1UL << sStop)  : 0;
     ULONG mBegin = (sBegin >= 0) ? (1UL << sBegin) : 0;
     ULONG mEnd   = (sEnd   >= 0) ? (1UL << sEnd)   : 0;
+    ULONG mAdmission = AdmissionPort ? (1UL << AdmissionPort->mp_SigBit) : 0;
     APTR  nshandle = NULL;
     BOOL  paused = FALSE;
 
@@ -1185,73 +1758,72 @@ int main(int argc, char **argv)
     else
         Printf("sshd: Press CTRL-C to shutdown\n");
 
-    int bind_fd = ssh_bind_get_fd(sshbind);
-    size_t nfwords = (size_t)bind_fd / NFDBITS + 1;
-    fd_mask *read_words = calloc(nfwords, sizeof(*read_words));
+    struct OneFdSet bind_set;
     int listener_rc = RETURN_OK;
-    if (!read_words)
+    if (!onefd_init(&bind_set, ssh_bind_get_fd(sshbind)))
     {
         Printf("sshd: Cannot allocate the listener descriptor set\n");
         listener_rc = RETURN_FAIL;
     }
 
     /* Accept loop.  Existing sessions run in their own processes, unaffected. */
-    while (read_words && !g_shutdown)
+    while (bind_set.words && !g_shutdown)
     {
         ULONG sigs;
+        int bind_fd = -1;
+        int sel = 0;
 
         if (paused)
-        {
-            /* Quiesced during a stack reconfigure: wait only on signals. */
             sigs = Wait(mStop | mBegin | mEnd | SIGBREAKF_CTRL_C);
-        }
         else
         {
             struct timeval tv;
-            ULONG sigmask = mStop | mBegin | mEnd | SIGBREAKF_CTRL_C;
-            int sel;
+            ULONG sigmask = mStop | mBegin | mEnd | mAdmission | SIGBREAKF_CTRL_C;
 
-            memset(read_words, 0, nfwords * sizeof(*read_words));
-            read_words[bind_fd / NFDBITS] = 1U << (bind_fd % NFDBITS);
+            bind_fd = bind_set.fd;
             tv.tv_sec = 1;
             tv.tv_usec = 0;
 
             /* WaitSelect also returns when one of the requested signals fires;
              * sigmask comes back holding the signals that were received. */
-            sel = WaitSelect(bind_fd + 1, (fd_set *)read_words, NULL, NULL, &tv, &sigmask);
+            sel = WaitSelect(bind_fd + 1, onefd_arm(&bind_set), NULL, NULL, &tv, &sigmask);
             if (sel < 0)
             {
                 if (Errno() != EINTR)
                 {
-                    Printf("sshd: WaitSelect failed (%ld)\n", (IPTR)Errno());
+                    Printf("sshd: WaitSelect failed (%ld)\n", (long)Errno());
                     listener_rc = RETURN_FAIL;
                     break;
                 }
                 sigs = SetSignal(0, sigmask) & sigmask;
             }
-            else sigs = sigmask;
-
-            if (sel > 0)
-            {
-                LONG fd = accept(bind_fd, NULL, NULL);
-
-                if (fd >= 0)
-                    spawn_session(sshbind, fd);
-            }
+            else
+                sigs = sigmask;
         }
 
         if (sigs & (mStop | SIGBREAKF_CTRL_C))
-        {
-            Printf("sshd: Shutdown requested\n");
             break;
-        }
         if (sigs & mBegin)
-            paused = TRUE;      /* reconfigure beginning - stop touching the stack */
+            paused = TRUE;
         if (sigs & mEnd)
-            paused = FALSE;     /* reconfigure done - resume accepting */
+            paused = FALSE;
+        if (paused)
+            continue;
+
+        if (AdmissionPort)
+            service_admissions();
+        if (sel > 0 && onefd_isset(&bind_set))
+        {
+            LONG fd = accept(bind_fd, NULL, NULL);
+            if (fd >= 0)
+                spawn_session(sshbind, fd);
+        }
     }
 
-    free(read_words);
+    onefd_free(&bind_set);
+    ssh_bind_free(sshbind); /* free a descriptor before reclaiming handoffs */
+    destroy_admission_port();
+
     if (nshandle)
         UnregisterNetService(nshandle);
     if (NetServicesBase)
@@ -1260,7 +1832,6 @@ int main(int argc, char **argv)
     if (sBegin >= 0) FreeSignal(sBegin);
     if (sEnd   >= 0) FreeSignal(sEnd);
 
-    ssh_bind_free(sshbind);
     ssh_finalize();
     CloseLibrary(DaemonSocketBase);
 

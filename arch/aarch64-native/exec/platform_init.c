@@ -136,7 +136,40 @@ int Exec_ARMCPUInit(struct ExecBase *SysBase)
 }
 
 #if defined(__AROSEXEC_SMP__)
-#include "../../aarch64-all/exec/smp_tasks.c"
+/*
+ * The hook a caller can pass to KrnSpinLock() for a lock it may have to
+ * wait long for (as on all-pc): the scheduler is told that the task only
+ * spins, and the task gives up the CPU until it is scheduled again.
+ */
+struct Hook Exec_TaskSpinLockFailHook;
+
+AROS_UFH3(void, Exec_TaskSpinLockFailFunc,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(spinlock_t *, spinLock, A1),
+    AROS_UFHA(void *, unused, A2))
+{
+    AROS_USERFUNC_INIT
+
+    struct Task *spinTask = GET_THIS_TASK;
+    struct IntETask *thisET;
+
+    if (spinTask)
+    {
+        thisET = GetIntETask(spinTask);
+        if (thisET)
+        {
+            /* tell the scheduler that the task is waiting on a spinlock */
+            spinTask->tc_State = TS_SPIN;
+
+            thisET->iet_SpinLock = spinLock;
+        }
+    }
+
+    /* schedule us away for now .. */
+    Reschedule();
+
+    AROS_USERFUNC_EXIT
+}
 
 /* Pin a task that predates EXECF_CPUAffinity to the boot CPU */
 static BOOL Exec_ARMAssignBootMask(struct Task *task)
@@ -164,6 +197,9 @@ int Exec_ARMCPUSMPInit(struct ExecBase *SysBase)
 {
     struct Task *task;
     BOOL ok;
+
+    /* set up the task spinning hook */
+    Exec_TaskSpinLockFailHook.h_Entry = (HOOKFUNC)Exec_TaskSpinLockFailFunc;
 
     /*
      * Every task that predates EXECF_CPUAffinity gets a mask first (the

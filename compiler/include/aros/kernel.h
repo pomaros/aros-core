@@ -133,18 +133,26 @@ typedef void (*irqhandler_t)(void *data, void *data2);
 #define KATTR_FrameBufferPitch  (KATTR_CPULoad_END + 7) /* [.G] (IPTR)    - Framebuffer bytes per line                                  */
 #define KATTR_PlatformTimer     (KATTR_CPULoad_END + 8) /* [.G] (APTR)    - Kernel tick timer shared with timer.device (platform specific) */
 #define KATTR_CPUHardwareID     (KATTR_CPULoad_END + 9) /* [.G] (IPTR)    - Hardware id of a CPU (e.g. RISC-V hart id), per CPU via KrnGetCPUAttr() */
-#define KATTR_FrameBufferFormat (KATTR_CPULoad_END + 10) /* [.G] (IPTR)   - KRN_FB_FORMAT_* pixel byte order                           */
-#define KATTR_FrameBufferSize   (KATTR_CPULoad_END + 11) /* [.G] (IPTR)   - Framebuffer aperture size in bytes                         */
+#define KATTR_CPUCounterFrequencyKHz (KATTR_CPULoad_END + 11) /* [.G] (IPTR) - Rate of a CPU's free-running time counter in kHz, per CPU via KrnGetCPUAttr() */
+
+/*
+ * Attributes of this tree. They are numbered in a range of their own, away
+ * from the list above, so that the next attribute added there cannot take
+ * the number of one of these.
+ */
+#define KATTR_Private           (KATTR_CPULoad_END + 64)
+#define KATTR_FrameBufferFormat (KATTR_Private + 0) /* [.G] (IPTR)   - KRN_FB_FORMAT_* pixel byte order                           */
+#define KATTR_FrameBufferSize   (KATTR_Private + 1) /* [.G] (IPTR)   - Framebuffer aperture size in bytes                         */
 /* Standalone W^X loaders require this checked, ordinary C-callable operation.
  * Return 1 only after the complete range and remote synchronization succeed;
  * return 0 on failure (a converted prefix is possible). Ownership stays with
  * the caller. Unsupported KrnGetSystemAttr queries return -1. */
 typedef int (*KRN_PageProtect)(void *address, uint32_t length, uint32_t flags);
-#define KATTR_PageProtect (KATTR_CPULoad_END + 12) /* [.G] KRN_PageProtect */
+#define KATTR_PageProtect       (KATTR_Private + 2) /* [.G] KRN_PageProtect */
 /* CPU features common to every CPU, as the architecture's feature words
  * (AArch64: <aros/aarch64/hwcap.h>, the Linux AT_HWCAP layout). */
-#define KATTR_HWCap       (KATTR_CPULoad_END + 13) /* [.G] (IPTR) */
-#define KATTR_HWCap2      (KATTR_CPULoad_END + 14) /* [.G] (IPTR) */
+#define KATTR_HWCap             (KATTR_Private + 3) /* [.G] (IPTR) */
+#define KATTR_HWCap2            (KATTR_Private + 4) /* [.G] (IPTR) */
 
 
 /* Tag IDs for KrnStatMemory() */

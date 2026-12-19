@@ -60,7 +60,6 @@
 
 #ifdef TASKRES_ENABLE
     task_ListLock(TaskResBase);
-
     ForeachNodeSafe(&TaskResBase->trb_LockedLists, taskList, tltmp)
     {
         if (((struct Task *)taskList->tlp_Node.ln_Name == thisTask) &&
@@ -72,10 +71,13 @@
             break;
         }
     }
-
     task_ListUnlock(TaskResBase);
+
     ReleaseSemaphore(&TaskResBase->trb_Sem);
-    if (retired) FreeMem(retired,sizeof(*retired));
+
+    /* Freed with the list lock dropped */
+    if (retired)
+        FreeMem(retired, sizeof(struct TaskListPrivate));
 
     /* Purge expired entries from the list... */
     task_CleanList(NULL, TaskResBase);

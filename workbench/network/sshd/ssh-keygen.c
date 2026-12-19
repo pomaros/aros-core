@@ -1,7 +1,6 @@
 /*
  * Copyright (C) 2026, The AROS Development Team. All rights reserved.
  * Copyright (C) 2026 John KNIPPER.
- * Author: Fabian Schmieder (@metaneutrons)
  *
  * AROS SSH Key Generator
  *   - RSA via mbedTLS 3.6.6
@@ -43,8 +42,13 @@ enum key_type {
     KEY_ED25519
 };
 
-/* An OpenSSH public key is an SSH wire blob. Writing the two required
- * fields directly also lets key generation run without a network stack. */
+/* --- Write OpenSSH public key format --- */
+/*
+ * An OpenSSH public key is the key type and the base64 of its SSH wire
+ * blob. Writing the two required fields directly also lets key generation
+ * run without a network stack (no host name for a comment). Return FALSE
+ * if export or file creation fails.
+ */
 static BOOL write_pubkey_openssh(ssh_key key, const char *path)
 {
     char *blob = NULL;
@@ -62,6 +66,10 @@ static BOOL write_pubkey_openssh(ssh_key key, const char *path)
 }
 
 /* --- Generate RSA key pair via mbedTLS --- */
+/*
+ * Generate a 2048-bit RSA pair and write a PEM private key and OpenSSH
+ * public key. Release cryptographic contexts on both success and failure.
+ */
 static int generate_rsa(const char *keyfile)
 {
     mbedtls_pk_context pk;
@@ -150,6 +158,10 @@ fail:
 }
 
 /* --- Generate Ed25519 key pair via libssh --- */
+/*
+ * Generate an Ed25519 pair with libssh and export both key files. Release
+ * the key on both success and failure.
+ */
 static int generate_ed25519(const char *keyfile)
 {
     ssh_key key = NULL;
@@ -197,6 +209,49 @@ static int generate_ed25519(const char *keyfile)
 }
 
 /* --- Main --- */
+/******************************************************************************
+
+    NAME
+
+        ssh-keygen
+
+    SYNOPSIS
+
+        ssh-keygen [-t rsa|ed25519] [-f keyfile]
+
+    LOCATION
+
+        C:
+
+    FUNCTION
+
+        Generates an RSA or Ed25519 SSH key pair and writes the private
+        key and corresponding public key to files.
+
+    INPUTS
+
+        -t type   Select rsa (default, 2048 bits) or ed25519.
+        -f file   Select the private-key output path.
+        -V        Display version information and exit.
+        -h        Display usage and exit.
+
+    RESULT
+
+        Returns RETURN_OK after successful generation, version or help
+        output, or refusal of an overwrite request. Invalid options
+        and key types return RETURN_WARN. Generation errors return
+        RETURN_FAIL.
+
+    NOTES
+
+        Default private-key files are ENVARC:SSH/id_rsa and
+        ENVARC:SSH/id_ed25519; public keys use the same path with .pub
+        appended. The overwrite prompt checks only whether the private
+        key file exists. Accepting the prompt can replace both files;
+        an existing .pub file alone does not trigger a prompt.
+
+******************************************************************************/
+
 int main(int argc, char **argv)
 {
     const char *keyfile = NULL;

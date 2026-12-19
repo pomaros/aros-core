@@ -10,7 +10,7 @@ include $(SRCDIR)/config/aros.cfg
 %get_archincludes modname=exec includeflag=TARGET_EXEC_INCLUDES maindir=rom/exec
 USER_INCLUDES := $(TARGET_EXEC_INCLUDES) -I$(SRCDIR)/rom/exec $(TARGET_KERNEL_INCLUDES) -I$(SRCDIR)/rom/kernel -I$(GENINCDIR)
 ifeq ($(AROS_TARGET_VARIANT),smp)
-SMP_FILES := smp_tasks smp_init smp_bridge
+SMP_FILES := smp_init smp_bridge
 endif
 
 %build_archspecific \

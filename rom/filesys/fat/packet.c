@@ -33,6 +33,36 @@
 #include "debug.h"
 
 /*
+ * Packets that change the medium. FINDOUTPUT creates or truncates and
+ * FINDUPDATE may create; FINDINPUT stays allowed, and a write through such
+ * a handle is refused as ACTION_WRITE.
+ */
+static BOOL PacketWouldMutate(LONG type)
+{
+    switch (type)
+    {
+    case ACTION_WRITE:
+    case ACTION_WRITE_AT64:
+    case ACTION_SET_FILE_SIZE:
+    case ACTION_SET_FILE_SIZE64:
+    case ACTION_DELETE_OBJECT:
+    case ACTION_RENAME_OBJECT:
+    case ACTION_REPLACE_OBJECT:
+    case ACTION_CREATE_DIR:
+    case ACTION_SET_PROTECT:
+    case ACTION_SET_DATE:
+    case ACTION_RENAME_DISK:
+    case ACTION_FORMAT:
+    case ACTION_FINDOUTPUT:
+    case ACTION_FINDOUTPUT_INFO:
+    case ACTION_FINDUPDATE:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+/*
  * A lock the client already freed (a second UnLock() or Close()): FreeLock()
  * clears the magic, so refuse it instead of freeing it again, and name the
  * sender so the bug can be found.
@@ -63,43 +93,24 @@ void ProcessPackets(struct Globals *glob)
 
         pkt = (struct DosPacket *)msg->mn_Node.ln_Name;
 
-        /* A write-protected medium refuses every change up front, before a
-         * directory entry or FAT block could be dirtied in the cache. */
-        if (glob->readonly)
+        /*
+         * Refuse a change to a write protected medium before the packet
+         * is looked at, so that nothing is allocated or made dirty.
+         */
+        if (glob->disk_writeprotected && PacketWouldMutate(pkt->dp_Type))
         {
-            switch (pkt->dp_Type)
-            {
-            case ACTION_FINDOUTPUT:
-            case ACTION_FINDOUTPUT_INFO:
-            case ACTION_FINDUPDATE:
-            case ACTION_WRITE:
-            case ACTION_SET_FILE_SIZE:
-            case ACTION_SET_FILE_SIZE64:
-            case ACTION_FORMAT:
-            case ACTION_DELETE_OBJECT:
-            case ACTION_RENAME_OBJECT:
-            case ACTION_REPLACE_OBJECT:
-            case ACTION_CREATE_DIR:
-            case ACTION_SET_PROTECT:
-            case ACTION_SET_DATE:
-            case ACTION_SET_COMMENT:
-            case ACTION_RENAME_DISK:
-                D(bug("[fat] packet %ld refused: write protected\n",
-                    pkt->dp_Type));
-                err = ERROR_DISK_WRITE_PROTECTED;
-                pkt->dp_Type = ACTION_NIL;
-                break;
-            default:
-                break;
-            }
+            D(bug("[fat] refusing packet type %ld:"
+                " the medium is write protected\n", pkt->dp_Type));
+            err = ERROR_DISK_WRITE_PROTECTED;
+            /* These two report failure as -1; 0 would read as a short
+             * write or a truncation to zero. */
+            if (pkt->dp_Type == ACTION_WRITE
+                || pkt->dp_Type == ACTION_WRITE_AT64
+                || pkt->dp_Type == ACTION_SET_FILE_SIZE)
+                res = -1;
         }
-
-        switch (pkt->dp_Type)
+        else switch (pkt->dp_Type)
         {
-        case ACTION_NIL:
-            /* Refused above; the reply below carries the error. */
-            break;
-
         case ACTION_LOCATE_OBJECT:
             {
                 struct ExtFileLock *fl = BADDR(pkt->dp_Arg1), *lock;
@@ -184,7 +195,17 @@ void ProcessPackets(struct Globals *glob)
                 if ((err = TestLock(fl, glob)))
                     break;
 
-                if ((err = OpCopyLock(fl, &lock, glob)) == 0)
+                /* A FAT update handle already permits shared readers. Give
+                 * its owner the same shared lock by directory entry, without
+                 * resolving a name or changing the writer's access mode. */
+                if (pkt->dp_Type == ACTION_COPY_DIR_FH && fl != NULL &&
+                    fl->fl_Access == EXCLUSIVE_LOCK)
+                    err = LockFile(fl->gl->dir_cluster, fl->gl->dir_entry,
+                        SHARED_LOCK, &lock, glob);
+                else
+                    err = OpCopyLock(fl, &lock, glob);
+
+                if (err == 0)
                     res = (IPTR) MKBADDR(lock);
 
                 break;
@@ -322,9 +343,7 @@ void ProcessPackets(struct Globals *glob)
         case ACTION_EXAMINE_NEXT:
         case ACTION_EXAMINE_NEXT64:
             {
-                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1), *lock = NULL;
-                struct ExtFileLock metadata_lock = {0};
-                struct GlobalLock *node;
+                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
                 struct FileInfoBlock *fib = BADDR(pkt->dp_Arg2);
                 struct DirHandle dh;
                 struct DirEntry de;
@@ -350,30 +369,7 @@ void ProcessPackets(struct Globals *glob)
                     break;
                 }
 
-                /* Enumeration reads metadata; it must not acquire a reader
-                 * lock on a child that is already open exclusively. Packets
-                 * are serialized by this handler, so an existing GlobalLock
-                 * stays valid through FillFIB without granting another lock. */
-                ForeachNode(&glob->sb->info->locks, node)
-                {
-                    if (node->dir_cluster == fl->ioh.first_cluster &&
-                        node->dir_entry == dh.cur_index)
-                    {
-                        metadata_lock.gl = node;
-                        break;
-                    }
-                }
-
-                if (!metadata_lock.gl &&
-                    (err = LockFile(fl->ioh.first_cluster, dh.cur_index,
-                        SHARED_LOCK, &lock, glob)) != 0)
-                {
-                    ReleaseDirHandle(&dh, glob);
-                    break;
-                }
-
-                if (!(err = FillFIB(metadata_lock.gl ? &metadata_lock : lock,
-                    fib, glob)))
+                if (!(err = FillFIBFromDirEntry(&de, fib, glob)))
                 {
                     fib->fib_DiskKey = dh.cur_index;
                     if (pkt->dp_Type == ACTION_EXAMINE_NEXT64 &&
@@ -382,8 +378,6 @@ void ProcessPackets(struct Globals *glob)
                     res = DOSTRUE;
                 }
 
-                if (lock)
-                    FreeLock(lock, glob);
                 ReleaseDirHandle(&dh, glob);
 
                 break;

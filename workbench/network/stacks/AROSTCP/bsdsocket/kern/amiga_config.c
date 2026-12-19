@@ -60,11 +60,6 @@
 #include <stdio.h>
 #include <api/apicalls.h>
 
-/* External functions */
-int ultoa(unsigned long ul, char *buffer);
-
-extern struct Task *AROSTCP_Task; /* referenced by sendbreak() */
-
 /* Parsing error messages */
 UBYTE ERR_UNKNOWN[]     = "Unknown command";
 UBYTE ERR_ILLEGAL_VAR[] = "%s: unknown variable %s";
@@ -179,9 +174,8 @@ getvalue(struct CSource *args, UBYTE **errstrp, struct CSource *res)
                 vlen = ultoa(((LONG *)variables[var].value)[index], Buffer);
                 value = Buffer;
                 break;
-            case VAR_U_LONG:
-                vlen = snprintf(Buffer, sizeof(Buffer), "%lu",
-                                ((u_long *)variables[var].value)[index]);
+            case VAR_ULONG:
+                vlen = ultoa(((u_long *)variables[var].value)[index], Buffer);
                 value = Buffer;
                 break;
             case VAR_STRP:
@@ -288,10 +282,18 @@ setvalue(struct CSource *args, UBYTE **errstrp, struct CSource *res)
                     *CURRENT(args) == '=')
                 args->CS_CurChr++;
 
-            /* If dp is different for a type,
-             * it must be calculated in the case statement
-             */
-            dp = (void *)((LONG *)variables[var].value + index);
+            /* An item of a table, of the size its type has. */
+            switch(variables[var].type) {
+            case VAR_ULONG:
+                dp = (u_long *)variables[var].value + index;
+                break;
+            case VAR_STRP:
+                dp = (UBYTE **)variables[var].value + index;
+                break;
+            default:
+                dp = (LONG *)variables[var].value + index;
+                break;
+            }
 
             switch(variables[var].type) {
             case VAR_FUNC:
@@ -304,23 +306,22 @@ setvalue(struct CSource *args, UBYTE **errstrp, struct CSource *res)
                 }
                 break;
             case VAR_LONG:
-            case VAR_U_LONG:
+            case VAR_ULONG:
                 if((vlen = StrToLong(CURRENT(args), &item)) <= 0)
                     goto reterr;
-                if(variables[var].type == VAR_U_LONG) {
-                    if(item < 0) {
-                        *errstrp = ERR_VALUE;
-                        return RETURN_WARN;
-                    }
-                    dp = (u_long *)variables[var].value + index;
-                }
+                /*
+                 * A u_long is given as the 32 bits it is on every machine:
+                 * 4294967295, or -1, is that and no more on a 64-bit one,
+                 * as general.config means it on m68k.
+                 */
                 if(variables[var].notify)
-                    if(!(*variables[var].notify)(dp, item)) {
+                    if(!(*variables[var].notify)(dp, variables[var].type == VAR_ULONG ?
+                                                  (IPTR)(ULONG)item : (IPTR)item)) {
                         *errstrp = ERR_VALUE;
                         return RETURN_WARN;
                     }
-                if(variables[var].type == VAR_U_LONG)
-                    *(u_long *)dp = (u_long)item;
+                if(variables[var].type == VAR_ULONG)
+                    *(u_long *)dp = (ULONG)item;
                 else
                     *(LONG *)dp = item;
                 args->CS_CurChr += vlen;

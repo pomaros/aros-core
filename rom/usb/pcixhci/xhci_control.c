@@ -5,7 +5,7 @@
 #include "uhwcmd.h"
 #include "xhci_schedule.h"
 
-/* Called under the outer ring lock, with all correlation/DMA metadata ready.
+/* Called under the unit lock, with all correlation/DMA metadata ready.
  * Complete list membership and ring the doorbell before permitting any guest
  * completion IRQ. After unlocking, the IO and private record may be freed by
  * the completion task: neither this helper's caller nor the scheduler may
@@ -63,10 +63,10 @@ BOOL xhciQueueControlStages(struct PCIController *hc, struct IOUsbHWReq *ioreq,
     }
     /* Keep completion interrupts out until the correlation indices and
      * prepared-buffer ownership are installed together. */
-    xhciRingLock();
+    xhciUnitLock(hc->hc_Unit);
     if(!xhciQueueControl_IO(hc, ring, setup, (UQUAD)(IPTR)cpu, bytes, flags,
                             &ioreq->iouh_Req, &indices)) {
-        xhciRingUnlock();
+        xhciUnitUnlock(hc->hc_Unit);
         if(cpu)
             xhciDiscardPreparedDMABuffer(hc, ioreq, cpu, bytes, direction, bounce);
         return FALSE;
@@ -80,7 +80,7 @@ BOOL xhciQueueControlStages(struct PCIController *hc, struct IOUsbHWReq *ioreq,
     priv->dpBounceLen = bytes;
     priv->dpBounceDir = direction;
     xhciPublishRequest(hc, ioreq, priv);
-    xhciRingUnlock();
+    xhciUnitUnlock(hc->hc_Unit);
     return TRUE;
 invalid:
     ioreq->iouh_Req.io_Error = UHIOERR_HOSTERROR;
@@ -101,7 +101,7 @@ WORD xhciQueuePayloadTRBs(struct PCIController *hc, struct IOUsbHWReq *ioreq,
         ioreq->iouh_Req.io_Error = UHIOERR_HOSTERROR;
         return -1;
     }
-    xhciRingLock();
+    xhciUnitLock(hc->hc_Unit);
     WORD queued = xhciQueueData_IO(hc, ring, (UQUAD)(IPTR)cpu, bytes, flags,
                                    iocOnLast, &ioreq->iouh_Req);
     if(queued != -1) {
@@ -113,7 +113,7 @@ WORD xhciQueuePayloadTRBs(struct PCIController *hc, struct IOUsbHWReq *ioreq,
         priv->dpBounceDir = direction;
         xhciPublishRequest(hc, ioreq, priv);
     }
-    xhciRingUnlock();
+    xhciUnitUnlock(hc->hc_Unit);
     if(queued == -1)
         xhciDiscardPreparedDMABuffer(hc, ioreq, cpu, bytes, direction, bounce);
     return queued;

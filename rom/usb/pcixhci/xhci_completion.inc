@@ -13,7 +13,7 @@ static BOOL xhciStoppedCompletion(ULONG code)
            code == TRB_CC_STOPPED_SHORT_PACKET;
 }
 
-/* Interrupt observation only. Keep DMA and ring correlation until the task
+/* Interrupt observation only, with the unit lock held. Keep DMA and ring correlation until the task
  * owner chooses normal retirement or cancellation. The first terminal event
  * wins; later observations cannot copy/free a payload twice. */
 BOOL xhciIntWorkProcess(struct PCIController *hc, struct IOUsbHWReq *ioreq, ULONG remaining, ULONG ccode)
@@ -42,15 +42,16 @@ BOOL xhciIntWorkProcess(struct PCIController *hc, struct IOUsbHWReq *ioreq, ULON
 static BOOL xhciRetireCompletion(struct PCIController *hc, struct IOUsbHWReq *ioreq)
 {
     /* Until every external abort/teardown path shares task ownership, retain
-     * the exclusion that payload release previously had in IRQ context. */
-    Disable();
+     * the exclusion that payload release previously had in IRQ context: the
+     * unit lock, which the interrupt handler holds while it records events. */
+    xhciUnitLock(hc->hc_Unit);
     struct pciusbXHCIIODevPrivate *driprivate = ioreq->iouh_DriverPrivate1;
     if(!driprivate || driprivate->dpCC == TRB_CC_INVALID || xhciStoppedCompletion(driprivate->dpCC)) {
-        Enable();
+        xhciUnitUnlock(hc->hc_Unit);
         return FALSE;
     }
     if(driprivate->dpCompletionRetired) {
-        Enable();
+        xhciUnitUnlock(hc->hc_Unit);
         return TRUE;
     }
     ULONG ccode = driprivate->dpCC;
@@ -175,7 +176,7 @@ static BOOL xhciRetireCompletion(struct PCIController *hc, struct IOUsbHWReq *io
         pciusbXHCIDebugTRBV("xHCI", DEBUGCOLOR_SET "IOReq Transfer done, %u bytes <io length %u, %u remaining>"
                             DEBUGCOLOR_RESET" \n", transferred, ioreq->iouh_Length, remaining);
 
-        Enable();
+        xhciUnitUnlock(hc->hc_Unit);
         return TRUE;
     }
 

@@ -421,7 +421,9 @@ int AROSAppleKernelProveDispatch(
 
     if (GET_THIS_TASK == boot_task.task) {
 #if defined(__AROSEXEC_SMP__)
-        exec_TaskRemoveRunning(boot_task.task);
+        /* Still this CPU's running task, with no other CPU started and no
+         * interrupt source yet: it comes off TaskRunning by hand. */
+        Remove(&boot_task.task->tc_Node);
         TLS_SET(ThisTask, NULL);
 #else
         SET_THIS_TASK(NULL);

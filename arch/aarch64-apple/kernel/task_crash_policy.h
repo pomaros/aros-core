@@ -60,7 +60,6 @@ struct AROSAppleCrashState {
     uint32_t have_task;
     uint32_t task_is_etask;
     uint32_t task_state;
-    uint32_t task_lock_held;        /* its tc_SpinLock is write-held by it */
     uint32_t list_lock_held;        /* a scheduler list lock is held by it */
     uint32_t context_saveable;      /* et_RegFrame and the SIMD area exist */
 };
@@ -96,7 +95,7 @@ static inline uint32_t AROSAppleCrashDecide(const struct AROSAppleCrashState *s)
         return AROS_APPLE_CRASH_HALT_TASK_STATE;
     if (s->irq_mask_depth != 0)
         return AROS_APPLE_CRASH_HALT_IRQ_EXCLUSION;
-    if (s->task_lock_held || s->list_lock_held)
+    if (s->list_lock_held)
         return AROS_APPLE_CRASH_HALT_LOCK_HELD;
     if (!s->context_saveable)
         return AROS_APPLE_CRASH_HALT_NO_CONTEXT;

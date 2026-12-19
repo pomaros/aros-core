@@ -141,6 +141,7 @@
     desc->fcb->privflags |= _FCB_ISDIR;
 
     fd = __getfreefdslot(3);
+    /* Slot allocation may fail; never publish through a negative index. */
     if (fd < 0)
         goto err6;
     __setfdesc(fd, desc);

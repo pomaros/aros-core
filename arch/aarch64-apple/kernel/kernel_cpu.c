@@ -24,6 +24,7 @@
 #if defined(__AROSEXEC_SMP__)
 #include "../exec/tls.h"
 #include "smp.h"
+#include "kernel_ipi.h"
 #endif
 #include <etask.h>
 #include "task_accounting.h"
@@ -159,12 +160,13 @@ void cpu_Switch(regs_t *regs)
 {
     struct Task *task = SysBase != NULL ? GET_THIS_TASK : NULL;
 #if defined(__AROSEXEC_SMP__)
-    if (TLS_GET(TDNestCnt)>=0)
+    /* A task another CPU's RemTask() has asked for goes whatever it had
+     * forbidden: it is not coming back (core_EvictTask). */
+    if (TLS_GET(TDNestCnt)>=0 && task != NULL && task->tc_State != TS_REMOVED)
         bug("[SCHED] switching forbidden task=%p td=%ld pc=%llx lr=%llx esr=%llx\n",
             task,(long)TLS_GET(TDNestCnt),(unsigned long long)regs->elr,
             (unsigned long long)regs->x[30],(unsigned long long)regs->esr);
     AROSAppleDispatchTransition(1);
-    BOOL wait_lock_held = task != NULL && task->tc_State == TS_WAIT;
 #endif
 
     if (!cpu_SaveContext(regs, task))
@@ -172,14 +174,9 @@ void cpu_Switch(regs_t *regs)
 #if !defined(__AROSEXEC_SMP__)
     AppleTaskSwitch(GetIntETask(task),AppleTaskCounter(),AppleTaskFrequency());
 #endif
+    /* The saved context is complete before core_Switch() puts the task on
+     * a list another CPU takes from. */
     core_Switch();
-#if defined(__AROSEXEC_SMP__)
-    /* Wait carries this lock across KrnSwitch. Publish the complete saved
-     * context, including nesting and quantum, before a remote Signal can
-     * make the task runnable again. */
-    if (wait_lock_held)
-        EXEC_SPINLOCK_UNLOCK(&task->tc_SpinLock);
-#endif
 }
 
 /*
@@ -285,13 +282,17 @@ static void idle_poll_arm(regs_t *regs)
     regs->x[1] = now + frequency * IDLE_POLL_US / UINT64_C(1000000);
     regs->elr = (uint64_t)(uintptr_t)AROSAppleKernelIdlePoll;
 }
-/* A task was selected: nobody may count on this CPU's watch any more. */
+/* A task was selected: nobody may count on this CPU's watch any more. A
+ * request announced through the word in the meantime (krnIPIPortRaise)
+ * was sent no interrupt; this CPU sends itself one, and takes it as soon
+ * as the task it returns to allows. */
 static void idle_poll_disarm(void)
 {
     unsigned cpu = AROSCPUCurrentIndex();
 
-    if (cpu < AROS_APPLE_SMP_MAX_CPUS)
-        __atomic_store_n(&idle_poll[cpu].state, IDLE_HALTED, __ATOMIC_SEQ_CST);
+    if (cpu < AROS_APPLE_SMP_MAX_CPUS &&
+        __atomic_exchange_n(&idle_poll[cpu].state, IDLE_HALTED, __ATOMIC_SEQ_CST) == IDLE_KICKED)
+        AROSAppleSMPSendIPI(0, 0, 1U << cpu);
 }
 int cpu_IdleKick(unsigned cpu)
 {
@@ -305,11 +306,19 @@ int cpu_IdleKick(unsigned cpu)
 int cpu_IdleInterrupted(regs_t *regs);
 int cpu_IdleKicked(regs_t *regs)
 {
+    unsigned cpu = AROSCPUCurrentIndex();
+
     if (regs == NULL || regs->vector != 4 ||
         ((regs->esr >> 26) & UINT64_C(0x3f)) != UINT64_C(0x15) ||
         (regs->esr & UINT64_C(0xffff)) != IDLE_KICK_SVC)
         return 0;
     /* Refused when this CPU is not idle: nothing but the loop issues it. */
+    if (AROSAppleRuntimeLocal()->idle_active == 0 || cpu >= AROS_APPLE_SMP_MAX_CPUS)
+        return 0;
+    /* The kick is taken: a request posted from here on interrupts. Then
+     * the requests it announced, as the IPI handler would take them. */
+    __atomic_store_n(&idle_poll[cpu].state, IDLE_HALTED, __ATOMIC_SEQ_CST);
+    handle_ipi(0, 0);
     if (!cpu_IdleInterrupted(regs))
         return 0;
     cpu_ApplyCurrentTaskMasks(&regs->spsr);
@@ -428,20 +437,6 @@ static void idle_trace_hex(const char *label, uint64_t value)
         AROSAppleKernelDebugPutDirect(digits[(value >> shift) & 0xfU]);
 }
 
-#if defined(__AROSEXEC_SMP__)
-int cpu_SoftIntAllowed(void)
-{
-#if defined(AROS_VM_GUEST) && AROS_VM_GUEST
-    return 1;
-#else
-    return AROSCPUCurrentIndex() == AROSCPUMonitorTopology()->boot_cpu;
-#endif
-}
-#endif
-#ifndef CPU_SOFTINT_ALLOWED
-#define CPU_SOFTINT_ALLOWED() 1
-#endif
-
 int cpu_IdleInterrupted(regs_t *regs)
 {
     uint32_t refused = 0;
@@ -454,9 +449,10 @@ int cpu_IdleInterrupted(regs_t *regs)
     if (!refused) {
         AROSCPUCurrentState(AROS_CPU_BUSY);
         /* Software interrupts raised by the handler run before any task
-         * does, exactly as core_ExitInterrupt orders them for a task. */
-        if (CPU_SOFTINT_ALLOWED() && SysBase != NULL && (SysBase->SysFlags & SFF_SoftInt))
-            core_Cause(INTB_SOFTINT, 1L << INTB_SOFTINT);
+         * does, exactly as core_ExitInterrupt orders them for a task: on
+         * the boot CPU alone when there are several. */
+        if (SysBase != NULL)
+            core_RunSoftInts();
         cpu_Dispatch(regs);
     }
     if (idle_trace_owner() && idle_trace < 12) {
@@ -480,11 +476,6 @@ int cpu_IdleInterrupted(regs_t *regs)
     return refused ? 0 : 1;
 }
 
-#if defined(__AROSEXEC_SMP__)
-#include "self_exit.h"
-extern int AROSAppleSelfExitDetached(void *);
-#endif
-
 void cpu_Dispatch(regs_t *regs)
 {
     struct ExceptionContext *context;
@@ -492,8 +483,6 @@ void cpu_Dispatch(regs_t *regs)
     uint32_t index;
 #if defined(__AROSEXEC_SMP__)
     AROSAppleDispatchTransition(1);
-    void *departing = TLS_GET(ThisTask);
-    unsigned self_exit_rescanned = 0;
 #endif
 #if defined(IDLE_POLLING_AVAILABLE)
     unsigned idle_poll_rescanned = 0;
@@ -501,34 +490,20 @@ void cpu_Dispatch(regs_t *regs)
 
     if (regs == NULL)
         dispatch_contract_halt();
-#if defined(__AROSEXEC_SMP__)
-dispatch_after_self_exit:
+#if defined(IDLE_POLLING_AVAILABLE)
+dispatch_again:
 #endif
     task = core_Dispatch();
     if (task == NULL) {
         enter_idle(regs);
 #if defined(__AROSEXEC_SMP__)
-        int detached = AROSAppleSelfExitDetached(departing);
-        if (detached == APPLE_EXIT_REFUSED)
-            dispatch_contract_halt();
-        if (detached == APPLE_EXIT_PUBLISHED) {
-            /* Signal with no ThisTask only enqueues a local service task.
-             * Inspect readiness once, without relying on a timer/IPI wake.
-             * enter_idle has removed every outgoing Task/TLS reference. */
-            if (self_exit_rescanned)
-                dispatch_contract_halt();
-            self_exit_rescanned = 1;
-            departing = NULL;
-            goto dispatch_after_self_exit;
-        }
 #if defined(IDLE_POLLING_AVAILABLE)
         /* Arm the watch, then look once more: a task queued before the
          * word said "polling" was not announced through it. */
         idle_poll_arm(regs);
         if (!idle_poll_rescanned) {
             idle_poll_rescanned = 1;
-            departing = NULL;
-            goto dispatch_after_self_exit;
+            goto dispatch_again;
         }
 #endif
         AROSAppleDispatchTransition(0);
@@ -543,9 +518,8 @@ dispatch_after_self_exit:
 #if defined(IDLE_POLLING_AVAILABLE)
     idle_poll_disarm();
 #endif
-#if defined(__AROSEXEC_SMP__)
-    GetIntETask(task)->iet_CpuNumber = GetCPUNumber();
-#endif
+    /* core_Dispatch() has recorded this CPU in the task before it made the
+     * task TS_RUN for the other CPUs to see. */
     AROSCPUCurrentState(AROS_CPU_BUSY);
     context = task_context(task);
     if (context == NULL || context->sp == 0 || context->pc == 0 ||
@@ -599,8 +573,6 @@ dispatch_after_self_exit:
     AROSAppleRestrictedDebugArm(regs,
         AROSAppleTaskExecution(context)->root ? AROSAppleTaskExecution(context)->domain : NULL);
 #if defined(__AROSEXEC_SMP__)
-    if (!AROSAppleSelfExitDetached(departing))
-        dispatch_contract_halt();
     AROSAppleDispatchTransition(0);
 #endif
 }

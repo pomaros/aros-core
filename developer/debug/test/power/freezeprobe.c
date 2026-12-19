@@ -135,11 +135,10 @@ static struct Library *open_power(void)
     seglist = LoadSeg("LIBS:power.library");
     if (seglist == BNULL)
         return NULL;
-    for (seg = seglist; seg != BNULL; seg = *(BPTR *)BADDR(seg)) {
-        STRPTR addr = (STRPTR)((IPTR)BADDR(seg) - sizeof(ULONG));
-        ULONG size = *(ULONG *)addr;
-        for (addr += sizeof(BPTR) + sizeof(ULONG), size -= sizeof(BPTR) + sizeof(ULONG);
-             size >= (ULONG)resident_size; size -= 2, addr += 2) {
+    for (seg = seglist; seg != BNULL; seg = AROS_SEG_NEXT(seg)) {
+        STRPTR addr = (STRPTR)AROS_SEG_DATA(seg);
+        ULONG size = AROS_SEG_DATALEN(seg);
+        for (; size >= (ULONG)resident_size; size -= 2, addr += 2) {
             struct Resident *res = (struct Resident *)addr;
             if (res->rt_MatchWord == RTC_MATCHWORD && res->rt_MatchTag == res) {
                 Forbid();

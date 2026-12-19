@@ -42,6 +42,7 @@ struct vfork_data
     struct __vfork_binding binding;
     int parent_flags;
     char *parent_upathbuf;
+    size_t parent_upath_size;
 
     struct Task *child;
     pid_t child_pid; /* published by the live launcher before any setup result */

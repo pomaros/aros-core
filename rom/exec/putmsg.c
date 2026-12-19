@@ -93,7 +93,7 @@ void InternalPutMsgType(struct MsgPort *port, struct Message *message, UBYTE typ
 
     Disable();
 #if defined(__AROSEXEC_SMP__)
-    EXEC_PORT_LOCK(port);
+    EXEC_SPINLOCK_LOCK(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
 #endif
     flags   = port->mp_Flags;
     sigbit  = port->mp_SigBit;

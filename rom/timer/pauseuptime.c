@@ -55,10 +55,13 @@
     BOOL old;
 
     Disable();
+    /* The clock is read from other CPUs under its own lock. */
+    TimerClockLock(GetTimerBase(TimerBase));
     /* Bring the counters up to date at the boundary, both ways. */
     EClockUpdate(GetTimerBase(TimerBase));
     old = GetTimerBase(TimerBase)->tb_ElapsedPaused != 0;
     GetTimerBase(TimerBase)->tb_ElapsedPaused = paused ? 1 : 0;
+    TimerClockUnlock(GetTimerBase(TimerBase));
     Enable();
 
     return old;

@@ -93,11 +93,10 @@ void __fdesc_unlock(void)
     FD_UNLOCK(base);
 }
 
-/* A number __getfdslot() handed out and __setfdesc() has not published yet
-   (open() is still talking to the file system). The slot holds this marker
-   so __getfirstfd() in another Task does not hand the same number out
-   again; lookups see an empty slot. fd.library reserves numbers system-wide
-   as well, but the local table must not depend on it being there. */
+/* Held in a slot of the table from __getfdslot() until __setfdesc(): the
+   number is taken but has no descriptor yet. Numbers that are not reserved
+   in fd.library (0..2, and all of them without fd.library) have no other
+   record that they are taken. */
 static fdesc __fd_reserved;
 #define FD_RESERVED (&__fd_reserved)
 
@@ -128,6 +127,7 @@ fdesc *__getfdesc(register int fd)
     local = ((FD_SLOTS(PosixCBase)>fd) && (fd>=0)) ?
                 FD_ARRAY(PosixCBase)[fd] : NULL;
     FD_UNLOCK(PosixCBase);
+
     if (local == FD_RESERVED)
         local = NULL;
 
@@ -247,30 +247,19 @@ int __getfirstfd(register int startfd)
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
 
-    /* FIXME: Check if fd is in valid range... */
-    if (!__fdlib_available(PosixCBase)) {
-        for (
-            ;
-            startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd];
-            startfd++
-        );
+    FD_LOCK(PosixCBase);
+    struct Library *FDBase =
+        __fdlib_available(PosixCBase) ? __fd_space(PosixCBase)->registry : NULL;
 
-        return startfd;
-    }
-
-    struct Library *FDBase = __fd_space(PosixCBase)->registry;
-    for (;;) {
-        if (startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) {
-            startfd++;
-            continue;
-        }
-        if (FD_Check(startfd) == 0)
-            return startfd;
+    while ((startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) ||
+           (FDBase && FD_Check(startfd) != 0))
         startfd++;
-    }
+
+    FD_UNLOCK(PosixCBase);
+    return startfd;
 }
 
-static int __reservefdslot(int wanted_fd, int minimum)
+static int __getfdslot_from(int wanted_fd, int startfd)
 {
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
@@ -283,7 +272,7 @@ static int __reservefdslot(int wanted_fd, int minimum)
     FD_LOCK(PosixCBase);
 
     if (wanted_fd == __FD_FIRSTFREE)
-        wanted_fd = __getfirstfd(minimum);
+        wanted_fd = __getfirstfd(startfd);
 
     if (wanted_fd>=FD_SLOTS(PosixCBase))
     {
@@ -315,8 +304,14 @@ static int __reservefdslot(int wanted_fd, int minimum)
         __set_errno(PosixCBase, EINVAL);
         return -1;
     }
-    else if (FD_ARRAY(PosixCBase)[wanted_fd] &&
-             FD_ARRAY(PosixCBase)[wanted_fd] != FD_RESERVED)
+    else if (FD_ARRAY(PosixCBase)[wanted_fd] == FD_RESERVED)
+    {
+        /* Another Task is opening this number */
+        FD_UNLOCK(PosixCBase);
+        __set_errno(PosixCBase, EBUSY);
+        return -1;
+    }
+    else if (FD_ARRAY(PosixCBase)[wanted_fd])
     {
         /* The slot is grown above for an out-of-range wanted_fd (which is
            empty, so nothing is closed if that allocation fails); only an
@@ -351,7 +346,6 @@ static int __reservefdslot(int wanted_fd, int minimum)
         }
     }
 
-    /* Busy from here until the caller publishes it or gives it back */
     FD_ARRAY(PosixCBase)[wanted_fd] = FD_RESERVED;
 
     FD_UNLOCK(PosixCBase);
@@ -360,12 +354,12 @@ static int __reservefdslot(int wanted_fd, int minimum)
 
 int __getfdslot(int wanted_fd)
 {
-    return __reservefdslot(wanted_fd, 0);
+    return __getfdslot_from(wanted_fd, 0);
 }
 
-int __getfreefdslot(int minimum)
+int __getfreefdslot(int startfd)
 {
-    return __reservefdslot(__FD_FIRSTFREE, minimum);
+    return __getfdslot_from(__FD_FIRSTFREE, startfd);
 }
 
 /* Duplicate and publish a local file descriptor with its initial flags in
@@ -533,7 +527,8 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
      * In case of file system, test existance of file. Non-file system handlers (i.e CON:)
      * support opening a file while not supporting locking.
      */
-    if(IsFileSystem(pathname) == DOSTRUE)
+    /* (handlers differ in how they say yes: DOSTRUE, or just non-zero) */
+    if(IsFileSystem(pathname) != DOSFALSE)
     {
         lock = Lock((char *)pathname, SHARED_LOCK);
         if (!lock)

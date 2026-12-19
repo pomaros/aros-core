@@ -21,9 +21,8 @@ static struct Resident *find_resident(BPTR seglist)
 {
     while (seglist)
     {
-        ULONG *segment = (ULONG *)BADDR(seglist);
-        UBYTE *start = (UBYTE *)(segment + 1);
-        ULONG size = segment[-1] - sizeof(ULONG) * 2;
+        UBYTE *start = (UBYTE *)AROS_SEG_DATA(seglist);
+        ULONG size = AROS_SEG_DATALEN(seglist);
         UBYTE *addr;
 
         for (addr = start; addr + sizeof(struct Resident) <= start + size; addr += 2)
@@ -33,7 +32,7 @@ static struct Resident *find_resident(BPTR seglist)
             if (res->rt_MatchWord == RTC_MATCHWORD && res->rt_MatchTag == res)
                 return res;
         }
-        seglist = *(BPTR *)BADDR(seglist);
+        seglist = AROS_SEG_NEXT(seglist);
     }
     return NULL;
 }

@@ -6,35 +6,26 @@
 */
 
 #include <proto/exec.h>
+#include <dos/bptr.h>
 
 #include <stddef.h>
 
 #include "__dl.h"
 
-/* A LoadSeg() hunk: its size, then the BPTR the seglist points at. A hunk
-   carved from a module arena records size 0; the arena's container hunk at
-   the end of the chain then covers the whole module. */
-struct __dl_hunk
-{
-    ULONG size;
-    BPTR  next;
-} __attribute__((packed));
-
+/* A segment carved from a module arena records size 0; the arena's container
+   segment at the end of the chain then covers the whole module. */
 static BOOL __dl_contains(BPTR seglist, const void *addr)
 {
     BPTR seg = seglist;
 
-    /* The link follows a ULONG, so it is read through the packed hunk,
-       as the loader does, never as an aligned BPTR. */
     while (seg != BNULL)
     {
-        const struct __dl_hunk *hunk = (const struct __dl_hunk *)
-            ((const UBYTE *)BADDR(seg) - offsetof(struct __dl_hunk, next));
+        const struct AROSSegment *hunk = AROS_SEG_FROMBPTR(seg);
 
-        if (hunk->size != 0 && (const UBYTE *)addr >= (const UBYTE *)hunk
-            && (const UBYTE *)addr < (const UBYTE *)hunk + hunk->size)
+        if (hunk->seg_Size != 0 && (const UBYTE *)addr >= (const UBYTE *)hunk
+            && (const UBYTE *)addr < (const UBYTE *)hunk + hunk->seg_Size)
             return TRUE;
-        seg = hunk->next;
+        seg = hunk->seg_Next;
     }
     return FALSE;
 }

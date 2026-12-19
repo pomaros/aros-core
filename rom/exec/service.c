@@ -47,8 +47,7 @@ void ServiceTask(struct ExecBase *SysBase)
              * So, currently we ignore this.
              */
 
-            UBYTE state = task->tc_State;
-            switch (state)
+            switch (task->tc_State)
             {
 #if defined(__AROSEXEC_SMP__)
             case TS_TOMBSTONED:
@@ -69,11 +68,15 @@ void ServiceTask(struct ExecBase *SysBase)
             case TS_INVALID:
                 DREMTASK("ServiceTask: Removal request for Task 0x%p <%s> (State:%08x)", task, task->tc_Node.ln_Name, task->tc_State);
 
-                /* Only an already-INVALID entry on a certified platform
-                 * proves the stack handoff; fallthrough does not. */
+                /*
+                 * The task has left its CPU: either the kernel marked it
+                 * TS_INVALID after the last use of its stack, or it was
+                 * still TS_TOMBSTONED and this task runs on the CPU it ran
+                 * on, which therefore dispatched away from it.
+                 */
                 task->tc_State = TS_INVALID;
 #if defined(EXEC_SELF_EXIT_HANDOFF)
-                if (state == TS_INVALID && SysBase->lb_TaskResBase &&
+                if (SysBase->lb_TaskResBase &&
                     SysBase->lb_TaskResBase->lib_Version >= 2)
                 {
                     APTR TaskResBase = SysBase->lb_TaskResBase;
@@ -116,11 +119,7 @@ void ServiceTask(struct ExecBase *SysBase)
                     task->tc_State = TS_READY;
                     Enqueue(&SysBase->TaskReady, &task->tc_Node);
 #else
-                    /* Disable() masks the FIQ that would re-enter the
-                     * scheduler locks taken below. */
-                    Disable();
                     krnSysCallReschedTask(task, TS_READY);
-                    Enable();
 #endif
                 }
                 else

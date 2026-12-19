@@ -41,15 +41,9 @@ struct KernelBase;
 #define ELF_MODULE_ARENA 1
 #endif
 
-struct hunk
-{
-    ULONG size;
-    BPTR  next;
-    char  data[0];
-} __attribute__((packed));
-
-#define BPTR2HUNK(bptr) ((struct hunk *)((char *)bptr - offsetof(struct hunk, next)))
-#define HUNK2BPTR(hunk) MKBADDR(&hunk->next)
+/* ELF hunks are ordinary DOS segments - the layout lives in dos/bptr.h */
+#define BPTR2HUNK(link) AROS_SEG_FROMLINK(link)
+#define HUNK2BPTR(hunk) AROS_SEG_TOBPTR(hunk)
 
 #if defined(__AROSPLATFORM_WXSEG__)
 /* The host protects mappings, not ELF payload addresses. Include the hunk's
@@ -60,24 +54,24 @@ static BOOL protect_elf_code_hunk(BPTR hunks, APTR section, IPTR size,
 {
     while (hunks)
     {
-        struct hunk *hunk = BPTR2HUNK(BADDR(hunks));
+        struct AROSSegment *hunk = BPTR2HUNK(BADDR(hunks));
         IPTR start = (IPTR)hunk;
         IPTR offset = (IPTR)section - start;
 
-        if ((IPTR)section >= start && offset < hunk->size &&
-            size <= hunk->size - offset)
+        if ((IPTR)section >= start && offset < hunk->seg_Size &&
+            size <= hunk->seg_Size - offset)
         {
 #if AROS_FLAVOUR == AROS_FLAVOUR_STANDALONE
             intptr_t operation = KernelBase ? KrnGetSystemAttr(KATTR_PageProtect) : -1;
             if (operation == -1 || operation == 0) return FALSE;
-            return ((KRN_PageProtect)operation)(hunk, hunk->size,
+            return ((KRN_PageProtect)operation)(hunk, hunk->seg_Size,
                 MAP_Readable | MAP_Executable);
 #else
-            KrnSetProtection(hunk, hunk->size, MAP_Readable | MAP_Executable);
+            KrnSetProtection(hunk, hunk->seg_Size, MAP_Readable | MAP_Executable);
             return TRUE;
 #endif
         }
-        hunks = hunk->next;
+        hunks = hunk->seg_Next;
     }
     return FALSE;
 }
@@ -120,6 +114,57 @@ struct SRBuffer
     ULONG   srb_Len;
     APTR    srb_Buffer;
 };
+
+#if defined(DOS_VERIFYLOADS)
+/*
+ * With load verification on, a block just read is read again into scratch
+ * memory and the two are compared; on a difference the block is read once
+ * more and compared with the scratch copy, until two reads agree. Reads that
+ * never agree fail the load.
+ */
+static int elf_verify_block
+(
+    BPTR               file,
+    ULONG              offset,
+    APTR               buffer,
+    ULONG              size,
+    SIPTR              *funcarray,
+    struct DosLibrary  *DOSBase
+)
+{
+    UBYTE *again;
+    int tries;
+
+    if (!VERIFY_LOADS(DOSBase) || size == 0)
+        return 0;
+    again = ilsAllocMem(size, MEMF_ANY);
+    if (!again)
+        return 0;
+    for (tries = 0; tries < 4; tries++)
+    {
+        APTR into = (tries & 1) ? buffer : (APTR)again;
+
+        if (ilsSeek(file, offset, OFFSET_BEGINNING) < 0 || read_block(file, into, size, funcarray, DOSBase))
+            break;
+        if (!memcmp(buffer, again, size))
+        {
+            if (tries)
+                bug("[DOS] loader: block of %lu bytes at %lu agreed after %d extra reads\n",
+                    (unsigned long)size, (unsigned long)offset, tries + 1);
+            ilsFreeMem(again, size);
+            return 0;
+        }
+        bug("[DOS] loader: block of %lu bytes at %lu differs between reads\n",
+            (unsigned long)size, (unsigned long)offset);
+    }
+    ilsFreeMem(again, size);
+    if (DOSBase)
+        SetIoErr(ERROR_BAD_HUNK);
+    return 1;
+}
+#else
+#define elf_verify_block(file, offset, buffer, size, funcarray, DOSBase) 0
+#endif
 
 static int elf_read_block
 (
@@ -181,13 +226,17 @@ static int elf_read_block
             srb->srb_Len = total;
             if (total < size)
                 return 1;
+            if (elf_verify_block(file, offset, srb->srb_Buffer, total, funcarray, DOSBase))
+                return 1;
 
             /* Re-read, now srb will be used */
             return elf_read_block(file, offset, buffer, size, funcarray, srb, DOSBase);
         }
         else
         {
-            return read_block(file, buffer, size, funcarray, DOSBase);
+            if (read_block(file, buffer, size, funcarray, DOSBase))
+                return 1;
+            return elf_verify_block(file, offset, buffer, size, funcarray, DOSBase);
         }
     }
 }
@@ -397,11 +446,11 @@ invalid:
    hunk structure, plus the size of the alignment (if necessary). */
 static ULONG elf_hunk_size(struct sheader *sh, BOOL do_align, struct elf_branch_pool *pool)
 {
-    ULONG hunk_size = sh->size + sizeof(struct hunk);
+    ULONG hunk_size = sh->size + AROS_SEG_HEADER;
     if (pool && (pool->before_bytes || pool->after_bytes))
     {
         uint64_t alignment = sh->addralign > 16 ? sh->addralign : 16;
-        uint64_t total = (uint64_t)sh->size + sizeof(struct hunk) +
+        uint64_t total = (uint64_t)sh->size + AROS_SEG_HEADER +
             sizeof(struct FullJumpVec) + alignment + pool->before_bytes +
             pool->after_bytes + 15;
         return total <= UINT32_MAX ? (ULONG)total : 0;
@@ -434,7 +483,7 @@ static int __attribute__ ((noinline)) load_hunk
     struct DosLibrary   *DOSBase
 )
 {
-    struct hunk *hunk;
+    struct AROSSegment *hunk;
     ULONG  hunk_size;
     ULONG  memflags = extra_memflags;
 
@@ -482,19 +531,19 @@ static int __attribute__ ((noinline)) load_hunk
         /* Carve the hunk out of the module's arena. The stored size of 0
            makes ilsFreeVec() skip this node on UnLoadSeg(); the memory
            belongs to the container hunk linked at the end of the chain. */
-        hunk = (struct hunk *)AROS_ROUNDUP2((IPTR)*arena_cur, AROS_WORSTALIGN);
+        hunk = (struct AROSSegment *)AROS_ROUNDUP2((IPTR)*arena_cur, AROS_WORSTALIGN);
         *arena_cur = (UBYTE *)hunk + hunk_size;
-        hunk->next = 0;
-        hunk->size = 0;
+        hunk->seg_Next = 0;
+        hunk->seg_Size = 0;
     }
     else
         hunk = ilsAllocMem(hunk_size, memflags | MEMF_PUBLIC | (sh->type == SHT_NOBITS ? MEMF_CLEAR : 0));
 
     if (hunk)
     {
-        hunk->next = 0;
+        hunk->seg_Next = 0;
         if (!arena_cur)
-            hunk->size = hunk_size;
+            hunk->seg_Size = hunk_size;
 
         /* In case we are required to honour alignment, and If this section contains
            executable code, create a trampoline to its beginning, so that even if the
@@ -503,11 +552,11 @@ static int __attribute__ ((noinline)) load_hunk
         if (pool && (pool->before_bytes || pool->after_bytes))
         {
             IPTR alignment = sh->addralign > 16 ? sh->addralign : 16;
-            sh->addr = (char *)AROS_ROUNDUP2((IPTR)hunk->data +
+            sh->addr = (char *)AROS_ROUNDUP2((IPTR)hunk->seg_Data +
                 sizeof(struct FullJumpVec) + pool->before_bytes, alignment);
             pool->before = (IPTR)sh->addr - pool->before_bytes;
             pool->after = AROS_ROUNDUP2((IPTR)sh->addr + sh->size, 16);
-            __AROS_SET_FULLJMP((struct FullJumpVec *)hunk->data, sh->addr);
+            __AROS_SET_FULLJMP((struct FullJumpVec *)hunk->seg_Data, sh->addr);
         }
         else if (do_align)
         {
@@ -515,23 +564,23 @@ static int __attribute__ ((noinline)) load_hunk
             {
                 sh->addr = (char *)AROS_ROUNDUP2
                 (
-                    (IPTR)hunk->data + sizeof(struct FullJumpVec), sh->addralign
+                    (IPTR)hunk->seg_Data + sizeof(struct FullJumpVec), sh->addralign
                 );
-                __AROS_SET_FULLJMP((struct FullJumpVec *)hunk->data, sh->addr);
+                __AROS_SET_FULLJMP((struct FullJumpVec *)hunk->seg_Data, sh->addr);
             }
             else
-                sh->addr = (char *)AROS_ROUNDUP2((IPTR)hunk->data, sh->addralign);
+                sh->addr = (char *)AROS_ROUNDUP2((IPTR)hunk->seg_Data, sh->addralign);
         }
         else
-            sh->addr = hunk->data;
+            sh->addr = hunk->seg_Data;
 
         /* Link the previous one with the new one */
-        BPTR2HUNK(*next_hunk_ptr)->next = HUNK2BPTR(hunk);
+        BPTR2HUNK(*next_hunk_ptr)->seg_Next = HUNK2BPTR(hunk);
 
-        D(bug("[dos] hunk @ %p, size=%08x, addr @ %p\n", hunk, hunk->size, sh->addr));
+        D(bug("[dos] hunk @ %p, size=%08x, addr @ %p\n", hunk, hunk->seg_Size, sh->addr));
 
         /* Update the pointer to the previous one, which is now the current one */
-        *next_hunk_ptr = (APTR)((IPTR)hunk + offsetof(struct hunk, next));
+        *next_hunk_ptr = (APTR)((IPTR)hunk + AROS_SEG_PREFIX);
 
         if (sh->type != SHT_NOBITS)
             return !elf_read_block(file, sh->offset, sh->addr, sh->size, funcarray, srb, DOSBase);
@@ -1002,8 +1051,22 @@ static int relocate
                 break;
 
             case R_PPC_REL24:
-                *p &= ~0x3fffffc;
-                *p |= (s + rel->addend - (ULONG) p) & 0x3fffffc;
+                {
+                    LONG temp = (s + rel->addend - (ULONG) p);
+                    LONG imm24 = temp >> 2;
+
+                    // temp must be 4-byte aligned, lowest 2 bits 0
+                    // range check for signed 24-bit immediate value: [-2^23, 2^23 - 1]
+                    if (temp & 3 || imm24 < -(1 << 23) || imm24 > ((1 << 23) - 1)) {
+                        kprintf("[ELF Loader] R_PPC_REL24 target misaligned or out of range\n");
+                        SetIoErr(ERROR_BAD_HUNK);
+                        return 0;
+                    }
+
+                    // insert the un-shifted immediate value at the correct position
+                    *p &= ~0x3fffffc;
+                    *p |= temp & 0x3fffffc;
+                }
                 break;
 
             case R_PPC_REL32:
@@ -1577,7 +1640,12 @@ static int relocate
                  * bad fixup is caught here rather than as a wild jump
                  * later (an IPrefs boot crash jumped 2.4MB below
                  * .text through one of these). Silent when correct.
+                 * An undefined weak symbol is skipped: it is address 0,
+                 * out of a call's reach from RAM above 2 GB, and the
+                 * code tests the address before it ever calls it (C++
+                 * thread_local init functions give hundreds of these).
                  * Temporary - not for staging. */
+                if (sym->shindex != SHN_UNDEF)
                 {
                     SIPTR dec = (SIPTR)(LONG)(*(ULONG *)p & 0xFFFFF000) +
                                 ((SIPTR)(LONG)(*((ULONG *)p + 1) & 0xFFF00000) >> 20);
@@ -2255,11 +2323,11 @@ static BPTR load_seg_elf_int
 
     if (arena_size)
     {
-        if (arena_size > UINT32_MAX - sizeof(struct hunk) - AROS_WORSTALIGN) {
+        if (arena_size > UINT32_MAX - AROS_SEG_HEADER - AROS_WORSTALIGN) {
             SetIoErr(ERROR_BAD_HUNK);
             goto error;
         }
-        arena_size += sizeof(struct hunk) + AROS_WORSTALIGN;
+        arena_size += AROS_SEG_HEADER + AROS_WORSTALIGN;
 
         arena = ilsAllocMem(arena_size,
             arena_flags | MEMF_PUBLIC | MEMF_CLEAR | (force31 ? MEMF_31BIT : 0));
@@ -2279,7 +2347,7 @@ static BPTR load_seg_elf_int
         if (arena)
         {
             /* Leave room for the container hunk at the start */
-            arena_cursor = arena + sizeof(struct hunk);
+            arena_cursor = arena + AROS_SEG_HEADER;
         }
     }
 #endif
@@ -2333,13 +2401,13 @@ static BPTR load_seg_elf_int
     {
         /* Link the arena's container hunk as the last segment; freeing it
            on unload releases the whole module. */
-        struct hunk *cont = (struct hunk *)arena;
+        struct AROSSegment *cont = (struct AROSSegment *)arena;
 
-        cont->size = arena_size;
-        cont->next = 0;
+        cont->seg_Size = arena_size;
+        cont->seg_Next = 0;
         /* next_hunk_ptr points at the last hunk's next field */
         *next_hunk_ptr = HUNK2BPTR(cont);
-        next_hunk_ptr = (BPTR *)((IPTR)cont + offsetof(struct hunk, next));
+        next_hunk_ptr = (BPTR *)((IPTR)cont + AROS_SEG_PREFIX);
         arena = NULL; /* now owned by the seg list */
     }
     else if (arena)
@@ -2465,10 +2533,10 @@ end:
 
     while (curr)
     {
-        struct hunk *hunk = BPTR2HUNK(BADDR(curr));
+        struct AROSSegment *hunk = BPTR2HUNK(BADDR(curr));
 
-        ils_ClearCache(hunk->data, hunk->size, CACRF_ClearD | CACRF_ClearI);
-        curr = hunk->next;
+        ils_ClearCache(hunk->seg_Data, hunk->seg_Size, CACRF_ClearD | CACRF_ClearI);
+        curr = hunk->seg_Next;
     }
 #endif
 

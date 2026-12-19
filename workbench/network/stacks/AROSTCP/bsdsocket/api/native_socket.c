@@ -46,7 +46,7 @@ static LONG native_retired(APTR data, APTR cookie)
     struct native_socket *object = binding->object;
     LONG error = 0;
     (void)cookie;
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     FreeVec(binding);
     if (--object->descriptors == 0) {
         /* Enabled SO_LINGER is refused by this API: finalization never needs
@@ -58,11 +58,11 @@ static LONG native_retired(APTR data, APTR cookie)
         MasterSocketBase->lib_OpenCnt--;
         ReleaseSemaphore(&baselist_semaphore);
     }
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
     return error;
 }
 
-/* Consumes so even when registration fails. Called with syscall exclusion. */
+/* Consumes so even when registration fails. Called under api_lock(). */
 static LONG native_publish(struct socket *so, LONG minimum, LONG *fd)
 {
     struct native_socket *object;
@@ -133,13 +133,13 @@ static LONG native_ioctl(APTR data,LONG fd,IPTR command,APTR arg,LONG *error)
     if (lease.owner!=FD_OWNER_NATIVE_SOCKET || lease.data!=data) *error=EBADF;
     else {
         object=((struct native_binding *)lease.data)->object;
-        ObtainSemaphore(&syscall_semaphore);
+        api_lock();
         if ((ULONG)command==(ULONG)FIONBIO && !arg)
             result=(object->socket->so_state & SS_NBIO)!=0;
         else if ((ULONG)command==(ULONG)FIONREAD && arg)
             *(int *)arg=object->socket->so_rcv.sb_cc;
         else *error=EINVAL;
-        ReleaseSemaphore(&syscall_semaphore);
+        api_unlock();
     }
     FD_Release(&lease);
     return *error ? -1 : result;
@@ -154,7 +154,7 @@ static LONG native_dup(APTR data,LONG fd,LONG newfd,LONG *error)
     if (lease.owner!=FD_OWNER_NATIVE_SOCKET || lease.data!=data) *error=EBADF;
     else {
         object=((struct native_binding *)lease.data)->object;
-        ObtainSemaphore(&syscall_semaphore);
+        api_lock();
         binding=AllocVec(sizeof(*binding),MEMF_PUBLIC|MEMF_CLEAR);
         if (!binding) *error=ENOMEM;
         else if (object->descriptors==(ULONG)~0U) *error=EOVERFLOW;
@@ -164,7 +164,7 @@ static LONG native_dup(APTR data,LONG fd,LONG newfd,LONG *error)
                 object->descriptors++;
         }
         if (*error && binding) FreeVec(binding);
-        ReleaseSemaphore(&syscall_semaphore);
+        api_unlock();
     }
     FD_Release(&lease); return *error ? -1 : 0;
 }
@@ -179,7 +179,7 @@ static LONG native_clone(struct native_socket *object, LONG minimum, LONG flags,
     binding = AllocVec(sizeof(*binding), MEMF_PUBLIC | MEMF_CLEAR);
     if (!binding) return ENOMEM;
 
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     binding->object = object;
     binding->flags = flags;
     if (object->descriptors == (ULONG)~0U)
@@ -188,7 +188,7 @@ static LONG native_clone(struct native_socket *object, LONG minimum, LONG flags,
         error = FD_Alloc(minimum < 3 ? 3 : minimum, FD_OWNER_NATIVE_SOCKET, binding, fd);
         if (!error) object->descriptors++;
     }
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
     if (error) FreeVec(binding);
     return error;
 }
@@ -214,7 +214,7 @@ static LONG native_fcntl(APTR data,LONG fd,LONG cmd,IPTR arg,LONG *error)
             FD_Release(&lease);
             return *error ? -1 : result;
         }
-        ObtainSemaphore(&syscall_semaphore);
+        api_lock();
         switch (cmd) {
         case F_GETFD:result=binding->flags;break;
         case F_SETFD:
@@ -224,7 +224,7 @@ static LONG native_fcntl(APTR data,LONG fd,LONG cmd,IPTR arg,LONG *error)
         case F_GETFL:result=O_RDWR|((binding->object->socket->so_state & SS_NBIO)?O_NONBLOCK:0);break;
         default:*error=EINVAL;
         }
-        ReleaseSemaphore(&syscall_semaphore);
+        api_unlock();
     }
     FD_Release(&lease);return *error?-1:result;
 }
@@ -235,26 +235,28 @@ BOOL native_socket_setup(void)
 {
     BOOL ok=FALSE;
     if (!FDBase || FDBase->lib_Version<51) return FALSE;
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     if (!FD_SetOwnerHooks(FD_OWNER_NATIVE_SOCKET,&native_hooks)) {
         native_admission=TRUE;ok=TRUE;
     }
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
     return ok;
 }
 BOOL native_socket_withdraw(void)
 {
     BOOL ok;
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     ok = native_objects==0 &&
         (!native_admission || !FD_SetOwnerHooks(FD_OWNER_NATIVE_SOCKET,NULL));
     if (ok) native_admission=FALSE;
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
     return ok;
 }
 
 /* A batch retains every reservation until the common native wait completes.
- * Scan callbacks run under the stack syscall exclusion. Queueing both socket
+ * Scan callbacks run as select's do: inside the fence, with the calls' lock
+ * to themselves (ObtainSyscallSemaphore()), at splnet; sbselqueue() takes
+ * each buffer's own lock. Queueing both socket
  * buffers observes errors/shutdown even when no ordinary events are requested;
  * unrequested data does not turn into a ready result or a retry loop. */
 struct native_poll_state {
@@ -288,7 +290,7 @@ static int native_poll_scan(struct SocketWaiter *waiter, APTR data,
             events |= AROS_POLL_IN;
         if (!(events & AROS_POLL_HUP) && (entry->events & AROS_POLL_OUT) && sowriteable(so)) events |= AROS_POLL_OUT;
         if ((entry->events & AROS_POLL_PRI) &&
-            (so->so_oobmark || (so->so_state & SS_RCVATMARK))) events |= AROS_POLL_PRI;
+            (so->so_oobmark || (so->so_rcv.sb_flags & SB_RCVATMARK))) events |= AROS_POLL_PRI;
         entry->revents = events;
         if (events) (*ready)++;
         sbselqueue(&so->so_rcv, waiter);
@@ -398,7 +400,7 @@ static LONG native_call(struct aros_socket_request *r, APTR expected)
     context->dTable=table; context->dTableSize=1;
     switch (r->operation) {
     case AROS_SOCKET_CREATE:
-        ObtainSemaphore(&syscall_semaphore);
+        api_lock();
         if (!native_admission) error=ENOSYS;
         else if ((r->arg1 & ~(SOCK_NONBLOCK))!=SOCK_STREAM &&
                  (r->arg1 & ~(SOCK_NONBLOCK))!=SOCK_DGRAM) error=EPROTOTYPE;
@@ -410,7 +412,7 @@ static LONG native_call(struct aros_socket_request *r, APTR expected)
                 error=native_publish(created,3,&fd); r->result=fd;
             }
         }
-        ReleaseSemaphore(&syscall_semaphore);
+        api_unlock();
         break;
     case AROS_SOCKET_BIND:
     case AROS_SOCKET_CONNECT:
@@ -424,9 +426,9 @@ static LONG native_call(struct aros_socket_request *r, APTR expected)
         if (r->address && !r->address_length) {error=EINVAL;break;}
         ret=native_accept(0,r->address,r->address_length,context,&created);
         if (ret>=0) {
-            ObtainSemaphore(&syscall_semaphore);
+            api_lock();
             error=native_publish(created,3,&fd);
-            ReleaseSemaphore(&syscall_semaphore);
+            api_unlock();
             ret=fd;
         }
         break;

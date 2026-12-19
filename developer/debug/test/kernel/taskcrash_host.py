@@ -103,7 +103,6 @@ static void decision(void)
     FLIP(task_state, 4, AROS_APPLE_CRASH_HALT_TASK_STATE);
     FLIP(task_state, 6, AROS_APPLE_CRASH_HALT_TASK_STATE);
     FLIP(irq_mask_depth, 1, AROS_APPLE_CRASH_HALT_IRQ_EXCLUSION);
-    FLIP(task_lock_held, 1, AROS_APPLE_CRASH_HALT_LOCK_HELD);
     FLIP(list_lock_held, 1, AROS_APPLE_CRASH_HALT_LOCK_HELD);
     FLIP(context_saveable, 0, AROS_APPLE_CRASH_HALT_NO_CONTEXT);
     /* Every EL0 fault class that is a task's own suspends. */
@@ -270,8 +269,7 @@ MUTANTS = [
     ('no-etask', '!s->have_task || !s->task_is_etask', '!s->have_task'),
     ('any-state', 'if (s->task_state != CRASH_TS_RUN)', 'if (0)'),
     ('no-irq-exclusion', 'if (s->irq_mask_depth != 0)', 'if (0)'),
-    ('no-list-lock', 's->task_lock_held || s->list_lock_held', 's->task_lock_held'),
-    ('no-task-lock', 's->task_lock_held || s->list_lock_held', 's->list_lock_held'),
+    ('no-list-lock', 'if (s->list_lock_held)', 'if (0)'),
     ('no-context', 'if (!s->context_saveable)', 'if (0)'),
     ('wnr-inverted', '(iss & 0x40U) ? "data write" : "data read"', '(iss & 0x40U) ? "data read" : "data write"'),
     ('null-page-ignored', 'if (far < CRASH_NULL_PAGE) {\n            crash_text_str(t, "instruction', 'if (0) {\n            crash_text_str(t, "instruction'),

@@ -53,7 +53,6 @@
 #if defined(ENABLE_FDLIBRARY)
 #include <libraries/fd.h>
 #include <proto/fd.h>
-extern struct Library *FDBase;      /* opened in amiga_fdhooks.c */
 #endif
 
 #include <net/if_protos.h>
@@ -228,12 +227,20 @@ LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr
         s = splnet();
         if(*(int *)data) {
             so->so_state |= SS_ASYNC;
+            SOCKBUF_LOCK(&so->so_rcv);
             so->so_rcv.sb_flags |= SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_rcv);
+            SOCKBUF_LOCK(&so->so_snd);
             so->so_snd.sb_flags |= SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_snd);
         } else {
             so->so_state &= ~SS_ASYNC;
+            SOCKBUF_LOCK(&so->so_rcv);
             so->so_rcv.sb_flags &= ~SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_rcv);
+            SOCKBUF_LOCK(&so->so_snd);
             so->so_snd.sb_flags &= ~SB_ASYNC;
+            SOCKBUF_UNLOCK(&so->so_snd);
         }
         splx(s);
         goto Return;
@@ -243,7 +250,7 @@ LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr
         goto Return;
 
     case SIOCATMARK:
-        *(int *)data = (so->so_state & SS_RCVATMARK) != 0;
+        *(int *)data = (so->so_rcv.sb_flags & SB_RCVATMARK) != 0;
         goto Return;
     }
 
@@ -530,7 +537,7 @@ static LONG wait_select(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *e
                  *	will keep selenter from doing anything.
                  */
                 w->sb = 0;
-                ObtainSyscallSemaphore(libPtr);
+                ReobtainSyscallSemaphore(libPtr);
                 error = scan ? scan(w, scan_data, &retval, &selitemcount) :
                     selscan(libPtr, w, readfds, writefds, exeptfds,
                             obits, nfds, &retval, &selitemcount);
@@ -823,7 +830,7 @@ soo_select(struct socket *so,
 
     case 0:
         if(so->so_oobmark ||
-                (so->so_state & SS_RCVATMARK)) {
+                (so->so_rcv.sb_flags & SB_RCVATMARK)) {
             splx(s);
             return (1);
         }

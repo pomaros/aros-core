@@ -70,10 +70,10 @@ BOOL xhciRetireCancelledRequest(struct PCIController *hc, struct IOUsbHWReq *io,
         return FALSE;
     UWORD stopped = (pointer - dma) / sizeof(struct xhci_trb);
     struct xhciCancelPlan plan;
-    xhciRingLock();
+    xhciUnitLock(hc->hc_Unit);
     BOOL prepared = xhciPrepareStoppedCancellation(hc, ring, &io->iouh_Req,
                                                  first, last, stopped, dequeue & 1, &plan);
-    xhciRingUnlock();
+    xhciUnitUnlock(hc->hc_Unit);
     if(!prepared)
         return FALSE;
 
@@ -87,8 +87,8 @@ BOOL xhciRetireCancelledRequest(struct PCIController *hc, struct IOUsbHWReq *io,
         if(cc != TRB_CC_SUCCESS)
             return FALSE;
     }
-    xhciRingLock();
+    xhciUnitLock(hc->hc_Unit);
     BOOL committed = xhciCommitStoppedCancellation(ring, &io->iouh_Req, &plan, TRUE);
-    xhciRingUnlock();
+    xhciUnitUnlock(hc->hc_Unit);
     return committed;
 }

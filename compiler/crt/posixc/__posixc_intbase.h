@@ -19,6 +19,8 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <locale.h>
+#include <wchar.h>
 #include <sys/stat.h>
 #include <aros/types/sigset_t.h>
 #include <pwd.h>
@@ -30,8 +32,7 @@ struct _fdesc;
 struct vfork_data;
 struct __flock_registry;
 
-struct PosixCIntBase
-{
+struct PosixCIntBase {
     struct PosixCBase PosixCBase;
 
     /* optional libs */
@@ -126,6 +127,16 @@ struct PosixCIntBase
     struct SignalSemaphore dl_sem;
     APTR dl_release;
     struct MinList dl_errors;
+
+    /* localeconv_l.c: the struct lconv localeconv_l() returns */
+    struct lconv lconv_l;
+
+    /* mbsnrtowcs.c, wcsnrtombs.c: the internal conversion states, used when
+       they are given a NULL mbstate_t pointer */
+    mbstate_t mbs_mbsnrtowcs;
+    mbstate_t mbs_wcsnrtombs;
+
+    size_t upath_size;
 };
 
 /* Select the calling Task's live runtime binding, including nested opens. */

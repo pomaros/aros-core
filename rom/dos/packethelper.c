@@ -44,12 +44,15 @@ BOOL getpacketinfo(struct DosLibrary *DOSBase, CONST_STRPTR name, struct PacketH
         }
         phs->name = bstrname;
         return TRUE;
-    } else {
+    } else { /* ":" */
+        /* The handler gets the part after the device name, relative to
+           dvp_Lock, as Lock() and Open() pass it. With the whole name, a
+           handler that resolves "XXX:" from the volume root (fat-handler)
+           looked for "C:Foo" as ":Foo", so these calls failed through an
+           assign of a subdirectory. */
         struct DevProc *dvp = GetDeviceProc(name, NULL);
         if (dvp == NULL)
             return FALSE;
-        /* GetDeviceProc resolves the original device/assign and parent.
-         * Handler names are relative to that parent, as for Open and Lock. */
         bstrname = C2BSTR(colon + 1);
         if (!bstrname) {
             FreeDeviceProc(dvp);

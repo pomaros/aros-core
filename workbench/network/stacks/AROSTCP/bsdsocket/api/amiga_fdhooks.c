@@ -102,7 +102,6 @@ static BOOL fdh_valid(LONG fd, struct socket *so)
 /* The base whose table holds fd; so_pgid need not be it (FIOSETOWN) */
 static struct SocketBase *fdh_fd_base(LONG fd, struct socket *so)
 {
-    extern struct List socketBaseList;
     struct Node *n;
     struct SocketBase *p = NULL;
 
@@ -223,10 +222,10 @@ static LONG fdh_sock_close(APTR data, LONG fd, LONG *perror)
        refcount and frees the fd.library reservation) - not just any fd for
        the socket.  The caller may be another thread than the owner, so
        CloseSocket()'s own-task check and priority boost do not apply. */
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     p = fdh_fd_base(fd, so);
     error = p ? closeSocketLocked(fd, p) : EBADF;
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
     if (error) { *perror = error; return -1; }
     return 0;
 }
@@ -241,7 +240,7 @@ static LONG fdh_sock_dup(APTR data, LONG fd, LONG newfd, LONG *perror)
     if (FDBase == NULL) { *perror = EBADF; return -1; }
 
     /* Not ObtainSyscallSemaphore(p): p may be another task's base */
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     /* newfd joins the table that holds fd, which also proves so alive */
     if ((p = fdh_fd_base(fd, so)) == NULL || p->closing)
         error = EBADF;
@@ -260,7 +259,7 @@ static LONG fdh_sock_dup(APTR data, LONG fd, LONG newfd, LONG *perror)
             so->so_refcnt++;
         }
     }
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
 
     if (error) { *perror = error; return -1; }
     return 0;
@@ -277,7 +276,7 @@ static LONG fdh_sock_ioctl(APTR data, LONG fd, IPTR request, APTR arg, LONG *per
     struct socket *so = (struct socket *)data;
     LONG result = 0, error = 0;
 
-    ObtainSemaphore(&syscall_semaphore);
+    api_lock();
     if (!fdh_valid(fd, so))
         error = EBADF;
     /* ioctl's signed int and fcntl's unsigned macro denote the same request. */
@@ -307,7 +306,7 @@ static LONG fdh_sock_ioctl(APTR data, LONG fd, IPTR request, APTR arg, LONG *per
         error = EINVAL;
         break;
     }
-    ReleaseSemaphore(&syscall_semaphore);
+    api_unlock();
 
     if (error) { *perror = error; return -1; }
     return result;

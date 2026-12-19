@@ -632,9 +632,15 @@ static BOOL own_friend_colors(struct BitMap *nbm, struct BitMap *friend_bitmap, 
                 if(ok) {
                     struct BitMap *pbm = NULL;
 
-                    /* Clear through the initialized HIDD object. The update
-                     * hook is installed only after constructor drawing ends. */
+                    /*
+                     * Mark this as a HIDD bitmap before clearing it: BltBitMap()
+                     * tells HIDD from planar bitmaps by the pad field; without
+                     * the mark the clear below took the path for plain planar
+                     * bitmaps instead of clearing the HIDD bitmap. The update
+                     * hook is installed only after constructor drawing ends.
+                     */
                     nbm->pad = HIDD_BM_PAD_MAGIC;
+
                     if(clear)
                         BltBitMap(nbm, 0, 0, nbm, 0, 0, sizex, sizey, 0x00, 0xFF, NULL);
 

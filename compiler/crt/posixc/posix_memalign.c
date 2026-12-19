@@ -57,8 +57,11 @@
     void *allocation;
     size_t rounded_size;
 
-    if (alignment == 0 || (alignment & (alignment - 1)) != 0 ||
-        alignment % sizeof(void *) != 0)
+    /* POSIX asks for a power of two that is a multiple of sizeof(void *).
+       aligned_alloc() takes smaller powers of two as C17 allows, so the
+       stricter rule is checked here. */
+    if (alignment == 0 || (alignment % sizeof(void *)) != 0
+        || (alignment & (alignment - 1)) != 0)
         return EINVAL;
 
     /* Unlike C11 aligned_alloc(), POSIX permits any requested size. */

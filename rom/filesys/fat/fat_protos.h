@@ -16,6 +16,7 @@
 /* disk.c */
 void ProcessDiskChange (struct Globals *glob);
 void UpdateDisk(struct Globals *glob);
+void ShutdownDisk(struct Globals *glob);
 void Probe64BitSupport(struct Globals *glob);
 void ProbeWriteProtection(struct Globals *glob);
 
@@ -49,6 +50,8 @@ void FillDirEntry(struct DirEntry *de, UBYTE attr, ULONG cluster,
     struct Globals *glob);
 LONG DeleteDirEntry(struct DirEntry *de, struct Globals *glob);
 LONG FillFIB(struct ExtFileLock *fl, struct FileInfoBlock *fib,
+    struct Globals *glob);
+LONG FillFIBFromDirEntry(struct DirEntry *de, struct FileInfoBlock *fib,
     struct Globals *glob);
 
 /* names.c */
@@ -143,6 +146,7 @@ void FreeLock(struct ExtFileLock *fl, struct Globals *glob);
 void SendNotify(struct NotifyRequest *nr, struct Globals *glob);
 void SendNotifyByLock(struct FSSuper *sb, struct GlobalLock *gl);
 void SendNotifyByDirEntry(struct FSSuper *sb, struct DirEntry *de);
+void SendNotifyByParent(struct FSSuper *sb, ULONG dir_cluster);
 void ProcessNotify(struct Globals *glob);
 
 /* validate.c */

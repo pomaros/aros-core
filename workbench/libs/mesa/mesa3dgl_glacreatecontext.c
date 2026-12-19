@@ -1,7 +1,5 @@
 /*
     Copyright (C) 2009-2026, The AROS Development Team. All rights reserved.
-    Copyright (C) 2026, John KNIPPER <code@jkn.me>.
-    Licensed under the AROS Public License, version 1.1.
 */
 
 #include <aros/debug.h>
@@ -271,9 +269,7 @@ static inline const void *gallium_core_get_api(void) { return (const void *)0; }
         {
             bug("%s: ERROR - failed to create ST Manager\n", __func__);
             DestroyPipeScreen(ctx->driver, pscreen);
-#if (0)
-            DestroyPipe(ctx->driver);
-#endif
+            /* error_out releases the provider through ctx->driver. */
             goto error_out;
         }
         if (!(ctx->shared = AllocVec(sizeof(*ctx->shared), MEMF_PUBLIC | MEMF_CLEAR)))
@@ -330,6 +326,10 @@ error_out:
     if (ctx->st) st_destroy_context(ctx->st);
     if (ctx->own.framebuffer) MESA3DGLFreeFrameBuffer(ctx->own.framebuffer);
     MESA3DGLFreeTarget(&ctx->own);
+    /* Exactly one of these releases the provider this context created:
+     * the last reference of a shared record (new or joined), a manager
+     * that never got a shared record, or a bare pipe without a manager.
+     * A joined shared record with other users releases nothing. */
     if (ctx->shared && __atomic_sub_fetch(&ctx->shared->refs, 1, __ATOMIC_ACQ_REL) == 0)
     {
         MESA3DGLFreeStManager(ctx->driver, ctx->stmanager);
@@ -337,6 +337,8 @@ error_out:
     }
     else if (!ctx->shared && ctx->stmanager)
         MESA3DGLFreeStManager(ctx->driver, ctx->stmanager);
+    else if (!ctx->shared && ctx->driver)
+        DestroyPipe(ctx->driver);
     MESA3DGLFreeContext(ctx);
     return (GLAContext)NULL;
 }

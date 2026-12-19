@@ -20,6 +20,7 @@
 #include "cpu_monitor.h"
 #include "kernel_intr.h"
 #include "kernel_syscall.h"
+#include "kernel_scheduler.h"
 #include "platform_irq.h"
 #include "platform_timer_kernel.h"
 #include "guard_proof.h"
@@ -441,10 +442,28 @@ static int runtime_handle_exception(struct AROSAppleRuntimeFrame *frame)
             ++AROSAppleRuntimeLocal()->proof->el1_service_count;
     }
 
-    if (service >= AROS_APPLE_RUNTIME_SVC_KERNEL_BASE &&
-        service <= AROS_APPLE_RUNTIME_SVC_KERNEL_BASE + SC_SCHEDULE) {
+    /* The scheduler entries, and the two run list moves SMP Exec asks for. */
+    if ((service >= AROS_APPLE_RUNTIME_SVC_KERNEL_BASE &&
+         service <= AROS_APPLE_RUNTIME_SVC_KERNEL_BASE + SC_SCHEDULE)
+#if defined(__AROSEXEC_SMP__)
+        || service == AROS_APPLE_RUNTIME_SVC_KERNEL_BASE + SC_RESCHEDTASK
+        || service == AROS_APPLE_RUNTIME_SVC_KERNEL_BASE + SC_REMSWITCH
+#endif
+        ) {
         if (!from_el0)
             goto rejected;
+#if defined(__AROSEXEC_SMP__)
+        /* Moving a task between run lists switches nothing on this CPU, so
+         * a caller inside an IRQ exclusion may ask for it: Signal() does.
+         * The caller is not looked at for eviction here; that waits for an
+         * entry that may switch. */
+        if (service == AROS_APPLE_RUNTIME_SVC_KERNEL_BASE + SC_RESCHEDTASK &&
+            AROSAppleRuntimeLocal()->irq_mask_depth) {
+            core_ReschedTask((struct Task *)(uintptr_t)frame->x[0],
+                (ULONG)frame->x[1]);
+            return 1;
+        }
+#endif
         if (AROSAppleRuntimeLocal()->irq_mask_depth) {
             struct AROSAppleRuntimeLocal *local=AROSAppleRuntimeLocal();
             ++local->irq_mask_rejected;

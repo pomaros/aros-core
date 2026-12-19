@@ -10,70 +10,122 @@
 
 #include "task_intern.h"
 
-/* Copyright (C) 2026 John KNIPPER. The list lock protects links and entry
- * publication only. Mask local preemption before taking the SMP spinlock; a
- * contender must not strand a preempted owner on its own CPU. Never allocate,
- * free or invoke callbacks while this lock is held. */
-void task_ListLock(struct TaskResBase *TaskResBase)
+/*
+ * Entries are taken off the lists under the list lock and freed after it is
+ * dropped: nothing is allocated or freed, and no callback runs, while the
+ * lock is held.
+ */
+void task_CleanList(struct Task * task, struct TaskResBase *TaskResBase)
 {
-    Disable();
-#if defined(__AROSEXEC_SMP__)
-    EXEC_SPINLOCK_LOCK(&TaskResBase->TaskListSpinLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
-}
-void task_ListUnlock(struct TaskResBase *TaskResBase)
-{
-#if defined(__AROSEXEC_SMP__)
-    EXEC_SPINLOCK_UNLOCK(&TaskResBase->TaskListSpinLock);
-#endif
-    Enable();
-}
-void task_CleanList(struct Task *task, struct TaskResBase *TaskResBase)
-{
-    struct List garbage;struct TaskListEntry *entry,*next;
+    struct TaskListEntry *taskEntry, *tetmp;
+    struct List garbage;
+
     NEWLIST(&garbage);
+
     task_ListLock(TaskResBase);
+
+    /* Are there any lock holders?, if not, do housecleaning */
     if (IsListEmpty(&TaskResBase->trb_LockedLists))
     {
-        ForeachNodeSafe(&TaskResBase->trb_TaskList,entry,next)
-            if (!entry->tle_Task || (task && task==entry->tle_Task)) {
-                Remove(&entry->tle_Node);AddTail(&garbage,&entry->tle_Node);
+        ForeachNodeSafe(&TaskResBase->trb_TaskList, taskEntry, tetmp)
+        {
+            if ((!taskEntry->tle_Task) ||
+                ((task) && (task == taskEntry->tle_Task)))
+            {
+                D(bug("[TaskRes] RemTask: destroying old taskentry @ 0x%p\n", taskEntry));
+                Remove(&taskEntry->tle_Node);
+                AddTail(&garbage, &taskEntry->tle_Node);
             }
-        while ((entry=(struct TaskListEntry *)RemHead(&TaskResBase->trb_NewTasks)))
-            AddTail(&TaskResBase->trb_TaskList,&entry->tle_Node);
+        }
+        ForeachNodeSafe(&TaskResBase->trb_NewTasks, taskEntry, tetmp)
+        {
+            Remove(&taskEntry->tle_Node);
+            AddTail(&TaskResBase->trb_TaskList, &taskEntry->tle_Node);
+        }
     }
+
     task_ListUnlock(TaskResBase);
-    while ((entry=(struct TaskListEntry *)RemHead(&garbage)))
-        FreeMem(entry,sizeof(*entry));
+
+    while ((taskEntry = (struct TaskListEntry *)RemHead(&garbage)) != NULL)
+        task_FreeEntry(taskEntry);
 }
+
+/* Take a task that is being removed out of the lists */
 void task_RemoveEntry(struct Task *task, struct TaskResBase *TaskResBase)
 {
-    struct TaskListEntry *entry,*next,*retired=NULL;
+    struct TaskListEntry *taskEntry, *tmpEntry, *retired = NULL;
+
     task_ListLock(TaskResBase);
-    ForeachNodeSafe(&TaskResBase->trb_NewTasks,entry,next)
-        if (entry->tle_Task==task) {
-            Remove(&entry->tle_Node);retired=entry;break;
+    ForeachNodeSafe(&TaskResBase->trb_NewTasks, taskEntry, tmpEntry)
+    {
+        if (taskEntry->tle_Task == task)
+        {
+            D(bug("[TaskRes] %s: destroying new entry @ 0x%p\n", __func__, taskEntry));
+            Remove(&taskEntry->tle_Node);
+            retired = taskEntry;
+            break;
         }
-    if (!retired) {
-        ForeachNodeSafe(&TaskResBase->trb_TaskList,entry,next)
-            if (entry->tle_Task==task) {
-                if (IsListEmpty(&TaskResBase->trb_LockedLists)) {
-                    Remove(&entry->tle_Node);retired=entry;
-                } else entry->tle_Task=NULL;
+    }
+
+    if (!retired)
+    {
+        ForeachNodeSafe(&TaskResBase->trb_TaskList, taskEntry, tmpEntry)
+        {
+            if (taskEntry->tle_Task == task)
+            {
+                D(bug("[TaskRes] %s: taskentry @ 0x%p for '%s'\n", __func__, taskEntry, task->tc_Node.ln_Name));
+                if (IsListEmpty(&TaskResBase->trb_LockedLists))
+                {
+                    D(bug("[TaskRes] %s: destroying entry\n", __func__));
+                    Remove(&taskEntry->tle_Node);
+                    retired = taskEntry;
+                }
+                else
+                {
+                    D(bug("[TaskRes] %s: flag entry for removal\n", __func__));
+                    taskEntry->tle_Task = NULL;
+                }
                 break;
             }
+        }
     }
     task_ListUnlock(TaskResBase);
-    if (retired) FreeMem(retired,sizeof(*retired));
+
+    if (retired)
+        task_FreeEntry(retired);
 }
+
 struct TaskListEntry *GetTaskEntry(struct Task *task, struct TaskResBase *TaskResBase)
 {
-    struct TaskListEntry *entry,*result=NULL;
+    struct TaskListEntry *currNode, *retval = NULL;
+
     task_ListLock(TaskResBase);
-    ForeachNode(&TaskResBase->trb_TaskList,entry)
-        if (entry->tle_Task==task) { result=entry;break; }
+
+    ForeachNode(&TaskResBase->trb_TaskList, currNode)
+    {
+        if (currNode->tle_Task == task)
+        {
+            retval = currNode;
+            break;
+        }
+    }
+
     task_ListUnlock(TaskResBase);
-    return result;
+
+    return retval;
+}
+
+/* Free a task entry with its hook type entries. The C startup code calls
+   InitTaskHooks() in every program, which adds a TaskListHookEntry to the
+   task's entry; freeing only the entry leaked it once per process. The
+   hooks in tlhe_Hooks belong to their callers. */
+void task_FreeEntry(struct TaskListEntry *taskEntry)
+{
+    struct TaskListHookEntry *hookType, *tmp;
+
+    ForeachNodeSafe(&taskEntry->tle_HookTypes, hookType, tmp)
+        FreeMem(hookType, sizeof(struct TaskListHookEntry));
+    FreeMem(taskEntry, sizeof(struct TaskListEntry));
 }
 
 /* task hook support */

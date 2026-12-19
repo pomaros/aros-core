@@ -368,7 +368,7 @@ struct BtHardware
     UWORD               bth_Flags;              /* BTHF_xxx */
     BD_ADDR             bth_Address;            /* Local BD_ADDR */
     UBYTE               bth_AddrString[BT_ADDRSTR_LEN];
-    STRPTR              bth_LocalName;          /* Local name */
+    STRPTR              bth_LocalName;          /* Local name: NULL, or bth_NameBuf */
     ULONG               bth_ClassOfDevice;      /* Local class of device */
     UWORD               bth_HCIVersion;
     UWORD               bth_HCIRevision;
@@ -383,7 +383,7 @@ struct BtHardware
     UBYTE               bth_ResolvingListSize;  /* resolving list slots (0 = none) */
     UBYTE               bth_LEReconnect;        /* BTLR_xxx: how bonded LE peers get reconnected */
     BOOL                bth_LEListsDirty;       /* the bonded set changed: reprogram the controller's lists */
-    STRPTR              bth_WantedName;         /* local name the stack programmed (re-applied on a re-init) */
+    UBYTE               bth_NameBuf[249];       /* the radio's name (HCI: 248 bytes and NUL), re-applied on a re-init */
     UWORD               bth_ACLMaxPktSize;
     UWORD               bth_ACLNumPkts;
     UWORD               bth_SCOMaxPktSize;
@@ -424,6 +424,14 @@ struct BtHardware
 #define BDFF_DELEXPUNGE     0x8000
 
 #define BT_ADVDATA_MAX      62            /* adv + scan response */
+
+/* SDP records of a registered classic device, in its DEVC form: a BE32
+   format, then per record the BE32 handle, BE32 length and the raw attribute
+   list. Bump the format when the requested attribute list changes; records
+   of an older list are used until a link we page enumerates again. */
+#define IFFCHNK_SDPCACHE    MAKE_ID('S','D','P','C')
+#define BT_SDPCACHE_FORMATID 0x534443                  /* "SDC", not a record handle */
+#define BT_SDPCACHE_FORMAT  MAKE_ID('S','D','C','1')
 
 /* Bond keys of a device (private; persisted as the KEYS chunk of its DEVC
    form, never handed out through btGetAttrs) */
@@ -495,6 +503,9 @@ struct BtDevice
     struct BtPoPoCfg    bd_PoPoCfg;       /* Inhibit PopUp and Class scan Config */
     UBYTE               bd_AdvData[BT_ADVDATA_MAX];
     struct BtKeyCfg     bd_Keys;          /* bond keys */
+    UBYTE              *bd_SDPCache;      /* SDP records of the last enumeration (SDPC chunk) */
+    ULONG               bd_SDPCacheLen;
+    BOOL                bd_SelfReconnect; /* HID: HIDReconnectInitiate, it pages us itself */
     struct BtHWConn    *bd_Conns[2];      /* per-bearer link state: [0]=BR/EDR, [1]=LE (hwconn.c private) */
     /* The address the peer is using right now when it differs from
        bd_Address: a bonded LE peer advertising from a resolvable private
@@ -570,6 +581,7 @@ struct BtEndpoint
     UBYTE               bep_UUID[16];
     STRPTR              bep_Name;
     struct BtHWEndpoint *bep_Chan;        /* open channel state (hwconn.c private) */
+    ULONG               bep_UseCnt;       /* BtChannels allocated on it (hardware task) */
 };
 
 /* Flags for bch_Flags */

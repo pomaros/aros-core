@@ -134,7 +134,7 @@
 #endif
         if (km_seg)
         {
-            kmn = BADDR(km_seg) + sizeof(BPTR);
+            kmn = AROS_SEG_DATA(km_seg);
             if (!ishunk && (kmn->kn_Node.ln_Name == NULL ||
                 kmn->kn_KeyMap.km_LoKeyMap == NULL || kmn->kn_KeyMap.km_HiKeyMap == NULL))
             {

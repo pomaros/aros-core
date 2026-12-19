@@ -66,6 +66,9 @@
 #define AROS_NO_ATOMIC_OPERATIONS
 #include <exec_platform.h>
 #include <aros/types/spinlock_s.h>
+#if defined(__AROSEXEC_SMP__)
+#include <kernel_spinlock.h>
+#endif
 #include <etask.h>
 #undef bug
 #include "exec_intern.h"
@@ -248,7 +251,7 @@ static struct ExceptionContext *crash_context(struct Task *task)
 #if defined(__AROSEXEC_SMP__)
 static int crash_lock_owned_by(const spinlock_t *lock, struct Task *task)
 {
-    return (lock->lock & 0x80000000U) != 0 && lock->s_Owner == task;
+    return (lock->lock & SPINLOCKF_WRITE) != 0 && lock->s_Owner == task;
 }
 #endif
 
@@ -279,7 +282,6 @@ static void crash_gather(const struct AROSAppleRuntimeFrame *frame,
         task->tc_UnionETask.tc_ETask != NULL;
     s->task_state = task->tc_State;
 #if defined(__AROSEXEC_SMP__)
-    s->task_lock_held = crash_lock_owned_by(&task->tc_SpinLock, task);
     s->list_lock_held =
         crash_lock_owned_by(&PrivExecBase(SysBase)->TaskRunningSpinLock, task) ||
         crash_lock_owned_by(&PrivExecBase(SysBase)->TaskReadySpinLock, task) ||
@@ -624,20 +626,8 @@ static void crash_report(const struct AROSAppleRuntimeFrame *frame,
 static int crash_lock(spinlock_t *lock, struct Task *owner, uint64_t until)
 {
     for (;;) {
-        unsigned int value, failed = 1;
-
-        __asm__ volatile(
-            "1:  ldaxr %w0, [%2]\n\t"
-            "    cbnz  %w0, 2f\n\t"
-            "    stxr  %w1, %w3, [%2]\n\t"
-            "    cbnz  %w1, 1b\n\t"
-            "    b     3f\n\t"
-            "2:  clrex\n\t"
-            "3:\n\t"
-            : "=&r"(value), "+&r"(failed)
-            : "r"(&lock->lock), "r"(0x80000000U)
-            : "memory");
-        if (value == 0) {
+        /* The lock's own steps (kernel_spinlock.h), without its wait. */
+        if (krnSpinTryWrite(lock)) {
             lock->s_Owner = owner;
             return 1;
         }
@@ -650,8 +640,7 @@ static int crash_lock(spinlock_t *lock, struct Task *owner, uint64_t until)
 static void crash_unlock(spinlock_t *lock)
 {
     lock->s_Owner = NULL;
-    __asm__ volatile("stlr wzr, [%0]\n\tdsb ish\n\tsev"
-        :: "r"(&lock->lock) : "memory");
+    krnSpinReleaseWrite(lock);
 }
 #endif
 
@@ -667,15 +656,12 @@ static int crash_suspend(struct AROSAppleRuntimeFrame *frame,
         crash_frequency() / (1000000U / CRASH_LOCK_TIMEOUT_US);
     struct IntExecBase *exec = PrivExecBase(SysBase);
 
-    if (!crash_lock(&task->tc_SpinLock, task, until))
+    /* The scheduler's order: TaskRunning, then TaskWait. A task's state
+     * and the list it is on change together under both. */
+    if (!crash_lock(&exec->TaskRunningSpinLock, task, until))
         return 0;
-    if (!crash_lock(&exec->TaskRunningSpinLock, task, until)) {
-        crash_unlock(&task->tc_SpinLock);
-        return 0;
-    }
     if (!crash_lock(&exec->TaskWaitSpinLock, task, until)) {
         crash_unlock(&exec->TaskRunningSpinLock);
-        crash_unlock(&task->tc_SpinLock);
         return 0;
     }
 #endif
@@ -683,7 +669,6 @@ static int crash_suspend(struct AROSAppleRuntimeFrame *frame,
 #if defined(__AROSEXEC_SMP__)
         crash_unlock(&exec->TaskWaitSpinLock);
         crash_unlock(&exec->TaskRunningSpinLock);
-        crash_unlock(&task->tc_SpinLock);
 #endif
         return 0;
     }
@@ -702,7 +687,6 @@ static int crash_suspend(struct AROSAppleRuntimeFrame *frame,
 #if defined(__AROSEXEC_SMP__)
     crash_unlock(&exec->TaskWaitSpinLock);
     crash_unlock(&exec->TaskRunningSpinLock);
-    crash_unlock(&task->tc_SpinLock);
 #endif
     /* The task's Forbid() and Disable() leave the CPU with it; the next
      * task's own nesting comes from core_Dispatch. */

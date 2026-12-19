@@ -27,13 +27,24 @@
 #include "themepreview.h"
 #endif
 
+#include <libraries/decortheme.h>
+
+#ifndef THEMESIZES_MAX
+/* most image sizes of a theme offered for selection */
+#define THEMESIZES_MAX  DECORTHEME_MAXSIZES
+#endif
+
 struct AppearanceEditor_DATA
 {
     APTR *ae_readBuff;
 
     Object *ae_ThemePreview;
     Object *ae_ThemeEnable;
-    Object *ae_ThemeChoice;
+    Object *ae_ThemeCycle;      /* the theme ... */
+    Object *ae_StyleGrp;
+    Object *ae_StyleCycle;      /* ... its style, for themes that have styles ... */
+    Object *ae_SizeGrp;
+    Object *ae_SizeCycle;       /* ... and the size of its images */
     Object *ae_ThemePalette;
     Object *ae_OptionPalette;
     Object *ae_ThemeFont;
@@ -57,8 +68,16 @@ struct AppearanceEditor_DATA
     Object *ae_CompScale;
     Object *ae_CompNative;
 
-    IPTR   *ae_ThemeArray;
+    IPTR   *ae_ThemeArray;      /* every selectable theme, as its path in THEMES: */
+    IPTR    ae_ThemeActive;     /* the one selected */
+    STRPTR *ae_ThemeNames;      /* themes offered by the theme cycle */
+    STRPTR *ae_StyleLabels;     /* styles of the selected theme */
+    STRPTR  ae_SizeLabels[THEMESIZES_MAX + 1];
+    TEXT    ae_SizeText[THEMESIZES_MAX][12];
+    ULONG   ae_Sizes[THEMESIZES_MAX];
+    ULONG   ae_SizeCount;
     struct Hook ae_PreviewHook;
+    struct Hook ae_SelectHook;
 };
 
 #endif

@@ -267,6 +267,13 @@ BOOL pciInit(struct PCIDevice *hd)
         NewList(&hu->hu_Controllers);
         NewList(&hu->hu_RHIOQueue);
         NewMinList(&hu->hu_FreeRTIsoNodes);
+#if defined(__AROSEXEC_SMP__)
+        {
+            APTR KernelBase = hd->hd_KernelBase;
+
+            KrnSpinInit(&hu->hu_Lock);
+        }
+#endif
         for(cnt = 0; cnt < MAX_ROOT_PORTS; cnt++) {
             hu->hu_RTIsoNodes[cnt].rtn_PTDs = NULL;
             hu->hu_RTIsoNodes[cnt].rtn_PTDCount = 0;
@@ -475,15 +482,12 @@ void pciFreeUnit(struct PCIUnit *hu)
     ForeachNode(&hu->hu_Controllers, hc) {
         OOP_SetAttrs(hc->hc_PCIDeviceObject, (struct TagItem *) pciDeactivate); // deactivate busmaster and IO/Mem
         if(hc->hc_PCIIntHandler.is_Node.ln_Name) {
+            /* The handler goes before the vector it was installed on */
+            HIDD_PCIDevice_RemoveInterrupt(hc->hc_PCIDeviceObject, &hc->hc_PCIIntHandler);
 #if defined(HCF_MSI)
             if(hc->hc_Flags & HCF_MSI) {
-                RemIntServer(INTB_KERNEL + hc->hc_PCIIntLine, &hc->hc_PCIIntHandler);
                 HIDD_PCIDevice_ReleaseVectors(hc->hc_PCIDeviceObject);
                 hc->hc_Flags &= ~HCF_MSI;
-            } else {
-#endif
-                HIDD_PCIDevice_RemoveInterrupt(hc->hc_PCIDeviceObject, &hc->hc_PCIIntHandler);
-#if defined(HCF_MSI)
             }
 #endif
             hc->hc_PCIIntHandler.is_Node.ln_Name = NULL;
@@ -585,11 +589,31 @@ BOOL xhciInstallInterrupt(struct PCIController *hc, struct Interrupt *interrupt)
     pciusbWarn("xHCI", DEBUGCOLOR_SET "IRQ = %u%s" DEBUGCOLOR_RESET" \n",
                hc->hc_PCIIntLine, (hc->hc_Flags & HCF_MSI) ? " (MSI)" : "");
 
-    if(hc->hc_Flags & HCF_MSI) {
-        AddIntServer(INTB_KERNEL + hc->hc_PCIIntLine, interrupt);
+    /* Also for MSI: pci.hidd installs the handler on the first message
+     * vector, after anything the bus driver must acknowledge first. */
+    if(HIDD_PCIDevice_AddInterrupt(hc->hc_PCIDeviceObject, interrupt))
         return TRUE;
+    if(hc->hc_Flags & HCF_MSI) {
+        HIDD_PCIDevice_ReleaseVectors(hc->hc_PCIDeviceObject);
+        hc->hc_Flags &= ~HCF_MSI;
     }
-    return HIDD_PCIDevice_AddInterrupt(hc->hc_PCIDeviceObject, interrupt);
+    return FALSE;
+}
+
+/* Called with the controller reset and USBCMD.INTE clear. */
+BOOL xhciBalanceInterrupt(struct PCIController *hc)
+{
+#if defined(__AROSEXEC_SMP__)
+    if(hc->hc_Flags & HCF_MSI) {
+        struct TagItem vecAffinity[] = {
+            { tHidd_PCIVector_Affinity, TASKAFFINITY_ANY },
+            { TAG_DONE, 0 }
+        };
+
+        return HIDD_PCIDevice_SetVectorAttribs(hc->hc_PCIDeviceObject, 0, vecAffinity) ? TRUE : FALSE;
+    }
+#endif
+    return FALSE;
 }
 
 /* /// "pciAllocAligned()" */

@@ -19,12 +19,13 @@
 #include <aros/types/wchar_t.h>
 #include <aros/types/wctype_t.h>
 #include <aros/types/locale_s.h>
+#include <aros/types/mbstate_t.h>
+#include <locale.h>
 
 #include <time.h>
 
 /* Some structs that are defined privately */
 struct signal_func_data;
-struct __stdc_memctx;
 
 struct StdCErrnoState {
     int error; /* accessor returns this cell through the native task slot */
@@ -34,8 +35,22 @@ struct StdCErrnoState {
 };
 struct StdCErrnoState *__stdc_unbound_errno(BOOL create);
 
-struct StdCIntBase
-{
+/* malloc.c: what all the bases of one program share (the program's own
+   base, its pthread workers', its vfork() child's): the malloc pool, and
+   the global locale setlocale() changes. Found through a task storage
+   slot and freed with the program's last base. */
+struct __stdc_memctx {
+    struct MinNode      node;
+    APTR                pool;
+    struct Task         *task;
+    APTR                retaddr;
+    ULONG               refcnt;
+    /* __locale.c: the program's global locale, set up by its first base */
+    struct __locale     lc_global;
+    int                 lc_ready;
+};
+
+struct StdCIntBase {
     struct StdCBase             StdCBase;
     struct StdCIntBase          *StdCRootBase;
     BPTR                        StdCSegList;
@@ -87,9 +102,9 @@ struct StdCIntBase
     APTR                        __fe_dfl_env;
     APTR                        __fe_nomask_env;
     int                         __fe_round;
-    
-    /* locale */
-    struct __locale             *__locale_cur;
+
+    /* locale: StdCBase.__locale_cur points to the program's global
+       locale (memctx->lc_global) */
 
     /* malloc.c: pool shared per program */
     struct __stdc_memctx        *memctx;
@@ -97,10 +112,25 @@ struct StdCIntBase
     /* __stdc_startup.c: the task whose stack exit_jmpbuf belongs to, and
        how exit() ends any other task (__stdc_set_taskexit()) */
     struct Task                 *startup_task;
-    void                        (*taskexit)(int);
+    void (*taskexit)(int);
 
     /* Last resort during library initialization or allocation failure. */
     int                         fallback_errno;
+
+    /* __locale.c: the name setlocale(LC_ALL, NULL) returns when the
+       categories differ */
+    char                        locale_name[160];
+
+    /* The internal conversion states of the restartable conversion
+       functions, used when they are given a NULL mbstate_t pointer */
+    mbstate_t                   mbs_mbrtowc;
+    mbstate_t                   mbs_mbrlen;
+    mbstate_t                   mbs_wcrtomb;
+    mbstate_t                   mbs_mbsrtowcs;
+    mbstate_t                   mbs_wcsrtombs;
+
+    /* localeconv.c: the struct lconv localeconv() returns */
+    struct lconv                lconv;
 };
 
 /* Make a distinction between exit() and abort() */

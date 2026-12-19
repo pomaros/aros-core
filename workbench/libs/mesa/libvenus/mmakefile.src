@@ -11,6 +11,12 @@ include $(SRCDIR)/$(CURDIR)/../mesa.cfg
 VN_GENDIR := $(top_builddir)/$(CUR_MESADIR)
 VK_GENDIR := $(top_builddir)/src/vulkan
 
+# Since Mesa 26.3 the protocol headers are no longer in Mesa's tree: they are
+# generated from the venus-protocol release that virglrenderer fetches for the
+# renderer side (workbench/libs/virglrenderer), so both ends use one version.
+VENUS_PROTOCOL_SRCDIR := $(PORTSDIR)/virglrenderer/venus-protocol-v1.1.3
+VN_PROTOCOL_GENDIR := $(VN_GENDIR)/venus-protocol
+
 VN_SOURCE_NAMES := \
             vn_acceleration_structure \
             vn_buffer \
@@ -44,7 +50,7 @@ VN_SOURCES_C := \
             $(VN_GENDIR)/vn_drirc
 
 #MM mesa3d-linklib-venus : mesa3d-generate-venus mesa3d-linklib-vulkan-runtime mesa3d-linklib-mesautil mesa3d-linklib-mesa-generated workbench-libs-vkr-includes
-#MM mesa3d-generate-venus : mesa3d-generate-vulkan-runtime
+#MM mesa3d-generate-venus : mesa3d-generate-vulkan-runtime venus-protocol-fetch
 
 # aros_include: the few Linux headers Venus includes, as AROS answers them
 USER_INCLUDES += \
@@ -58,7 +64,7 @@ USER_INCLUDES += \
             -I$(top_srcdir)/src/util \
             -I$(top_srcdir)/src/virtio \
             -I$(top_srcdir)/src/virtio/virtio-gpu \
-            -I$(top_srcdir)/src/virtio/venus-protocol \
+            -I$(VN_PROTOCOL_GENDIR) \
             -I$(top_srcdir)/src/vulkan/runtime \
             -I$(top_srcdir)/src/vulkan/util \
             -I$(top_srcdir)/src/vulkan/wsi \
@@ -82,6 +88,11 @@ USER_CFLAGS += $(MESA_NOWARNFLAGS)
 
 #MM
 mesa3d-generate-venus :
+	@$(ECHO) "Generating the Venus driver protocol..."
+	@$(MKDIR) -p $(VN_PROTOCOL_GENDIR)
+	@$(ECHO) "/* generated for AROS */" > $(VN_PROTOCOL_GENDIR)/banner
+	@$(PYTHON) $(VENUS_PROTOCOL_SRCDIR)/vn_protocol.py --outdir $(VN_PROTOCOL_GENDIR) \
+	    --banner $(VN_PROTOCOL_GENDIR)/banner
 	@$(ECHO) "Generating Venus entrypoints..."
 	@$(MKDIR) -p $(VN_GENDIR)
 	@PYTHONPATH="$(top_srcdir)/src/vulkan/util:$(top_srcdir)/src/util:$(top_srcdir)/src:$$PYTHONPATH" && \

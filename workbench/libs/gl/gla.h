@@ -1,7 +1,5 @@
 /*
     Copyright (C) 2014-2026, The AROS Development Team. All rights reserved.
-    Copyright (C) 2026, John KNIPPER <code@jkn.me>.
-    Licensed under the AROS Public License, version 1.1.
 */
 
 
@@ -106,20 +104,6 @@ typedef APTR GLADrawable;
 #define GLA_ContextMajorVersion (GLA_Dummy + 0x0041)
 #define GLA_ContextMinorVersion (GLA_Dummy + 0x0042)
 
-/*
- * GLA_ShareContext: a context whose textures, buffers, shaders and programs
- *                   the new context shares; it then uses that context's pipe
- *                   screen.
- */
-#define GLA_ShareContext        (GLA_Dummy + 0x0044)
-
-/*
- * GLA_ShareScreen:  a context whose pipe screen the new context uses without
- *                   sharing its objects, so that drawables made for one
- *                   (glACreateDrawable) can be bound to the other.
- */
-#define GLA_ShareScreen         (GLA_Dummy + 0x0045)
-
 #define GLA_PROFILE_COMPAT      0
 #define GLA_PROFILE_CORE        1
 #define GLA_PROFILE_ES1         2
@@ -135,6 +119,29 @@ typedef APTR GLADrawable;
  *                          glASwapInterval().
  */
 #define GLA_SwapInterval        (GLA_Dummy + 0x0043)
+
+/*
+ * GLA_ShareContext:        a GLAContext whose objects the new context shares:
+ *                          textures, buffers, shaders and programs, as with
+ *                          the share list of other window systems.
+ *                          Framebuffer and vertex array objects stay private
+ *                          to a context. The caller must ensure that both
+ *                          targets use the same display and Gallium driver.
+ *                          glACreateContext() reuses the supplied context's
+ *                          driver without checking the new target bitmap.
+ *                          A library that does not know the tag
+ *                          ignores it; glIsTexture() in the new context for a
+ *                          texture of the other one tells whether sharing is
+ *                          in effect.
+ */
+#define GLA_ShareContext        (GLA_Dummy + 0x0044)
+
+/*
+ * GLA_ShareScreen:  a context whose pipe screen the new context uses without
+ *                   sharing its objects, so that drawables made for one
+ *                   (glACreateDrawable) can be bound to the other.
+ */
+#define GLA_ShareScreen         (GLA_Dummy + 0x0045)
 
 /*
  * GLA API calls

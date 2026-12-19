@@ -1,13 +1,17 @@
 /*
-    Copyright (C) 2004-2012, The AROS Development Team. All rights reserved.
+    Copyright (C) 2004-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2026 John KNIPPER <code@jkn.me>.
 
     POSIX.1-2008 function link().
 */
 
-#include <errno.h>
-#include <dos/dosextens.h>
+#include <proto/exec.h>
 #include <proto/dos.h>
+#include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <errno.h>
+#include <string.h>
+
 #include "__upath.h"
 #include "__cwd_runtime.h"
 #include "__dos_error.h"
@@ -25,13 +29,19 @@
         const char *newpath)
 
 /*  FUNCTION
+        Create a new name, newpath, for the existing file oldpath.
 
     INPUTS
+        oldpath - the existing file.
+        newpath - the name of the new link.
 
     RESULT
+        0 on success, -1 on error with errno set.
 
     NOTES
-        Uses native DOS hard links; directory links are refused.
+        A hard link is made with MakeLink(). A directory cannot be linked,
+        and a file system without hard links fails with EPERM, as on Linux.
+        A newpath on another volume than oldpath fails with EXDEV.
 
     EXAMPLE
 
@@ -44,41 +54,99 @@
 ******************************************************************************/
 {
     POSIXC_CWD_SCOPE_OR_RETURN(-1);
-    const char *native;
-    BPTR source = BNULL;
-    struct DevProc *destination = NULL;
-    struct FileInfoBlock info;
-    LONG error;
-    int result = -1, saved_errno;
+    BPTR lock;
+    struct FileInfoBlock *fib;
+    LONG ioerr = 0;
+    int retval = -1;
 
-    if (!oldpath || !newpath) { errno = EFAULT; return -1; }
-    if (!*oldpath || !*newpath) { errno = ENOENT; return -1; }
-    native = __path_u2a(oldpath);
-    if (!native) return -1;
-    source = Lock((CONST_STRPTR)native, SHARED_LOCK);
-    if (!source) { errno = __posixc_dos_error(IoErr()); return -1; }
-    if (!Examine(source, &info)) {
-        errno = __posixc_dos_error(IoErr()); goto out;
+    if (!oldpath || !newpath)
+    {
+        errno = EFAULT;
+        return -1;
     }
-    if (info.fib_DirEntryType > 0) { errno = EPERM; goto out; }
-    /* The owned source lock survives reuse of the path conversion buffer. */
-    native = __path_u2a(newpath);
-    if (!native) goto out;
-    destination = GetDeviceProc((CONST_STRPTR)native, NULL);
-    if (!destination) { errno = __posixc_dos_error(IoErr()); goto out; }
-    if (destination->dvp_Port != ((struct FileLock *)BADDR(source))->fl_Task) {
-        errno = EXDEV; goto out;
+    if (!*oldpath || !*newpath)
+    {
+        errno = ENOENT;
+        return -1;
     }
-    if (MakeLink((STRPTR)native, (SIPTR)source, FALSE)) result = 0;
-    else {
-        error = IoErr();
-        errno = __posixc_dos_error(error);
+
+    /* The translated name lives in a buffer the next translation reuses */
+    if ((oldpath = __path_u2a(oldpath)) == NULL)
+        return -1;
+    lock = Lock((STRPTR)oldpath, SHARED_LOCK);
+    if (lock == BNULL)
+    {
+        errno = __posixc_dos_error(IoErr());
+        return -1;
     }
-out:
-    saved_errno = errno;
-    if (destination) FreeDeviceProc(destination);
-    UnLock(source);
-    errno = saved_errno;
-    return result;
+
+    if ((fib = AllocDosObject(DOS_FIB, NULL)) == NULL)
+        ioerr = ERROR_NO_FREE_STORE;
+    else
+    {
+        if (!Examine(lock, fib))
+            ioerr = IoErr();
+        else if (fib->fib_DirEntryType > 0)
+        {
+            FreeDosObject(DOS_FIB, fib);
+            UnLock(lock);
+            errno = EPERM;
+            return -1;
+        }
+        FreeDosObject(DOS_FIB, fib);
+    }
+
+    if (!ioerr)
+    {
+        const char *apath = __path_u2a(newpath);
+        char *dir;
+        size_t len;
+
+        if (apath == NULL)
+        {
+            UnLock(lock);
+            return -1;
+        }
+
+        /* MakeLink() hands the lock to the handler of newpath, which can
+         * only use a lock of its own volume: compare the volumes first */
+        len = PathPart((STRPTR)apath) - (STRPTR)apath;
+        if ((dir = AllocVec(len + 1, MEMF_ANY)) == NULL)
+            ioerr = ERROR_NO_FREE_STORE;
+        else
+        {
+            BPTR dirlock;
+
+            memcpy(dir, apath, len);
+            dir[len] = '\0';
+            dirlock = Lock(dir, SHARED_LOCK);
+            FreeVec(dir);
+            if (dirlock == BNULL)
+                ioerr = IoErr();
+            else
+            {
+                BOOL same = SameDevice(lock, dirlock);
+
+                UnLock(dirlock);
+                if (!same)
+                {
+                    UnLock(lock);
+                    errno = EXDEV;
+                    return -1;
+                }
+                if (MakeLink((STRPTR)apath, (SIPTR)lock, FALSE))
+                    retval = 0;
+                else
+                    ioerr = IoErr();
+            }
+        }
+    }
+    UnLock(lock);
+
+    if (ioerr == ERROR_ACTION_NOT_KNOWN || ioerr == ERROR_NOT_IMPLEMENTED)
+        errno = EPERM;
+    else if (ioerr)
+        errno = __posixc_dos_error(ioerr);
+    return retval;
 } /* link */
 

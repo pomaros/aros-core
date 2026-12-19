@@ -1,6 +1,6 @@
 /*
     Copyright (C) 2026 John KNIPPER <code@jkn.me>
-    Copyright (C) 1995-2023, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
 #include <exec/types.h>
@@ -18,13 +18,12 @@
 
 #define        DEBUG_OPENCATALOG(x)        ;
 
-struct header
-{
+struct header {
     unsigned char id[4];
     unsigned char len[4];
 };
 
-static IPTR _OpenCatalog(const struct Locale * locale, CONST_STRPTR name, STRPTR language);
+static IPTR _OpenCatalog(const struct Locale *locale, CONST_STRPTR name, STRPTR language);
 
 /* The caller holds lb_CatalogLock. Zero is a wildcard only for requests;
    publication always compares the actual parsed version, including zero. */
@@ -117,15 +116,13 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
     UWORD i;
 
     DEBUG_OPENCATALOG(dprintf
-        ("OpenCatalogA: locale 0x%lx name <%s> Tags 0x%lx localebase 0x%lx\n",
-            locale, name, tags, LocaleBase));
+                      ("OpenCatalogA: locale 0x%lx name <%s> Tags 0x%lx localebase 0x%lx\n",
+                       locale, name, tags, LocaleBase));
 
     SetIoErr(0);
 
-    if (!locale)
-    {
-        if (!(locale = OpenLocale(NULL)))
-        {
+    if(!locale) {
+        if(!(locale = OpenLocale(NULL))) {
             DEBUG_OPENCATALOG(dprintf("OpenCatalogA: no locale to use? ..done\n"));
             return NULL;
         }
@@ -133,17 +130,13 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: default locale @ 0x%lx\n", def_locale));
     }
 
-    if ((specific_language = (char *)GetTagData(OC_Language, (IPTR) 0, tags)))
-    {
+    if((specific_language = (char *)GetTagData(OC_Language, (IPTR) 0, tags))) {
         language = specific_language;
         pref_language = -1;
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: requested language '%s' @ 0x%lx\n", language, language));
-    }
-    else
-    {
-        if ((language = locale->loc_PrefLanguages[0]) == NULL)
-        {
-            if (def_locale)
+    } else {
+        if((language = locale->loc_PrefLanguages[0]) == NULL) {
+            if(def_locale)
                 CloseLocale(def_locale);
             DEBUG_OPENCATALOG(dprintf("OpenCatalogA: no language to use? ..done\n"));
             return NULL;
@@ -159,13 +152,12 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
      */
 
     app_language = (char *)GetTagData(OC_BuiltInLanguage,
-        (IPTR) "english", tags);
+                                      (IPTR) "english", tags);
 
     DEBUG_OPENCATALOG(dprintf("OpenCatalogA: app_language '%s' @ 0x%lx\n", app_language, app_language));
 
-    if (app_language && (0 == strcasecmp(app_language, language)))
-    {
-        if (def_locale)
+    if(app_language && (0 == strcasecmp(app_language, language))) {
+        if(def_locale)
             CloseLocale(def_locale);
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: failure..done\n"));
         return NULL;
@@ -175,8 +167,7 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
     DEBUG_OPENCATALOG(dprintf("OpenCatalogA: version %ld\n", version));
 
-    if (NULL != name)
-    {
+    if(NULL != name) {
         struct IFFHandle *iff = NULL;
 
         /*
@@ -185,20 +176,27 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
          */
 
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: CatalogLock 0x%lx\n",
-                &_localeBase->lb_CatalogLock));
+                                  &_localeBase->lb_CatalogLock));
 
         ObtainSemaphore(&_localeBase->lb_CatalogLock);
 
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: search cached Catalog\n"));
 
         catalog = FindCachedCatalog(_localeBase, name, language, version, version != 0);
-        if (catalog)
-        {
+        if(catalog) {
+            DEBUG_OPENCATALOG(dprintf
+                              ("OpenCatalogA: found Catalog 0x%lx\n", catalog));
             catalog->ic_UseCount++;
             ReleaseSemaphore(&_localeBase->lb_CatalogLock);
-            if (def_locale)
+
+            if(def_locale) {
                 CloseLocale(def_locale);
+            }
+
             SetIoErr(ERROR_ACTION_NOT_KNOWN);
+
+            DEBUG_OPENCATALOG(dprintf
+                              ("OpenCatalogA: return Catalog 0x%lx\n", catalog));
             return &catalog->ic_Catalog;
         }
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: found none\n"));
@@ -211,9 +209,8 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
         iff = AllocIFF();
 
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: iff 0x%lx\n", iff));
-        if (NULL == iff)
-        {
-            if (def_locale)
+        if(NULL == iff) {
+            if(def_locale)
                 CloseLocale(def_locale);
             SetIoErr(ERROR_NO_FREE_STORE);
 
@@ -221,15 +218,13 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
         }
 
         DEBUG_OPENCATALOG(dprintf
-            ("OpenCatalogA: pref_language %ld language 0x%lx\n",
-                pref_language, language));
+                          ("OpenCatalogA: pref_language %ld language 0x%lx\n",
+                           pref_language, language));
 
-        while ((pref_language < 10) && language)
-        {
-            if (app_language && (strcmp(language, app_language) == 0))
-            {
+        while((pref_language < 10) && language) {
+            if(app_language && (strcmp(language, app_language) == 0)) {
                 FreeIFF(iff);
-                if (def_locale)
+                if(def_locale)
                     CloseLocale(def_locale);
                 SetIoErr(0);
                 return NULL;
@@ -237,7 +232,7 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
             iff->iff_Stream = _OpenCatalog(locale, name, language);
 
-            if (iff->iff_Stream)
+            if(iff->iff_Stream)
                 break;
 
             pref_language++;
@@ -248,18 +243,16 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
         }
 
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: language 0x%lx\n",
-                language));
+                                  language));
 
         /* I no longer need the locale. So close it if we opened it */
 
-        if (def_locale)
-        {
+        if(def_locale) {
             CloseLocale(def_locale);
             def_locale = NULL;
         }
 
-        if (iff->iff_Stream == 0)
-        {
+        if(iff->iff_Stream == 0) {
             DEBUG_OPENCATALOG(dprintf("OpenCatalogA: end... no stream\n"));
             FreeIFF(iff);
             SetIoErr(ERROR_OBJECT_NOT_FOUND);
@@ -267,14 +260,13 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
         }
 
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: catalog name <%s>\n",
-                name));
+                                  name));
         catalog =
             AllocVec(sizeof(struct IntCatalog) + strlen(name) + 1,
-            MEMF_CLEAR | MEMF_PUBLIC);
+                     MEMF_CLEAR | MEMF_PUBLIC);
         DEBUG_OPENCATALOG(dprintf("OpenCatalogA: catalog 0x%lx\n",
-                catalog));
-        if (NULL == catalog)
-        {
+                                  catalog));
+        if(NULL == catalog) {
             DEBUG_OPENCATALOG(dprintf("OpenCatalogA: end..no catalog\n"));
             Close((BPTR) iff->iff_Stream);
             FreeIFF(iff);
@@ -289,21 +281,16 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
         InitIFFasDOS(iff);
 
-        if (!OpenIFF(iff, IFFF_READ))
-        {
-            while (1)
-            {
+        if(!OpenIFF(iff, IFFF_READ)) {
+            while(1) {
                 LONG error = ParseIFF(iff, IFFPARSE_STEP);
 
-                if (IFFERR_EOF == error)
-                {
+                if(IFFERR_EOF == error) {
                     DEBUG_OPENCATALOG(dprintf
-                        ("OpenCatalogA: parsed catalog\n"));
+                                      ("OpenCatalogA: parsed catalog\n"));
 
-                    if (!version || (catalog->ic_Catalog.cat_Version == version))
-                    {
-                        if (!(catalog->ic_LanguageName[0]))
-                        {
+                    if(!version || (catalog->ic_Catalog.cat_Version == version)) {
+                        if(!(catalog->ic_LanguageName[0])) {
                             /* No ID_LANG chunk found. So setup languagename ourselves.
                                Hmm ... maybe this should be done anyway always. Because
                                if the catalog file *does* contain an ID_LANG chunk then
@@ -320,33 +307,30 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
                         FreeIFF(iff);
 
                         DEBUG_OPENCATALOG(dprintf
-                            ("OpenCatalogA: return catalog 0x%lx\n", catalog));
+                                          ("OpenCatalogA: return catalog 0x%lx\n", catalog));
 
                         return &catalog->ic_Catalog;
-                    }
-                    else
+                    } else
                         error = RETURN_ERROR;
                 }
 
-                if (IFFERR_EOC == error)        /* end of chunk */
+                if(IFFERR_EOC == error)         /* end of chunk */
                     continue;
 
-                if (0 == error)
-                {
+                if(0 == error) {
                     struct ContextNode *top = CurrentChunk(iff);
 
-                    switch (top->cn_ID)
-                    {
+                    switch(top->cn_ID) {
                     case ID_FORM:
                         break;
 
                     case ID_FVER:
 
-                        if (top->cn_Size > 100)
+                        if(top->cn_Size > 100)
                             break;      /*max 100 bytes */
 
                         error = ReadChunkBytes(iff, buf, top->cn_Size);
-                        if (error == top->cn_Size)
+                        if(error == top->cn_Size)
                             error = 0;
                         else
                             break;
@@ -357,25 +341,23 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
                            They are separated by a blank space */
 
                         i = 0;
-                        while (buf[i] && (buf[i] != ' '))
+                        while(buf[i] && (buf[i] != ' '))
                             i++;
-                        while (buf[i] && (buf[i] == ' '))
+                        while(buf[i] && (buf[i] == ' '))
                             i++;
-                        while (buf[i] && (buf[i] != ' '))
+                        while(buf[i] && (buf[i] != ' '))
                             i++;
 
-                        if (buf[i])
-                        {
-                            if ((chars =
-                                    StrToLong(&buf[i],
-                                        (LONG *) & catversion)) < 0)
+                        if(buf[i]) {
+                            if((chars =
+                                        StrToLong(&buf[i],
+                                                  (LONG *) & catversion)) < 0)
                                 break;
 
                             i += chars;
-                            if (buf[i++])
-                            {
-                                if (StrToLong(&buf[i],
-                                        (LONG *) & catrevision) < 0)
+                            if(buf[i++]) {
+                                if(StrToLong(&buf[i],
+                                             (LONG *) & catrevision) < 0)
                                     break;
                             }
                             catalog->ic_Catalog.cat_Version = catversion;
@@ -388,31 +370,32 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
                         /* The IntCatalog structure has only 30 bytes reserved for
                            the language name. So make sure the chunk is not bigger. */
 
-                        if (top->cn_Size > 30)
+                        if(top->cn_Size > 30)
                             break;
 
                         error =
                             ReadChunkBytes(iff, catalog->ic_LanguageName,
-                            top->cn_Size);
-                        if (error == top->cn_Size)
+                                           top->cn_Size);
+                        if(error == top->cn_Size)
                             error = 0;
                         break;
 
                     case ID_CSET:
-                        if (top->cn_Size != sizeof(struct CodeSet))
+                        if(top->cn_Size != sizeof(struct CodeSet))
                             break;
-                        if (top->cn_Size == ReadChunkBytes(iff,
-                                &catalog->ic_CodeSet, top->cn_Size))
-                        {
-                            /* Who cares: codeset is not used at the moment */
+                        if(top->cn_Size == ReadChunkBytes(iff,
+                                                          &catalog->ic_CodeSet, top->cn_Size)) {
+                            /* The catalog's codeset, an IANA MIBenum as
+                               written by FlexCat (0: not specified) */
+                            catalog->ic_Catalog.cat_CodeSet =
+                                AROS_BE2LONG(catalog->ic_CodeSet.cs_CodeSet);
                         }
                         break;
 
                     case ID_STRS:
-                        if (!(catalog->ic_StringChunk =
-                                AllocVec(top->cn_Size,
-                                    MEMF_PUBLIC | MEMF_CLEAR)))
-                        {
+                        if(!(catalog->ic_StringChunk =
+                                    AllocVec(top->cn_Size,
+                                             MEMF_PUBLIC | MEMF_CLEAR))) {
                             error = ERROR_NO_FREE_STORE;
                             SetIoErr(error);
                             break;
@@ -420,8 +403,8 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
                         error =
                             ReadChunkBytes(iff, catalog->ic_StringChunk,
-                            top->cn_Size);
-                        if (error == top->cn_Size)
+                                           top->cn_Size);
+                        if(error == top->cn_Size)
                             error = 0;
                         else
                             break;
@@ -434,16 +417,15 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
                             catalog->ic_NumStrings = 0;
 
-                            while (c < top->cn_Size)
-                            {
+                            while(c < top->cn_Size) {
                                 catalog->ic_NumStrings++;
 
                                 strlen = (buffer[4] << 24) +
-                                    (buffer[5] << 16) +
-                                    (buffer[6] << 8) + (buffer[7]);
+                                         (buffer[5] << 16) +
+                                         (buffer[6] << 8) + (buffer[7]);
 
                                 strlen = 8 + strlen + (strlen & 1);
-                                if (strlen & 3)
+                                if(strlen & 3)
                                     strlen += 4 - (strlen & 3);
 
                                 c += strlen;
@@ -452,14 +434,13 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
                         }
 
-                        if (catalog->ic_NumStrings == 0)
+                        if(catalog->ic_NumStrings == 0)
                             break;      /* Paranoia? */
 
-                        if (!(catalog->ic_CatStrings =
-                                AllocVec(catalog->ic_NumStrings *
-                                    sizeof(struct CatStr),
-                                    MEMF_PUBLIC | MEMF_CLEAR)))
-                        {
+                        if(!(catalog->ic_CatStrings =
+                                    AllocVec(catalog->ic_NumStrings *
+                                             sizeof(struct CatStr),
+                                             MEMF_PUBLIC | MEMF_CLEAR))) {
                             error = ERROR_NO_FREE_STORE;
                             SetIoErr(error);
                             break;
@@ -472,15 +453,14 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
                             ULONG i, strlen, id, previd = 0;
                             BOOL inorder = TRUE;
 
-                            for (i = 0; i < catalog->ic_NumStrings; i++)
-                            {
+                            for(i = 0; i < catalog->ic_NumStrings; i++) {
                                 id = (buffer[0] << 24) +
-                                    (buffer[1] << 16) +
-                                    (buffer[2] << 8) + (buffer[3]);
+                                     (buffer[1] << 16) +
+                                     (buffer[2] << 8) + (buffer[3]);
 
                                 strlen = (buffer[4] << 24) +
-                                    (buffer[5] << 16) +
-                                    (buffer[6] << 8) + (buffer[7]);
+                                         (buffer[5] << 16) +
+                                         (buffer[6] << 8) + (buffer[7]);
 
                                 catalog->ic_CatStrings[i].cs_String =
                                     &buffer[8];
@@ -489,17 +469,17 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
                                 //kprintf("Catalog String #%d id=%d string=\"%s\"\n", i, id, catalog->ic_CatStrings[i].cs_String);
 
                                 strlen = 8 + strlen + (strlen & 1);
-                                if (strlen & 3)
+                                if(strlen & 3)
                                     strlen += 4 - (strlen & 3);
 
-                                if (id < previd)
+                                if(id < previd)
                                     inorder = FALSE;
 
                                 buffer += strlen;
                                 previd = id;
                             }
 
-                            if (inorder)
+                            if(inorder)
                                 catalog->ic_Flags |= ICF_INORDER;
                         }
                         break;
@@ -508,8 +488,7 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
                 } /* if (0 == error) */
 
-                if (error)
-                {
+                if(error) {
                     dispose_catalog(catalog, LocaleBase);
                     /*
                      ** An error with the file occurred
@@ -530,7 +509,7 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
 
     } /* if (NULL != name) */
 
-    if (def_locale)
+    if(def_locale)
         CloseLocale(def_locale);
 
     DEBUG_OPENCATALOG(dprintf("OpenCatalogA: catalog not loaded\n"));
@@ -539,13 +518,12 @@ static struct IntCatalog *PublishCatalog(struct IntLocaleBase *base,
     AROS_LIBFUNC_EXIT
 }
 
-static STRPTR Preferred2OnDisk(struct IntLocale * locale, STRPTR language)
+static STRPTR Preferred2OnDisk(struct IntLocale *locale, STRPTR language)
 {
     LONG i = 0;
-    while (i < 10)
-    {
-        if (locale->il_Locale.loc_PrefLanguages[i] &&
-            strcmp(locale->il_Locale.loc_PrefLanguages[i], language) == 0)
+    while(i < 10) {
+        if(locale->il_Locale.loc_PrefLanguages[i] &&
+                strcmp(locale->il_Locale.loc_PrefLanguages[i], language) == 0)
             return locale->LanguagesOnDiskNames[i];
         i++;
     }
@@ -553,7 +531,7 @@ static STRPTR Preferred2OnDisk(struct IntLocale * locale, STRPTR language)
     return NULL;
 }
 
-static IPTR _OpenFile(const struct Locale * locale, STRPTR root, CONST_STRPTR name, STRPTR language)
+static IPTR _OpenFile(const struct Locale *locale, STRPTR root, CONST_STRPTR name, STRPTR language)
 {
 #define FILENAMESIZE 256
     TEXT filename[FILENAMESIZE];
@@ -561,22 +539,21 @@ static IPTR _OpenFile(const struct Locale * locale, STRPTR root, CONST_STRPTR na
 
     strcpy(filename, root);
     DEBUG_OPENCATALOG(dprintf("OpenCatalogA: filename <%s>\n",
-            filename));
+                              filename));
     AddPart(filename, language, FILENAMESIZE);
     DEBUG_OPENCATALOG(dprintf("OpenCatalogA: filename <%s>\n",
-            filename));
+                              filename));
     AddPart(filename, name, FILENAMESIZE);
 
     DEBUG_OPENCATALOG(dprintf("OpenCatalogA: filename <%s>\n",
-            filename));
+                              filename));
     iff_Stream = (IPTR) Open(filename, MODE_OLDFILE);
     DEBUG_OPENCATALOG(dprintf("OpenCatalogA: iffstream 0x%lx\n",
-            iff_Stream));
+                              iff_Stream));
 
-    if (!iff_Stream && locale)
-    {
+    if(!iff_Stream && locale) {
         STRPTR altname = Preferred2OnDisk((struct IntLocale *)locale, language);
-        if (altname)
+        if(altname)
             iff_Stream = _OpenFile(NULL, root, name, altname);
     }
 
@@ -585,20 +562,19 @@ static IPTR _OpenFile(const struct Locale * locale, STRPTR root, CONST_STRPTR na
 #undef FILENAMESIZE
 }
 
-static IPTR _OpenCatalog(const struct Locale * locale, CONST_STRPTR name, STRPTR language)
+static IPTR _OpenCatalog(const struct Locale *locale, CONST_STRPTR name, STRPTR language)
 {
-    struct Process * MyProcess = (struct Process *)FindTask(NULL);
+    struct Process *MyProcess = (struct Process *)FindTask(NULL);
 
     IPTR iff_Stream = (IPTR)NULL;
 
-    if ((MyProcess->pr_HomeDir) != BNULL)
-    {
+    if((MyProcess->pr_HomeDir) != BNULL) {
         DEBUG_OPENCATALOG(dprintf
-            ("OpenCatalogA: HomeDir != BNULL..try progdir\n"));
+                          ("OpenCatalogA: HomeDir != BNULL..try progdir\n"));
         iff_Stream = _OpenFile(locale, "PROGDIR:Catalogs", name, language);
     }
 
-    if (iff_Stream)
+    if(iff_Stream)
         return iff_Stream;
 
 #ifdef __MORPHOS__
@@ -610,13 +586,13 @@ static IPTR _OpenCatalog(const struct Locale * locale, CONST_STRPTR name, STRPTR
         MyProcess->pr_WindowPtr = oldwinptr;
     }
 
-    if (iff_Stream)
+    if(iff_Stream)
         return iff_Stream;
 #endif
 
     iff_Stream = _OpenFile(locale, "LOCALE:Catalogs", name, language);
 
-    if (iff_Stream)
+    if(iff_Stream)
         return iff_Stream;
 
     return (IPTR)NULL;

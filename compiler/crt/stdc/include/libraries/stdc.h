@@ -7,26 +7,25 @@
     $Id$
 
     Public part of StdC libbase.
-    Rebuild the complete runtime and its consumers when changing this ABI.
+    Take care of backwards compatibility when changing something in this file.
 */
 
 #include <exec/libraries.h>
 
 #include <setjmp.h>
 
-struct StdCBase
-{
+struct __locale;
+
+struct StdCBase {
     struct Library lib;
 
     /* ctype.h */
-    const unsigned short int * __ctype_b;
-    const unsigned char * __ctype_toupper;
-    const unsigned char * __ctype_tolower;
+    const unsigned short int *__ctype_b;
+    const unsigned char *__ctype_toupper;
+    const unsigned char *__ctype_tolower;
 
-    /* errno.h */
-    /* Native task-local error context, shared by all same-task openers. */
-    LONG _errno_slot;
-    APTR _errno_task_resource;
+    /* errno.h: not used; errno is the calling task's (see _errno_slot) */
+    int _errno;
 
     /* math.h */
     int _signgam;
@@ -40,8 +39,22 @@ struct StdCBase
     /* time.h - constant tables shared with the re-entrant (_r) variants in
        posixc.library (initialised by stdc.library, see __stdc_time.c) */
     const char         *__time_monthdays;    /* [11] days per month        */
-    const char        (*__time_wday_name)[3];/* [7][3] weekday name table   */
-    const char        (*__time_mon_name)[3]; /* [12][3] month name table    */
+    const char (*__time_wday_name)[3];       /* [7][3] weekday name table   */
+    const char (*__time_mon_name)[3];        /* [12][3] month name table    */
+
+    /* locale.h - for stdcio and posixc (stdc.library 0.54): the program's
+       global locale, the one setlocale() changes; and the task storage
+       slot (task.resource) of a task's own locale, a struct __locale *
+       that takes the global one's place for that task, or 0. posixc's
+       uselocale() sets the slot; stdc only reads it. */
+    struct __locale    *__locale_cur;
+    LONG                __locale_slot;
+
+    /* errno.h - the native task-local error context, shared by all
+       same-task openers: the task storage slot (task.resource) holding a
+       task's errno cell, and task.resource itself */
+    LONG _errno_slot;
+    APTR _errno_task_resource;
 };
 
 __BEGIN_DECLS
