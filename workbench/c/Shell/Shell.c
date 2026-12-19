@@ -21,6 +21,8 @@
 #include <proto/alib.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <proto/task.h>
+#include <resources/task_refusal.h>
 
 #include <ctype.h>
 #include <string.h>
@@ -310,6 +312,83 @@ exit:
  *
  * Output:   --
  */
+/*
+ * What the system refused to a command (resources/task_refusal.h).
+ *
+ * A command runs on the Shell's process, so its refusals are in the Shell's
+ * own record: forget them before a command, read them when it failed. The
+ * last one is printed, because a program that gives up usually does so right
+ * after the request that was turned down; all of them go to the local variable
+ * "Refused", which C:Why prints.
+ */
+static APTR refusalBase(ShellState *ss)
+{
+    APTR TaskResBase = OpenResource("task.resource");
+
+    return (TaskResBase && ((struct Library *)TaskResBase)->lib_Version >= 3) ? TaskResBase : NULL;
+}
+
+static void forgetRefusals(ShellState *ss)
+{
+    APTR TaskResBase = refusalBase(ss);
+
+    if (TaskResBase)
+        ReadTaskRefusals(NULL, 0, TRRF_CLEAR);
+}
+
+/* code is the command's return code, or -1 when the command could not be loaded. */
+static BOOL reportRefusals(ShellState *ss, CONST_STRPTR command, LONG code)
+{
+    APTR TaskResBase = refusalBase(ss);
+    struct TaskRefusal refusals[TASK_REFUSAL_COUNT];
+    ULONG count, i, used = 0;
+    TEXT *all, last[256];
+    BPTR out;
+
+    if (!TaskResBase)
+        return FALSE;
+    count = ReadTaskRefusals(refusals, TASK_REFUSAL_COUNT, TRRF_CLEAR);
+    if (count > TASK_REFUSAL_COUNT)
+        count = TASK_REFUSAL_COUNT;
+    if (!count)
+        return FALSE;
+
+    DescribeTaskRefusal(&refusals[count - 1], last, sizeof(last));
+    /* Where PrintFault() writes: the line belongs with its messages. */
+    out = Output();
+    if (out)
+    {
+        FPuts(out, command);
+        if (code >= 0)
+            FPrintf(out, ": return code %ld; ", code);
+        else
+            FPuts(out, ": ");
+        FPuts(out, last);
+        FPuts(out, "\n");
+    }
+
+    all = AllocVec(count * 258 + 1, MEMF_ANY);
+    if (all)
+    {
+        for (i = 0; i < count; i++)
+        {
+            ULONG length = DescribeTaskRefusal(&refusals[i], all + used, 256);
+
+            used += length < 256 ? length : 255;
+            if (i + 1 < count)
+            {
+                all[used++] = ';';
+                all[used++] = ' ';
+            }
+        }
+        all[used] = 0;
+        SetVar("Refused", all, -1, GVF_LOCAL_ONLY | LV_VAR);
+        FreeVec(all);
+    }
+
+    return TRUE;
+}
+
 static void unloadCommand(ShellState *ss, BPTR commandSeg,
                           BOOL homeDirChanged, BOOL residentCommand)
 {
@@ -504,6 +583,7 @@ static LONG executeLine(ShellState *ss, STRPTR commandArgs)
     BPTR module, scriptLock = BNULL;
     LONG error = 0;
     TEXT *cmd;
+    BOOL refused = FALSE;
     ULONG cmdSize = (commandArgs ? strlen(commandArgs) : 0)
         + FILE_MAX + 4;
 
@@ -520,6 +600,7 @@ static LONG executeLine(ShellState *ss, STRPTR commandArgs)
         return ERROR_NO_FREE_STORE;
     }
 
+    forgetRefusals(ss);
     module = loadCommand(ss, command, &scriptLock,
                          &homeDirChanged, &residentCommand);
 
@@ -574,6 +655,15 @@ static LONG executeLine(ShellState *ss, STRPTR commandArgs)
         mem_before = FindVar("__debug_mem", LV_VAR) ? AvailMem(MEMF_ANY) : 0;
         cli->cli_ReturnCode = RunCommand(seglist, defaultStack, cmd, len);
         error = (cli->cli_ReturnCode == RETURN_OK) ? 0 : IoErr();
+
+        /* A command that fails without a word is explained by what the
+         * system refused to it, when there is such a thing. */
+        if (cli->cli_ReturnCode >= RETURN_ERROR)
+        {
+            Flush(Output());
+            refused = reportRefusals(ss, command, cli->cli_ReturnCode);
+            SetIoErr(error);
+        }
 
         /* Update the state of the cli_Interactive field */
         setInteractive(cli, ss);
@@ -661,8 +751,22 @@ static LONG executeLine(ShellState *ss, STRPTR commandArgs)
             }
         }
         PrintFault(error, command);
+        /* "file is not executable" covers every refusal of the loader:
+         * add which one it was. */
+        if (cli->cli_ReturnCode != RETURN_OK)
+        {
+            refused = reportRefusals(ss, command, -1);
+            SetIoErr(error);
+        }
     }
 errexit:
+    if (!refused)
+    {
+        LONG kept = IoErr();
+
+        DeleteVar("Refused", GVF_LOCAL_ONLY | LV_VAR);
+        SetIoErr(kept);
+    }
     FreeVec(cmd);
     return error;
 }
