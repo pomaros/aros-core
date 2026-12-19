@@ -118,6 +118,40 @@ static inline BOOL core_FreezePending(struct Task *task)
     return iet && (__atomic_load_n(&iet->iet_FreezeFlags, __ATOMIC_ACQUIRE) & IETF_FREEZE_PENDING);
 }
 
+/*
+ * Put a task before the ready tasks of its own priority. The caller holds
+ * the TaskReady lock for writing.
+ */
+static inline void core_EnqueueReadyFirst(struct Task *task)
+{
+    struct Node *next;
+
+    ForeachNode(&SysBase->TaskReady, next)
+    {
+        if (next->ln_Pri <= task->tc_Node.ln_Pri)
+            break;
+    }
+    /* Before next; at the tail when the walk ran off the list */
+    Insert(&SysBase->TaskReady, &task->tc_Node, next->ln_Pred);
+}
+
+/*
+ * Is the task this CPU would run next of higher priority than `task`?
+ * The caller holds the TaskReady lock.
+ */
+static inline BOOL core_HigherPriorityReady(struct Task *task, uint32_t cpumask)
+{
+    struct Task *next;
+
+    for (next = (struct Task *)GetHead(&SysBase->TaskReady); next != NULL;
+         next = (struct Task *)GetSucc(next))
+    {
+        if (core_AffinityMatch(next, cpumask))
+            return next->tc_Node.ln_Pri > task->tc_Node.ln_Pri;
+    }
+    return FALSE;
+}
+
 /* Check if the currently running task on this cpu should be rescheduled */
 BOOL core_Schedule(void)
 {
@@ -224,7 +258,6 @@ void core_Switch(void)
     BOOL park;
     unsigned int __if;
 
-    (void)cpunum;
     DSCHED(bug("[Kernel:%02d] core_Switch(%08x)\n", cpunum, task->tc_State));
 
     /* Wait() asked for the task to be parked. The request is for this switch only. */
@@ -344,7 +377,19 @@ void core_Switch(void)
     {
         KrnSpinLock(toLock, NULL, SPINLOCK_MODE_WRITE);
         task->tc_State = newState;
-        Enqueue(toList, &task->tc_Node);
+        /*
+         * A task preempted by a higher priority one keeps its turn: it goes
+         * before the ready tasks of its priority. Queued behind them, a
+         * task preempted by the handler it had just signalled waited for
+         * every task of its priority, a whole quantum each, for an answer
+         * that took microseconds. A task whose quantum is over, or that
+         * gives the CPU to an equal, queues at the tail.
+         */
+        if ((newState == TS_READY) && !FLAG_SCHEDQUANTUM_ISSET &&
+            core_HigherPriorityReady(task, 1U << cpunum))
+            core_EnqueueReadyFirst(task);
+        else
+            Enqueue(toList, &task->tc_Node);
         KrnSpinUnLock(toLock);
     }
     else
