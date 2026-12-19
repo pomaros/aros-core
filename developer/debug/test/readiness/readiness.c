@@ -9,6 +9,11 @@
     a break during a wait, select and poll agreeing, the pipe semantics
     the Rust crates rely on (pipe2(), O_NONBLOCK both ways, POLLRDNORM,
     events 0), two pipe read ends in one poll(), and pidfd_open().
+    Descriptor references across posix_spawn(): many spawns that inherit a
+    pipe leave no number behind, and dup2() onto an inherited number in the
+    child leaves the parent's number alone. A console (CON:) waited on by
+    two tasks at once, and WaitForChar() beside a poll(), with a line typed
+    through input.device.
 
     Each case prints "[RDY] PASS name" or "[RDY] FAIL name: why"; a case that
     cannot run on this system prints "[RDY] SKIP name: why". The last line is
@@ -16,7 +21,14 @@
 */
 
 #include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/intuition.h>
+#include <proto/fd.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <devices/input.h>
+#include <devices/inputevent.h>
+#include <intuition/intuition.h>
 #include <libraries/fd.h>
 
 /* Descriptor numbers are system-wide on AROS: they may pass 64. */
@@ -562,6 +574,279 @@ out:
     close(fd);
 }
 
+/* --- descriptor references across posix_spawn() --- */
+
+struct Library *FDBase;
+
+/* Many children inherit a pipe and exit; the parent closes it each time.
+   Every reference a child took on the inherited numbers must go with it,
+   or the numbers stay registered and each pipe() gets new ones. */
+static void case_spawn_inherit(void)
+{
+    const char *name = "spawn-inherit-refs";
+    char *args[] = { self, "child-exit", NULL };
+    int used[2 * 40], i, n = 0, p[2], status, lo = 1 << 30, hi = -1, left = 0;
+    pid_t pid;
+
+    if (!FDBase) { SKIP(name, "no fd.library"); return; }
+    for (i = 0; i < 40; i++) {
+        if (pipe(p) != 0) { FAIL(name, "pipe %d", i); return; }
+        used[n++] = p[0]; used[n++] = p[1];
+        if (p[0] < lo) lo = p[0];
+        if (p[1] > hi) hi = p[1];
+        if (posix_spawn(&pid, self, NULL, NULL, args, NULL) != 0)
+            { SKIP(name, "posix_spawn of %s failed", self); close(p[0]); close(p[1]); return; }
+        waitpid(pid, &status, 0);
+        close(p[0]);
+        close(p[1]);
+    }
+    usleep(100000);
+    /* each number once: the next pipe may reuse a closed one */
+    for (i = 0; i < n; i++) {
+        int j, seen = 0;
+        for (j = 0; j < i; j++)
+            if (used[j] == used[i]) seen = 1;
+        if (!seen && FD_GetOwner(used[i]) == FD_OWNER_POSIXC)
+            left++;
+    }
+    printf("[RDY] spawn-inherit: 40 spawns, pipe numbers %d..%d, %d still registered after close\n",
+           lo, hi, left);
+    if (left)
+        FAIL(name, "%d closed numbers still registered", left);
+    else if (hi - lo > 8)
+        FAIL(name, "pipe numbers kept growing (%d..%d)", lo, hi);
+    else
+        PASS(name);
+}
+
+/* The child dup2()s onto a number it inherited, closes it, and does it
+   again onto the number with its local slot empty. The parent's number must
+   stay registered and working. */
+static void case_spawn_dup2(void)
+{
+    const char *name = "spawn-dup2-inherited";
+    char arg[16];
+    char *args[] = { self, "child-dup2", arg, NULL };
+    int p[2], status = 0;
+    pid_t pid;
+    char c = 0;
+
+    if (!FDBase) { SKIP(name, "no fd.library"); return; }
+    if (pipe(p) != 0) { FAIL(name, "pipe"); return; }
+    snprintf(arg, sizeof(arg), "%d", p[1]);
+    if (posix_spawn(&pid, self, NULL, NULL, args, NULL) != 0)
+        { SKIP(name, "posix_spawn of %s failed", self); goto out; }
+    waitpid(pid, &status, 0);
+    usleep(100000);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        { FAIL(name, "child status 0x%x", status); goto out; }
+    if (FD_GetOwner(p[1]) != FD_OWNER_POSIXC)
+        { FAIL(name, "the parent's write end %d was unregistered by the child", p[1]); goto out; }
+    if (write(p[1], "x", 1) != 1 || read(p[0], &c, 1) != 1 || c != 'x')
+        { FAIL(name, "the parent's pipe no longer works"); goto out; }
+    PASS(name);
+out:
+    close(p[0]);
+    close(p[1]);
+}
+
+static int child_dup2(int n)
+{
+    if (dup2(1, n) != n) return 1;   /* onto the inherited descriptor */
+    if (close(n) != 0) return 2;
+    if (dup2(1, n) != n) return 3;   /* onto the number, slot now empty */
+    if (close(n) != 0) return 4;
+    return 0;
+}
+
+/* --- a console waited on by several tasks --- */
+
+static int con_fd = -1;
+static BPTR con_fh;
+static struct Window *con_win;
+
+static int console_open(void)
+{
+    struct InfoData *id;
+    long h = 0;
+
+    if (con_fd >= 0)
+        return 0;
+    con_fd = open("CON:40/40/360/80/ReadinessTest console/CLOSE", O_RDWR);
+    if (con_fd < 0)
+        return -1;
+    if (__get_default_file(con_fd, &h) != 0 || !h)
+        return -2;
+    con_fh = (BPTR)h;
+    if (write(con_fd, "ReadinessTest: typing into this window\n", 39) != 39)
+        return -3;
+    id = AllocVec(sizeof(*id), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!id)
+        return -4;
+    if (DoPkt(((struct FileHandle *)BADDR(con_fh))->fh_Type, ACTION_DISK_INFO,
+              (SIPTR)MKBADDR(id), 0, 0, 0, 0))
+        con_win = (struct Window *)BADDR(id->id_VolumeNode);
+    FreeVec(id);
+    return con_win && con_win != (struct Window *)-1 ? 0 : -5;
+}
+
+/* Type "a" and Return into the console window. */
+static int type_line(void)
+{
+    static const UWORD keys[] = { 0x20, 0x44 };
+    struct MsgPort *mp = CreateMsgPort();
+    struct IOStdReq *io = mp ? (struct IOStdReq *)CreateIORequest(mp, sizeof(*io)) : NULL;
+    struct InputEvent ie;
+    int i, ok = 0;
+
+    if (io && OpenDevice("input.device", 0, (struct IORequest *)io, 0) == 0) {
+        ActivateWindow(con_win);
+        Delay(10);
+        for (i = 0; i < 4; i++) {
+            memset(&ie, 0, sizeof(ie));
+            ie.ie_Class = IECLASS_RAWKEY;
+            ie.ie_Code = keys[i / 2] | ((i & 1) ? IECODE_UP_PREFIX : 0);
+            io->io_Command = IND_WRITEEVENT;
+            io->io_Data = &ie;
+            io->io_Length = sizeof(ie);
+            DoIO((struct IORequest *)io);
+        }
+        CloseDevice((struct IORequest *)io);
+        ok = 1;
+    }
+    if (io) DeleteIORequest((struct IORequest *)io);
+    if (mp) DeleteMsgPort(mp);
+    return ok;
+}
+
+/* Read what was typed, so that the next case starts with nothing. */
+static void console_drain(void)
+{
+    char buf[64];
+    short re;
+
+    while (poll1(con_fd, POLLIN, 0, &re) == 1 && (re & POLLIN))
+        if (read(con_fd, buf, sizeof(buf)) <= 0)
+            break;
+}
+
+struct con_waiter
+{
+    pthread_t thread;
+    int r;
+    short re;
+    double t;   /* when the wait ended */
+};
+
+static void *con_poll_thread(void *arg)
+{
+    struct con_waiter *w = arg;
+
+    w->r = poll1(con_fd, POLLIN, 4000, &w->re);
+    w->t = now_us();
+    return NULL;
+}
+
+/* Two tasks in poll() on one console: a line wakes both. */
+static void case_console_two_tasks(void)
+{
+    const char *name = "console-two-tasks";
+    struct con_waiter w[2];
+    double t0;
+    int i, r;
+    short re;
+
+    if ((r = console_open()) != 0) { SKIP(name, "no console window (step %d)", -r); return; }
+    console_drain();
+    if (poll1(con_fd, POLLIN, 0, &re) != 0 || re) { FAIL(name, "idle console readable %#x", re); return; }
+    memset(w, 0, sizeof(w));
+    for (i = 0; i < 2; i++)
+        pthread_create(&w[i].thread, NULL, con_poll_thread, &w[i]);
+    usleep(300000);
+    t0 = now_us();
+    if (!type_line()) { SKIP(name, "no input.device"); }
+    for (i = 0; i < 2; i++)
+        pthread_join(w[i].thread, NULL);
+    if (w[0].r == 0 && w[1].r == 0) {
+        if (poll1(con_fd, POLLIN, 0, &re) == 1)
+            FAIL(name, "input arrived but neither wait woke");
+        else
+            SKIP(name, "the typed line did not reach the console");
+        return;
+    }
+    printf("[RDY] console-two-tasks: woke after %ld us and %ld us\n",
+           (long)(w[0].t - t0), (long)(w[1].t - t0));
+    if (w[0].r != 1 || w[1].r != 1 || !(w[0].re & POLLIN) || !(w[1].re & POLLIN))
+        FAIL(name, "r=%d/%d revents %#x/%#x", w[0].r, w[1].r, w[0].re, w[1].re);
+    else if (w[0].t - t0 > 1000000 || w[1].t - t0 > 1000000)
+        FAIL(name, "a wait slept on with the line there");
+    else
+        PASS(name);
+    console_drain();
+}
+
+/* WaitForChar() on the same console, through the same handle and through
+   a second one, while another task sits in poll(): both answer, neither
+   refuses or stops the other. */
+static void case_console_waitforchar(void)
+{
+    const char *name = "console-waitforchar-beside-poll";
+    struct con_waiter w;
+    BPTR lock, fh2 = BNULL;
+    double t0;
+    LONG got, got2;
+    int r;
+
+    if ((r = console_open()) != 0) { SKIP(name, "no console window (step %d)", -r); return; }
+    console_drain();
+    memset(&w, 0, sizeof(w));
+    pthread_create(&w.thread, NULL, con_poll_thread, &w);
+    usleep(300000);
+    t0 = now_us();
+    SetIoErr(0);
+    got = WaitForChar(con_fh, 100000);
+    if (got || IoErr()) {
+        FAIL(name, "idle WaitForChar beside a poll: %ld, IoErr %ld", (long)got, (long)IoErr());
+        type_line();
+        pthread_join(w.thread, NULL);
+        return;
+    }
+    if (now_us() - t0 < 80000) {
+        FAIL(name, "idle WaitForChar returned after %ld us", (long)(now_us() - t0));
+        type_line();
+        pthread_join(w.thread, NULL);
+        return;
+    }
+    lock = DupLockFromFH(con_fh);
+    if (lock && !(fh2 = OpenFromLock(lock)))
+        UnLock(lock);
+    if (fh2) {
+        SetIoErr(0);
+        got2 = WaitForChar(fh2, 100000);
+        if (got2 || IoErr()) {
+            FAIL(name, "second handle: %ld, IoErr %ld", (long)got2, (long)IoErr());
+            Close(fh2);
+            type_line();
+            pthread_join(w.thread, NULL);
+            return;
+        }
+    }
+    type_line();
+    t0 = now_us();
+    got = WaitForChar(con_fh, 2000000);
+    got2 = fh2 ? WaitForChar(fh2, 2000000) : 1;
+    pthread_join(w.thread, NULL);
+    if (fh2) Close(fh2);
+    printf("[RDY] console-waitforchar: second handle %s, poll woke %ld us after the line\n",
+           fh2 ? "tested" : "not available", (long)(w.t - t0));
+    if (!got && !w.r) { SKIP(name, "the typed line did not reach the console"); return; }
+    if (!got || !got2 || w.r != 1 || !(w.re & POLLIN))
+        FAIL(name, "after the line: WaitForChar %ld/%ld, poll r=%d revents %#x", (long)got, (long)got2, w.r, w.re);
+    else
+        PASS(name);
+    console_drain();
+}
+
 static int socket_pair(int *server, int *client, int *listener)
 {
     struct sockaddr_in a;
@@ -628,13 +913,18 @@ int main(int argc, char **argv)
         usleep(200000);
         return 5;
     }
+    if (argc > 1 && !strcmp(argv[1], "child-exit"))
+        return 0;
+    if (argc > 2 && !strcmp(argv[1], "child-dup2"))
+        return child_dup2(atoi(argv[2]));
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     errno = 0;
     errno_trusted = close(-1) == -1 && errno == EBADF;
     printf("[RDY] errno of library calls: %s\n", errno_trusted ? "visible, checked" :
            "not visible here (static stdc), return values only");
-    printf("[RDY] ReadinessTest: fd.library %s\n", OpenLibrary("fd.library", 54) ? "54+" : "missing");
+    FDBase = OpenLibrary("fd.library", 54);
+    printf("[RDY] ReadinessTest: fd.library %s\n", FDBase ? "54+" : "missing");
     case_eventfd();
     case_pipe();
     case_file();
@@ -650,6 +940,11 @@ int main(int argc, char **argv)
     case_pipe_crates();
     case_two_pipes();
     case_pidfd();
+    case_spawn_inherit();
+    case_spawn_dup2();
+    case_console_two_tasks();
+    case_console_waitforchar();
+    if (con_fd >= 0) close(con_fd);
     if (sock >= 0) CloseSocket(sock);
     if (SocketBase) CloseLibrary(SocketBase);
     printf("[RDY] result=%s pass=%d fail=%d skip=%d\n", failed ? "FAIL" : "PASS", passed, failed, skipped);
