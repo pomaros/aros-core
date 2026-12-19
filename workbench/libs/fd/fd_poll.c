@@ -20,6 +20,7 @@
 #include <exec/ports.h>
 #include <devices/timer.h>
 #include <errno.h>
+#include <string.h>
 
 #include "fd_private.h"
 #include LC_LIBDEFS_FILE
@@ -252,10 +253,15 @@ static LONG poll_wait(struct fd_base *FDBaseP, struct fd_pollsource *sources,
 
     if (timeout)
     {
-        /* The timer replies to a port on the wait's own signal. */
+        /*
+         * The timer replies to a port on the wait's own signal. A port that
+         * exec did not create starts cleared: on an SMP kernel it carries a
+         * spinlock that PutMsg() takes, and the timer replies from its
+         * interrupt.
+         */
+        memset(&port, 0, sizeof(port));
+        memset(&timer, 0, sizeof(timer));
         port.mp_Node.ln_Type = NT_MSGPORT;
-        port.mp_Node.ln_Pri = 0;
-        port.mp_Node.ln_Name = NULL;
         port.mp_Flags = PA_SIGNAL;
         port.mp_SigBit = sigbit;
         port.mp_SigTask = me;
