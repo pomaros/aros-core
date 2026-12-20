@@ -3,6 +3,7 @@
 
 /*
     Copyright © 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026 John KNIPPER <code@jkn.me>
     $Id$
 
     Notification handling.
@@ -75,7 +76,16 @@ struct NotifyRequest
 #define NRF_WAIT_REPLY     (1L<<NRB_WAIT_REPLY)
 #define NRF_NOTIFY_INITIAL (1L<<NRB_NOTIFY_INITIAL)
 
+/* Recursive directory watch. Request with SEND_MESSAGE and WAIT_REPLY.
+ * After StartNotify succeeds, check SUBTREE_ACTIVE before relying on
+ * recursive coverage. An older handler may accept only the ordinary
+ * directory watch. Always EndNotify a successful request. */
+#define NRB_SUBTREE         5
+#define NRF_SUBTREE         (1UL << NRB_SUBTREE)
+
 /* The following flags are for use by handlers only! */
+#define NRB_SUBTREE_ACTIVE  30
+#define NRF_SUBTREE_ACTIVE  (1UL << NRB_SUBTREE_ACTIVE)
 #define NR_HANDLER_FLAGS 0xffff0000
 #define NRB_MAGIC               31
 #define NRF_MAGIC          (1L<<31)
@@ -100,6 +110,20 @@ struct NotifyMessage
     /* The following two fields are for PRIVATE use by handlers. */
     IPTR nm_DoNotTouch;
     IPTR nm_DoNotTouch2;
+};
+
+/* A SUBTREE_ACTIVE handler sends this extension. Check mn_Length before
+ * accessing it. Copy the name before ReplyMsg. The path is relative to the
+ * watched directory, in DOS encoding with '/' separators. nsm_Length counts
+ * bytes excluding the trailing NUL. On RESCAN, reread the entire subtree
+ * (initial state, coalesced events or a name that cannot be represented). */
+#define NSMF_RESCAN 1UL
+struct NotifySubtreeMessage
+{
+    struct NotifyMessage nsm_Message;
+    ULONG nsm_Flags;
+    UWORD nsm_Length;
+    UBYTE nsm_Name[1024];
 };
 
 /* nm_Class. Do not use, yet. */

@@ -1,6 +1,8 @@
 /*
     Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
 
+    Copyright (C) 2026 John KNIPPER <code@jkn.me>
+
     Desc:
 */
 
@@ -59,6 +61,8 @@
     BPTR lock = BNULL;
 
     /* set up some defaults */
+    /* A reused request may now target a handler without subtree support. */
+    notify->nr_Flags &= ~NRF_SUBTREE_ACTIVE;
     notify->nr_MsgCount = 0;
     notify->nr_FullName = NULL;
 
@@ -176,6 +180,7 @@
     /* send the request, with error reporting */
     do
     {
+        notify->nr_Flags &= ~NRF_SUBTREE_ACTIVE;
         err = fs_AddNotify(notify, dvp, lock, DOSBase);
     } while (err != 0 && ErrorReport(err, REPORT_LOCK, 0, notify->nr_Handler) == DOSFALSE);
 

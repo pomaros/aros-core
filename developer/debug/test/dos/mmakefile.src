@@ -36,6 +36,7 @@ FILES := \
     namefromfh \
     nil \
     notify \
+    notify_subtree \
     oldfilewrite \
     openfromlock \
     output \
