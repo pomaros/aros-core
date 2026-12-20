@@ -23,9 +23,12 @@
     so a thread that never reaches a delivery point (a compute loop, a wait
     in another library) takes its signal when it next gets to one. The end
     of the program is one (stdc's program end calls the provider's
-    sp_Deliver before the exit functions): a program whose bsdsocket call
-    took the wake and returned EINTR, and that then returns from main() or
-    calls exit(), dies of a pending SIGTERM instead of exiting normally.
+    sp_Deliver before the exit functions): a program whose wait in another
+    library took the wake, and that then returns from main() or calls
+    exit(), dies of a pending SIGTERM instead of exiting normally. The
+    return of a bsdsocket call is another: a call that ended on the wake
+    (EINTR) gives it back and hands it here (sp_Interrupted), so the
+    handler runs, or the process ends, at the interruption itself.
 
     A handler runs in a thread that does not block its signal, with the
     action's mask added; a blocking call it interrupted returns EINTR unless
@@ -659,6 +662,10 @@ BOOL __posixc_sig_restart(void)
 {
     if (!self(NULL))
         return FALSE;
+    /* bsdsocket sets the break it ended on again (tsleep()): taken here,
+       or the restarted call (or the next one) would end on it at once, and
+       find no post for it: a SIGINT nobody sent. */
+    SetSignal(0, __POSIXC_SIGWAKE);
     __posixc_sig_ready(__POSIXC_SIGWAKE);
     return !(__posixc_sig_deliver() & __POSIXC_SIG_NORESTART);
 }
@@ -909,6 +916,24 @@ static void provider_deliver(APTR process)
     __posixc_sig_deliver();
 }
 
+/* A call of another library (bsdsocket) returns with the wake set: taken
+   here as __posixc_sig_wait() takes it, so a wake kill() posted delivers,
+   a break nobody posted is the program's SIGINT, and a break that is
+   someone else's (to a thread: pthread_cancel()) is set again. Taking it
+   also keeps an EINTR retry loop from waking at once on the same break. */
+static void provider_interrupted(APTR process)
+{
+    struct __posixc_sigthread *thr = process;
+    ULONG got;
+
+    if (self(NULL) != thr)
+        return;
+    got = SetSignal(0, __POSIXC_SIGWAKE) & __POSIXC_SIGWAKE;
+    if (__posixc_sig_ready(got))
+        __posixc_sig_deliver();
+    __posixc_sig_settle();
+}
+
 static const struct CRTSignalProvider provider =
 {
     CRT_SIGNALS_VERSION,
@@ -918,7 +943,8 @@ static const struct CRTSignalProvider provider =
     provider_exit,
     provider_threadexit,
     provider_programend,
-    provider_deliver
+    provider_deliver,
+    provider_interrupted
 };
 
 static int sig_init(LIBBASETYPEPTR base)

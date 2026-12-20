@@ -67,9 +67,10 @@ void __posixc_sig_settle(void);
 /* Whether the calling thread has a signal to deliver now (a cheap check,
    for the entry of calls that do not wait). */
 BOOL __posixc_sig_due(void);
-/* A call of another library (a socket) failed with EINTR, having taken
-   the wake signal: deliver, and tell whether the call is to be restarted
-   (no handler without SA_RESTART ran). FALSE outside a process. */
+/* A call of another library (a socket) failed with EINTR, having ended on
+   the wake signal (and maybe set it again, as bsdsocket does: it is taken
+   here): deliver, and tell whether the call is to be restarted (no
+   handler without SA_RESTART ran). FALSE outside a process. */
 BOOL __posixc_sig_restart(void);
 /* Wait() for signals or a POSIX signal: returns the received ones among
    signals; *ready tells whether __posixc_sig_deliver() has work. */

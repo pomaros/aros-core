@@ -5,7 +5,7 @@
     Copyright (C) 2026, John KNIPPER <code@jkn.me>.
     Distributed under the AROS Public License 1.1.
 
-    Desc: the C runtime's signal provider, version 2.
+    Desc: the C runtime's signal provider, version 3.
 
     stdc.library holds signal(), raise(), abort() and exit(). Signals that
     one program sends another (kill()), the signal mask of each thread and
@@ -34,7 +34,11 @@
       waits for every sp_Current() in progress.
     - The registry keeps its name across versions; a caller uses a hook
       added by a later version only when sp_Version says the provider has
-      it (sp_Deliver: version 2).
+      it (sp_Deliver: version 2, sp_Interrupted: version 3).
+    - The provider wakes a thread for a POSIX signal with CRT_SIGNALS_WAKE,
+      the break signal. A library that ends its own waits on the break
+      (bsdsocket.library returns EINTR) and leaves it set for the caller
+      hands it to the provider before it returns (sp_Interrupted).
 */
 
 #include <exec/types.h>
@@ -42,13 +46,17 @@
 #include <exec/semaphores.h>
 #include <exec/memory.h>
 #include <exec/execbase.h>
+#include <dos/dos.h>
 #include <proto/exec.h>
 #include <aros/types/__sighandler_t.h>
 /* the SemaphoreList guards, __crt_tc_namespace_enter()/_leave() */
 #include <aros/crt_thread_context.h>
 
 #define CRT_SIGNALS_SEMNAME "crt.signals.v1"
-#define CRT_SIGNALS_VERSION 2
+#define CRT_SIGNALS_VERSION 3
+
+/* The Exec signal that wakes a thread for a POSIX signal. */
+#define CRT_SIGNALS_WAKE SIGBREAKF_CTRL_C
 
 struct CRTSignalProvider
 {
@@ -91,6 +99,17 @@ struct CRTSignalProvider
        Ended by a signal, the program enters its exit path again,
        abnormally. */
     void (*sp_Deliver)(APTR process);
+
+    /* Version 3. A call of another library that waited (a bsdsocket call)
+       returns with CRT_SIGNALS_WAKE set: the wait ended on it, or it came
+       while the call ran. The provider takes it as its own waits do (a
+       break no kill() explains is a SIGINT for the program's task) and
+       delivers as sp_Deliver does: a handler runs here, before the call
+       returns, and the default action ends the process at the
+       interruption. A break that is no POSIX signal for the calling thread
+       is set again. The caller holds nothing; its call still returns what
+       it returned (EINTR for an interrupted one). */
+    void (*sp_Interrupted)(APTR process);
 };
 
 /* The public registry. Never freed. */
