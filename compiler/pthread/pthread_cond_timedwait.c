@@ -20,7 +20,7 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 
-/* Altered (2026 John KNIPPER): POSIX signals end the wait. */
+/* Altered (2026 John KNIPPER): POSIX signals end the wait; a signalled waiter takes its bit before freeing it. */
 #include <proto/timer.h>
 #include <signal.h>
 #include <string.h>
@@ -168,13 +168,19 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
     // remove the node from the list, unless a signal took it off already;
     // a signalled waiter leaves the condition alone, as POSIX lets a
     // broadcast be followed by destroying it
-    if (!waiter.signalled)
+    if (!__atomic_load_n(&waiter.signalled, __ATOMIC_ACQUIRE))
     {
         ObtainSemaphore(&cond->semaphore);
         if (!waiter.signalled)
             Remove((struct Node *)&waiter);
         ReleaseSemaphore(&cond->semaphore);
     }
+
+    // a signaller on another CPU sets signalled before it sends the bit:
+    // take the bit before freeing it, so that it cannot reach whoever
+    // allocates it next
+    if (waiter.signalled && !(sigs & (1UL << waiter.sigbit)))
+        sigs |= Wait(1UL << waiter.sigbit);
 
     if (waiter.sigbit != SIGB_COND_FALLBACK)
         FreeSignal(waiter.sigbit);
