@@ -2,6 +2,7 @@
  * Licensed under the AROS Public License (APL), Version 1.1.
  */
 #include "shared_file.h"
+#include <string.h>
 
 static struct KrnSharedView **find(struct KrnSharedFile *file, struct KrnSharedView *view)
 {
@@ -14,7 +15,8 @@ static struct KrnSharedView **find(struct KrnSharedFile *file, struct KrnSharedV
 int KrnSharedBind(struct KrnSharedFile *file, struct KrnSharedView *view,
     struct KrnMappingObject *m)
 {
-    if (!file || !view || view->mapping || !m || !m->shared || !m->pages ||
+    if (!file || !file->pager.slots || !file->pager.count || !view || view->mapping ||
+        !m || !m->shared || !m->pages || !m->page_size ||
         !m->owner || m->closing || m->in_flight || m->resident || file->frozen)
         return 0;
     struct KrnMappingDomainPin *pin = m->owner;
@@ -64,6 +66,7 @@ int KrnSharedFault(struct KrnSharedFile *file, struct KrnSharedView *view,
         uint64_t pos = m->offset + index * m->page_size;
         if (p->state == KMAP_ABSENT && !(access & ~p->protection)) {
             if (file->frozen && pos >= file->offset && pos - file->offset < file->length) {
+                if (!file->count) return 0;
                 *out = file->frozen[0].request;
                 *result = KMAP_FAULT_WAIT;
                 return 1;
@@ -93,8 +96,9 @@ int KrnSharedFault(struct KrnSharedFile *file, struct KrnSharedView *view,
         out, ops, result);
 }
 
-uint64_t KrnSharedFreezeRange(struct KrnSharedFile *file, uint64_t offset, size_t length,
-    struct KrnSharedFreeze *storage, size_t capacity, const struct KrnMappingOps *ops)
+static uint64_t freeze(struct KrnSharedFile *file, uint64_t offset, size_t length,
+    struct KrnSharedFreeze *storage, size_t capacity, const struct KrnMappingOps *ops,
+    KrnSharedResolve resolve)
 {
     if (!file || !file->views || file->frozen || !storage || !ops || !ops->install ||
         !length || offset > UINT64_MAX - length || file->generation == UINT64_MAX) return 0;
@@ -107,15 +111,21 @@ uint64_t KrnSharedFreezeRange(struct KrnSharedFile *file, uint64_t offset, size_
         if (end > m->offset + m->length) end = m->offset + m->length;
         for (uint64_t pos = start; pos < end; pos += size) {
             struct KrnMappingPage *p = at(m, pos);
-            if (p->state == KMAP_ABSENT) continue;
+            if (p->state == KMAP_ABSENT || (resolve && p->state == KMAP_LOADING))
+                continue;
             if ((p->state != KMAP_CLEAN && p->state != KMAP_DIRTY) ||
                 !p->physical || p->generation == UINT64_MAX || count >= capacity)
                 return 0;
+            unsigned char *resident = NULL;
+            if (resolve) {
+                resident = resolve(ops->context, p->physical);
+                if (!resident) return 0;
+            }
             storage[count++] = (struct KrnSharedFreeze){
-                {m, (size_t)(p - m->pages), p->generation}, p->state};
+                {m, (size_t)(p - m->pages), p->generation}, p->state, resident};
         }
     }
-    if (!count) return 0;
+    if (!count && !resolve) return 0;
     ++file->generation;
     file->offset = offset;
     file->length = length;
@@ -141,15 +151,26 @@ uint64_t KrnSharedFreezeRange(struct KrnSharedFile *file, uint64_t offset, size_
     return file->generation;
 }
 
-int KrnSharedThaw(struct KrnSharedFile *file, uint64_t ticket, int durable, int error)
+uint64_t KrnSharedFreezeRange(struct KrnSharedFile *file, uint64_t offset, size_t length,
+    struct KrnSharedFreeze *storage, size_t capacity, const struct KrnMappingOps *ops)
 {
-    if (!file || !file->frozen || ticket != file->generation || (durable && error)) return 0;
+    return freeze(file, offset, length, storage, capacity, ops, NULL);
+}
+
+static int current(struct KrnSharedFile *file, uint64_t ticket)
+{
+    if (!file || !file->frozen || ticket != file->generation) return 0;
     for (size_t i = 0; i < file->count; ++i) {
         struct KrnMappingRequest *r = &file->frozen[i].request;
         struct KrnMappingPage *p = &r->mapping->pages[r->page];
         if (p->state != KMAP_WRITEBACK || p->generation != r->generation)
             return 0;
     }
+    return 1;
+}
+
+static void thaw(struct KrnSharedFile *file, int durable, int error)
+{
     for (size_t i = 0; i < file->count; ++i) {
         struct KrnSharedFreeze *s = &file->frozen[i];
         struct KrnMappingRequest *r = &s->request;
@@ -160,6 +181,64 @@ int KrnSharedThaw(struct KrnSharedFile *file, uint64_t ticket, int durable, int 
     }
     file->count = 0;
     file->frozen = NULL;
+    file->source = NULL;
+}
+
+int KrnSharedThaw(struct KrnSharedFile *file, uint64_t ticket, int durable, int error)
+{
+    if (!current(file, ticket) || file->source || (durable && error)) return 0;
+    thaw(file, durable, error);
+    return 1;
+}
+
+uint64_t KrnSharedBeginWrite(struct KrnSharedFile *file, uint64_t offset,
+    const void *source, size_t requested, struct KrnSharedFreeze *storage,
+    size_t capacity, const struct KrnMappingOps *ops, KrnSharedResolve resolve)
+{
+    if (!file || !file->views || !resolve || !source || !requested ||
+        offset > UINT64_MAX - requested) return 0;
+    uint64_t mask = file->views->mapping->page_size - 1;
+    uint64_t start = offset < file->pager.length ? offset : file->pager.length;
+    uint64_t end = offset + requested;
+    if (end > UINT64_MAX - mask) return 0;
+    start &= ~mask;
+    end = (end + mask) & ~mask;
+    if (end - start > SIZE_MAX) return 0;
+    uint64_t ticket = freeze(file, start, end - start, storage, capacity, ops, resolve);
+    if (!ticket) return 0;
+    file->source = source;
+    file->write_offset = offset;
+    file->requested = requested;
+    /* A worker may already have the old bytes, but not yet have published
+     * them. Never wait for it from the handler which services its reads. */
+    KrnFilePagerInvalidate(&file->pager, start, end - start);
+    return ticket;
+}
+
+int KrnSharedEndWrite(struct KrnSharedFile *file, uint64_t ticket, size_t accepted)
+{
+    if (!current(file, ticket) || !file->source || accepted > file->requested)
+        return 0;
+    uint64_t offset = file->write_offset, end = offset + accepted;
+    uint64_t old = file->pager.length;
+    for (size_t i = 0; accepted && i < file->count; ++i) {
+        struct KrnSharedFreeze *s = &file->frozen[i];
+        struct KrnMappingObject *m = s->request.mapping;
+        uint64_t base = m->offset + s->request.page * m->page_size;
+        uint64_t limit = base + m->page_size;
+        /* Clear only the newly exposed gap, even if a mapped store had
+         * written into the zero tail of the former last page. */
+        uint64_t lo = old > base ? old : base;
+        uint64_t hi = offset < limit ? offset : limit;
+        if (hi > lo) memset(s->resident + (lo - base), 0, hi - lo);
+        lo = offset > base ? offset : base;
+        hi = end < limit ? end : limit;
+        if (hi > lo)
+            memcpy(s->resident + (lo - base), file->source + (lo - offset), hi - lo);
+    }
+    if (accepted)
+        KrnFilePagerChanged(&file->pager, offset, accepted, end > old ? end : old);
+    thaw(file, 0, 0);
     return 1;
 }
 

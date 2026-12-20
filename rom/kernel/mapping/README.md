@@ -121,3 +121,37 @@ and checks a real DOS read after the original handle closes. It exercises
 one read-only view. Platform exception dispatch, joining the resident cache
 across aliases, native mutation callbacks and shared writeback still need
 integration before a handler can advertise shared mappings.
+
+## Resident aliases and ordinary writes
+
+`shared_file.c` adds a registry per mount and file identity. The caller
+owns that identity, the retained handle and the common mapping lock. Bind
+one flat mapping per pin before faults start. Keep its file offsets and
+addresses stable. All views must use the registry for faults and release.
+The first reader loads a frame. Other readers at that offset wait for
+publication or attach the resident frame read-only. Only the last release
+returns a physical page to the allocator.
+
+Use the following sequence for a serialized handler write.
+
+1. Prepare an immutable resident copy of the input before entering the
+   handler. Under the mapping lock, call `KrnSharedBeginWrite` with that
+   copy and resident scratch records. Resolve backing through a stable
+   kernel alias. Refuse admission on missing backing or capacity.
+2. Admission protects every dirty translation, blocks new writable
+   aliases and invalidates pending and running page-ins. A rejected
+   protection change cancels admission. The installer must acknowledge
+   remote TLB invalidation before it reports success.
+3. Drop the lock for filesystem I/O. Before replying, reacquire it and
+   call `KrnSharedEndWrite` with the ticket and the actual accepted byte
+   count, including zero on complete failure. This merges just those
+   bytes, clears a newly exposed file gap and retains pre-existing dirty
+   state. Wake waiters even on failure. Never wait for the page-in worker
+   on the handler task.
+
+For durable writeback, use `KrnSharedFreezeRange` and `KrnSharedThaw`
+under the same lock with I/O outside it. Serialize handler mutations
+throughout. Only report durability after the filesystem transaction and
+device barrier both succeed. Failed sync leaves dirty pages retryable.
+The registry does not implement native DOS interception, writeback I/O,
+truncate, dismount recovery or an advertised mapping capability.

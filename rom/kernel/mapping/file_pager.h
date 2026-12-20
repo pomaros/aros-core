@@ -49,6 +49,11 @@ int KrnFilePagerTake(struct KrnFilePager *, struct KrnFilePagerJob *);
 void KrnFilePagerChanged(struct KrnFilePager *, uint64_t offset,
     uint64_t bytes, uint64_t new_length);
 
+/* At the start of a mutation, cancel overlapping publications including
+ * pending requests. They could otherwise finish an EOF decision before
+ * the handler publishes the new length, without ever issuing a read. */
+void KrnFilePagerInvalidate(struct KrnFilePager *, uint64_t offset, uint64_t bytes);
+
 /* The worker alone calls Fill, outside the mapping lock. Its read_at must
  * submit positioned reads through the filesystem handler on the retained
  * handle. Never pass a client address as the page alias. */

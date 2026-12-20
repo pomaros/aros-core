@@ -59,13 +59,13 @@ int KrnFilePagerTake(struct KrnFilePager *q, struct KrnFilePagerJob *job)
     return 1;
 }
 
-void KrnFilePagerChanged(struct KrnFilePager *q, uint64_t offset,
-    uint64_t bytes, uint64_t new_length)
+static void invalidate(struct KrnFilePager *q, uint64_t offset,
+    uint64_t bytes, uint64_t new_length, int pending)
 {
     if (!q || !q->slots) return;
     for (size_t i = 0; i < q->count; ++i) {
         struct KrnFilePagerSlot *s = &q->slots[i];
-        if (s->state != RUNNING) continue;
+        if (s->state != RUNNING && !(pending && s->state == PENDING)) continue;
         uint64_t pos = position(s);
         /* A growth can also change the zero-filled tail. Subtraction keeps
          * both range checks valid at the last representable file offset. */
@@ -74,6 +74,17 @@ void KrnFilePagerChanged(struct KrnFilePager *q, uint64_t offset,
             s->stale = 1;
     }
     q->length = new_length;
+}
+
+void KrnFilePagerChanged(struct KrnFilePager *q, uint64_t offset,
+    uint64_t bytes, uint64_t new_length)
+{
+    invalidate(q, offset, bytes, new_length, 0);
+}
+
+void KrnFilePagerInvalidate(struct KrnFilePager *q, uint64_t offset, uint64_t bytes)
+{
+    if (q) invalidate(q, offset, bytes, q->length, 1);
 }
 
 enum KrnPagerResult KrnFilePagerFill(const struct KrnFilePagerJob *job,

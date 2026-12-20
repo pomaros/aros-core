@@ -15,6 +15,7 @@ struct KrnSharedView {
 struct KrnSharedFreeze {
     struct KrnMappingRequest request;
     unsigned previous;
+    unsigned char *resident;
 };
 struct KrnSharedFile {
     struct KrnFilePager pager;
@@ -23,6 +24,9 @@ struct KrnSharedFile {
     size_t count;
     uint64_t generation, offset;
     size_t length;
+    uint64_t write_offset;
+    size_t requested;
+    const unsigned char *source;
 };
 
 int KrnSharedBind(struct KrnSharedFile *, struct KrnSharedView *, struct KrnMappingObject *);
@@ -40,6 +44,18 @@ uint64_t KrnSharedFreezeRange(struct KrnSharedFile *, uint64_t offset, size_t le
 /* durable is true only after successful writeback and the medium barrier.
  * Ordinary short writes and failed sync preserve previously dirty state. */
 int KrnSharedThaw(struct KrnSharedFile *, uint64_t ticket, int durable, int error);
+/* The serialized handler stages ordinary writes in a pinned, immutable
+ * buffer before admission. resolve returns the stable, writable, nonfaulting
+ * kernel alias of a physical frame. It must not allocate, block or enter DOS.
+ * A zero ticket refuses admission before the handler changes the file.
+ * Drop the mapping lock during I/O. Complete under the lock before replying
+ * to DOS, including on error (accepted = 0). Preserve the source until then.
+ * A fault refused while this lease is active must retry after completion. */
+typedef unsigned char *(*KrnSharedResolve)(void *context, uintptr_t physical);
+uint64_t KrnSharedBeginWrite(struct KrnSharedFile *, uint64_t offset,
+    const void *source, size_t requested, struct KrnSharedFreeze *, size_t capacity,
+    const struct KrnMappingOps *, KrnSharedResolve resolve);
+int KrnSharedEndWrite(struct KrnSharedFile *, uint64_t ticket, size_t accepted);
 /* Only the last alias transfers physical ownership to the caller. */
 int KrnSharedReleasePage(struct KrnSharedFile *, struct KrnSharedView *,
     size_t page, const struct KrnMappingOps *, uintptr_t *released);

@@ -60,6 +60,64 @@ static void *run_worker(void *arg)
 
 #define CHECK(x) do { if (!(x)) { Printf("PAGER FAIL line %ld error %ld\n", \
     (LONG)__LINE__, IoErr()); goto done; } } while (0)
+/* Own a fresh directory, so no existing file can be replaced. The
+ * retained DOS handle tracks the object, and deliberately counts as an
+ * ordinary open for AFS+ delete exclusion. An independent pager handle
+ * with open-unlinked semantics needs a separately negotiated contract. */
+static int identity(const char *parent)
+{
+    char dir[256], path[256], moved[256], bytes[5];
+    BPTR lock, fh = BNULL, retained = BNULL;
+    size_t got;
+    int created = 0, original = 0, renamed = 0, rc = RETURN_FAIL;
+    CHECK(strlen(parent) < 200);
+    strcpy(dir, parent);
+    CHECK(AddPart(dir, "pager-test", sizeof(dir)));
+    strcpy(path, dir);
+    strcpy(moved, dir);
+    CHECK(AddPart(path, "old", sizeof(path)) && AddPart(moved, "new", sizeof(moved)));
+    CHECK((lock = CreateDir(dir)));
+    created = 1;
+    UnLock(lock);
+    CHECK((fh = Open(path, MODE_NEWFILE)));
+    original = 1;
+    CHECK(Write(fh, "first", 5) == 5);
+    Close(fh);
+    CHECK((fh = Open(path, MODE_OLDFILE)));
+    CHECK((retained = DosPagerRetain(fh)));
+    Close(fh);
+    fh = BNULL;
+    CHECK(Rename(path, moved));
+    original = 0;
+    renamed = 1;
+    CHECK((fh = Open(path, MODE_NEWFILE)));
+    original = 1;
+    CHECK(Write(fh, "other", 5) == 5);
+    Close(fh);
+    fh = BNULL;
+    CHECK(DosPagerReadAt(&retained, 0, bytes, 5, &got) && got == 5 &&
+        !memcmp(bytes, "first", 5));
+    CHECK(!DeleteFile(moved) && IoErr() == ERROR_OBJECT_IN_USE);
+    CHECK(DosPagerReadAt(&retained, 1, bytes, 5, &got) && got == 4 &&
+        !memcmp(bytes, "irst", 4));
+    CHECK(Seek(retained, 0, OFFSET_CURRENT) == 0);
+    Close(retained);
+    retained = BNULL;
+    CHECK(DeleteFile(moved));
+    renamed = 0;
+    CHECK((fh = Open(path, MODE_OLDFILE)));
+    CHECK(Read(fh, bytes, 5) == 5 && !memcmp(bytes, "other", 5));
+    rc = RETURN_OK;
+done:
+    if (fh) Close(fh);
+    if (retained) Close(retained);
+    if (renamed && !DeleteFile(moved)) rc = RETURN_FAIL;
+    if (original && !DeleteFile(path)) rc = RETURN_FAIL;
+    if (created && !DeleteFile(dir)) rc = RETURN_FAIL;
+    if (rc == RETURN_OK) Printf("PAGER identity PASS\n");
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     APTR KernelBase = OpenResource("kernel.resource");
@@ -77,7 +135,8 @@ int main(int argc, char **argv)
     struct KrnFilePager q = {slot, 1, 0, 5};
     enum KrnMappingFaultResult result;
     int rc = RETURN_FAIL;
-    CHECK(argc == 2 && KernelBase);
+    CHECK((argc == 2 || argc == 3) && KernelBase);
+    if (argc == 3) CHECK(identity(argv[2]) == RETURN_OK);
     protect = (KRN_PageProtect)KrnGetSystemAttr(KATTR_PageProtect);
     CHECK(protect && (intptr_t)protect != -1);
     /* The fixture created a file containing exactly "hello". */

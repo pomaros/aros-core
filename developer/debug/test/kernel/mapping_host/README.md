@@ -142,3 +142,30 @@ Run `PagerTest AFSPLUS19:alpha0.from-aros` on a disposable volume after
 the AFS+ file probe has written the five bytes `hello`. Expect
 `PAGER retained read PASS`. Admission is explicit. No exception handler
 is installed by this program.
+
+To exercise the retained identity through rename, replacement at the
+old path and DOS deletion rules, pass a second argument naming a directory
+on the disposable volume. The probe creates a fresh `pager-test` directory
+and refuses to reuse it. AFS+ must refuse deletion with
+`ERROR_OBJECT_IN_USE` while the ordinary DOS handle is live and accept it
+after the last close. The replacement file must survive with different
+contents. This does not qualify open-unlinked pager handles.
+Expect `PAGER identity PASS` as well.
+
+```sh
+PagerTest AFSPLUS19:alpha0.from-aros AFSPLUS19:
+```
+
+The host alias check uses three views, a simulated PTE installer, an
+independent byte comparison and a short write spanning a page boundary.
+It covers pending EOF decisions, stale completion tickets, partial
+protection failure and release of the final alias.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -Irom/kernel/mapping rom/kernel/mapping/shared_file.c \
+    rom/kernel/mapping/file_pager.c rom/kernel/mapping/pager.c \
+    rom/kernel/mapping/mapping.c rom/kernel/mapping/domain.c \
+    developer/debug/test/kernel/mapping_host/shared_file_test.c \
+    -o "$OUT/shared_file_test" && "$OUT/shared_file_test"
+```
