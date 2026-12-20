@@ -9,6 +9,8 @@
 
 #include <exec/types.h>
 #include <aros/symbolsets.h>
+#include <dos/dosextens.h>
+#include <proto/dos.h>
 
 #include "__usergrp.h"
 
@@ -18,13 +20,34 @@
 #define DEF_USER_SHELL  "sh"
 #define DEF_USER_DIR    "/home"
 
+/* The default user's home directory, as a path in the caller's path mode.
+   On POSIX paths "/home" is the HOME: assign. A program on AmigaDOS paths
+   (no path conversion) would read "/home" as "home in the parent
+   directory", so it gets HOME: itself; without that assign its home is the
+   system volume, where AmigaDOS keeps user settings. */
+static char *user_dir(void)
+{
+    struct PosixCIntBase *PosixCBase = __cwd_runtime_base();
+    struct DosList *dl;
+    BOOL assigned;
+
+    if (!PosixCBase || PosixCBase->doupath)
+        return DEF_USER_DIR;
+
+    dl = LockDosList(LDF_ASSIGNS | LDF_READ);
+    assigned = FindDosEntry(dl, "HOME", LDF_ASSIGNS) != NULL;
+    UnLockDosList(LDF_ASSIGNS | LDF_READ);
+
+    return assigned ? "HOME:" : "SYS:";
+}
+
 void __fill_passwd(struct passwd *pwd, uid_t uid)
 {
     /* we only support the hard coded default user atm */
     pwd->pw_name     = DEF_USER_NAME;
     pwd->pw_uid      = DEF_USER_UID;
     pwd->pw_gid      = DEF_USER_GID;
-    pwd->pw_dir      = DEF_USER_DIR;
+    pwd->pw_dir      = user_dir();
     pwd->pw_shell    = DEF_USER_SHELL;
     pwd->pw_passwd   = DEF_USER_NAME;
     pwd->pw_gecos    = DEF_USER_NAME;
