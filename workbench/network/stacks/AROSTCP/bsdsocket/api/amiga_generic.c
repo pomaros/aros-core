@@ -595,7 +595,7 @@ AROS_LH6(LONG, WaitSelect,
     AROS_LIBFUNC_INIT
     DSYSCALLS(log(LOG_DEBUG, "WaitSelect(%lu, 0x%08lx, 0x%08lx, 0x%08lx, 0x%08lx, 0x%08lx) called", nfds, readfds, writefds,
                   exeptfds, timeout, sigmp);)
-    return __WaitSelect(nfds, readfds, writefds, exeptfds, timeout, sigmp, libPtr);
+    return api_signals_return(__WaitSelect(nfds, readfds, writefds, exeptfds, timeout, sigmp, libPtr));
     AROS_LIBFUNC_EXIT
 }
 
@@ -1059,7 +1059,7 @@ AROS_LH1(LONG, CloseSocket,
 {
     AROS_LIBFUNC_INIT
     DSYSCALLS(log(LOG_DEBUG, "CloseSocket(%ld) called", fd);)
-    return __CloseSocket(fd, libPtr);
+    return api_signals_return(__CloseSocket(fd, libPtr));
     AROS_LIBFUNC_EXIT
 }
 

@@ -268,6 +268,34 @@ VOID writeErrnoValue(struct SocketBase *, int);
 VOID writeHErrnoValue(struct SocketBase *);
 
 /*
+ * POSIX signals of the caller. A POSIX runtime (posixc) wakes a thread for
+ * a signal with the break, SIGBREAKF_CTRL_C, which also ends our sleeps
+ * (sigIntrMask): the call returns EINTR and tsleep() sets the break again
+ * for the program. A caller that belongs to a POSIX process hands it to
+ * that runtime before the call returns (aros/crt_signals.h,
+ * sp_Interrupted): its handler runs, or the process ends, at the
+ * interruption, and a retry loop does not wake again on the same break.
+ * api_posix_break() does that; api_signals_return() is the return of every
+ * library call that can sleep, after the call has let go of everything
+ * (the syscall semaphore, its waiter), never inside the stack's own uses
+ * of those calls (the descriptor hooks, the resolver).
+ */
+VOID api_posix_break(VOID);
+
+static inline LONG api_signals_return(LONG result)
+{
+  if (SetSignal(0L, 0L) & SIGBREAKF_CTRL_C)
+    api_posix_break();
+  return result;
+}
+
+/* API_STD_RETURN() of a library call that can sleep */
+#define API_SIGNALS_RETURN(error, ret)	\
+  if (error != 0)			\
+    writeErrnoValue(libPtr, error);	\
+  return api_signals_return(error == 0 ? (LONG)(ret) : -1);
+
+/*
  * inline functions which changes (raises) task priority while it is
  * executing library functions
  */

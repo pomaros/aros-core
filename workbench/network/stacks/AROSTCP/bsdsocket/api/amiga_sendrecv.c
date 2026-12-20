@@ -93,7 +93,7 @@ AROS_LH4(LONG, send,
 {
     AROS_LIBFUNC_INIT
     DSYSCALLS(log(LOG_DEBUG, "send(%ld, buf, %ld, 0x%08lx) called", (long)s, (long)len, (u_long)flags);)
-    return __send(s, buf, len, flags, libPtr);
+    return api_signals_return(__send(s, buf, len, flags, libPtr));
     AROS_LIBFUNC_EXIT
 }
 
@@ -148,7 +148,7 @@ AROS_LH6(LONG, sendto,
     AROS_LIBFUNC_INIT
     DSYSCALLS(log(LOG_DEBUG, "sendto(%ld, buf, %ld, 0x%08lx, sockaddr_in, %ld", (long)s, (long)len, (u_long)flags, (long)tolen);)
     DSYSCALLS(dump_sockaddr_in((struct sockaddr_in *)to, libPtr);)
-    return __sendto(s, buf, len, flags, to, tolen, libPtr);
+    return api_signals_return(__sendto(s, buf, len, flags, to, tolen, libPtr));
     AROS_LIBFUNC_EXIT
 }
 
@@ -172,7 +172,7 @@ AROS_LH3(LONG, sendmsg,
     error = sendit(libPtr, s, msg_p, flags, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
-    API_STD_RETURN(error, retval);
+    API_SIGNALS_RETURN(error, retval);
     AROS_LIBFUNC_EXIT
 }
 
@@ -271,7 +271,7 @@ AROS_LH4(LONG, recv,
 {
     AROS_LIBFUNC_INIT
     DSYSCALLS(log(LOG_DEBUG, "recv(%ld, buf, %ld, 0x%08lx) called", (long)s, (long)len, (u_long)flags);)
-    return __recv(s, buf, len, flags, libPtr);
+    return api_signals_return(__recv(s, buf, len, flags, libPtr));
     AROS_LIBFUNC_EXIT
 }
 
@@ -320,7 +320,7 @@ AROS_LH6(LONG, recvfrom,
          struct SocketBase *, libPtr, 12, UL)
 {
     AROS_LIBFUNC_INIT
-    return native_recvfrom(s, buf, len, flags, from, fromlenaddr, libPtr);
+    return api_signals_return(native_recvfrom(s, buf, len, flags, from, fromlenaddr, libPtr));
     AROS_LIBFUNC_EXIT
 }
 
@@ -344,7 +344,7 @@ AROS_LH3(LONG, recvmsg,
     error = recvit(libPtr, s, msg_p, flags, NULL, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
-    API_STD_RETURN(error, retval);
+    API_SIGNALS_RETURN(error, retval);
     AROS_LIBFUNC_EXIT
 }
 

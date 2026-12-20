@@ -12,14 +12,17 @@
     pthread mutex, the main thread itself and the main thread parked in a
     join while workers run, and a wait of another library (an Exec Wait()
     that the wake ends, as it ends a bsdsocket call with EINTR) followed
-    by the end of the program. Then handlers (a SIGTERM handler that exits
+    by the end of the program, and EINTR retry loops around recv() and
+    around a call of another library made as bsdsocket makes it (the break
+    set again and handed to the POSIX runtime). Then handlers (a SIGTERM handler that exits
     with its own code; EINTR from read(), poll() and nanosleep(); no EINTR
     with SA_RESTART; a handler run at the end of the program after a
-    foreign wait, a blocked signal not), masks (a child blocking SIGTERM
+    foreign wait, a blocked signal not; a handler run at the interruption
+    of recv() and of such a call), masks (a child blocking SIGTERM
     survives it and dies of SIGKILL; sigpending()), raise() and
     kill(getpid()), SIGKILL that cannot be caught, SIGCHLD ignored by
     default, a break sent to the child's task (a Shell CTRL-C) that ends it
-    as SIGINT, a multi-threaded child that leaves no task behind, a plain
+    as SIGINT, in a posixc wait and in those retry loops, a multi-threaded child that leaves no task behind, a plain
     AmigaDOS command that gets the break, kill() on an exited child not yet
     reaped, a pidfd that becomes readable, and 200 spawn/kill rounds that
     leave descriptors and memory flat.
@@ -49,6 +52,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <aros/crt_signals.h>
 
 #include <proto/socket.h>
 #include <sys/socket.h>
@@ -98,6 +103,49 @@ static void on_signal(int sig)
 {
     (void)sig;
     handled++;
+}
+
+/* A bound UDP socket nothing sends to, or -1. */
+static int idle_socket(void)
+{
+    int s;
+    struct sockaddr_in a;
+    socklen_t len = sizeof(a);
+
+    SocketBase = OpenLibrary("bsdsocket.library", 4);
+    if (!SocketBase)
+        return -1;
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)))
+        return -1;
+    getsockname(s, (struct sockaddr *)&a, &len);
+    return s;
+}
+
+/* A call of another library as bsdsocket.library makes it: it sleeps
+   until the break, sets the break again for its caller (tsleep()) and,
+   before it returns EINTR, hands it to the POSIX runtime through the
+   signal registry (api_posix_break()). */
+static void foreign_call(void)
+{
+    struct CRTSignals *reg = CRTSignalsGet(FALSE);
+    const struct CRTSignalProvider *p;
+    APTR process = NULL;
+
+    Wait(SIGBREAKF_CTRL_C);
+    SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
+    if (!reg)
+        return;
+    ObtainSemaphoreShared(&reg->cs_Sem);
+    p = reg->cs_Provider;
+    if (p && p->sp_Version >= 3)
+        process = p->sp_Current();
+    ReleaseSemaphore(&reg->cs_Sem);
+    if (process)
+        p->sp_Interrupted(process);
 }
 
 /* An exit function: the handler ran before it (43), or did not (44). */
@@ -190,23 +238,65 @@ static int child_main(const char *mode)
     }
     else if (!strcmp(mode, "socket"))
     {
-        int s;
-        struct sockaddr_in a;
-        socklen_t len = sizeof(a);
+        int s = idle_socket();
         char c;
 
-        SocketBase = OpenLibrary("bsdsocket.library", 4);
-        if (!SocketBase)
+        if (s < 0)
             return 4;
-        s = socket(AF_INET, SOCK_DGRAM, 0);
-        memset(&a, 0, sizeof(a));
-        a.sin_family = AF_INET;
-        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)))
-            return 4;
-        getsockname(s, (struct sockaddr *)&a, &len);
         ready();
         recv(s, &c, 1, 0);
+    }
+    else if (!strcmp(mode, "socket-retry"))
+    {
+        /* The usual EINTR retry loop: only delivery at the interruption
+           ends it. */
+        int s = idle_socket();
+        char c;
+
+        if (s < 0)
+            return 4;
+        ready();
+        while (recv(s, &c, 1, 0) < 0 && Errno() == EINTR)
+            ;
+    }
+    else if (!strcmp(mode, "socket-eintr"))
+    {
+        int s = idle_socket();
+        char c;
+
+        if (s < 0)
+            return 4;
+        install(SIGUSR1, 0);
+        ready();
+        for (;;)
+        {
+            if (recv(s, &c, 1, 0) >= 0)
+                return 10;
+            if (Errno() != EINTR)
+                return 11;
+            /* the handler ran before recv() returned */
+            if (handled == 1)
+                return 0;
+        }
+    }
+    else if (!strcmp(mode, "foreign-retry"))
+    {
+        /* bsdsocket's own: the call ends on the break, sets it again and
+           hands it to the POSIX runtime; the caller retries on EINTR. */
+        ready();
+        for (;;)
+            foreign_call();
+    }
+    else if (!strcmp(mode, "foreign-eintr"))
+    {
+        install(SIGUSR1, 0);
+        ready();
+        for (;;)
+        {
+            foreign_call();
+            if (handled == 1)
+                return 0;
+        }
     }
     else if (!strcmp(mode, "foreign") || !strcmp(mode, "foreign-exit"))
     {
@@ -541,7 +631,7 @@ static void case_killed(const char *mode, int sig)
         if (reap_within(c.pid, &st, 200))
         {
             describe(st, how, sizeof(how));
-            if (!strcmp(mode, "console") || !strcmp(mode, "socket"))
+            if (!strcmp(mode, "console") || !strncmp(mode, "socket", 6))
                 SKIP(name, "the child could not open its %s (%s)", mode, how);
             else
                 FAIL(name, "the child ended before blocking (%s)", how);
@@ -727,14 +817,13 @@ static void case_threads(int sig)
 }
 
 /* A Shell CTRL-C: a break sent straight to the program's task. */
-static void case_break(void)
+static void case_break(const char *name, const char *mode)
 {
-    const char *name = "a break no kill() sent is SIGINT";
     struct child c;
     struct Task *t;
     int status = 0;
 
-    if (spawn_mode(&c, "read") || !await_ready(&c))
+    if (spawn_mode(&c, mode) || !await_ready(&c))
     {
         FAIL(name, "child did not start");
         return;
@@ -984,8 +1073,10 @@ int main(int argc, char **argv)
     static const char *waits[] = {
         "read", "write", "console", "socket", "poll", "select", "waitpid",
         "sleep", "nanosleep", "usleep", "condwait", "condtimedwait", "join",
-        "semwait", "mutex", "parked", "foreign", "foreign-exit", NULL
+        "semwait", "mutex", "parked", "foreign", "foreign-exit",
+        "foreign-retry", "socket-retry", NULL
     };
+    int have_socket;
     int i;
 
     self = argv[0];
@@ -994,20 +1085,25 @@ int main(int argc, char **argv)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
+    {
+        struct Library *sb = OpenLibrary("bsdsocket.library", 4);
+
+        have_socket = sb != NULL;
+        if (sb)
+            CloseLibrary(sb);
+    }
 
     for (i = 0; waits[i]; i++)
     {
-        if (!strcmp(waits[i], "socket"))
+        if (!strncmp(waits[i], "socket", 6) && !have_socket)
         {
-            struct Library *sb = OpenLibrary("bsdsocket.library", 4);
+            char name[64];
 
-            if (!sb)
-            {
-                SKIP("socket SIGTERM", "no bsdsocket.library (no TCP/IP stack running)");
-                SKIP("socket SIGKILL", "no bsdsocket.library (no TCP/IP stack running)");
-                continue;
-            }
-            CloseLibrary(sb);
+            snprintf(name, sizeof(name), "%s SIGTERM", waits[i]);
+            SKIP(name, "no bsdsocket.library (no TCP/IP stack running)");
+            snprintf(name, sizeof(name), "%s SIGKILL", waits[i]);
+            SKIP(name, "no bsdsocket.library (no TCP/IP stack running)");
+            continue;
         }
         case_killed(waits[i], SIGTERM);
         case_killed(waits[i], SIGKILL);
@@ -1022,11 +1118,24 @@ int main(int argc, char **argv)
               SIGTERM, 43, NULL, 500);
     case_exit("blocked SIGTERM not delivered at the end after a foreign wait",
               "foreign-masked", SIGTERM, 5, NULL, 500);
+    case_exit("handler runs at the interruption of another library's call",
+              "foreign-eintr", SIGUSR1, 0, NULL, 500);
+    if (have_socket)
+        case_exit("handler runs at the interruption of recv()", "socket-eintr",
+                  SIGUSR1, 0, NULL, 500);
+    else
+        SKIP("handler runs at the interruption of recv()", "no bsdsocket.library");
     case_masked();
     case_allmasked();
     case_threads(SIGTERM);
     case_threads(SIGKILL);
-    case_break();
+    case_break("a break no kill() sent is SIGINT", "read");
+    case_break("a break during an EINTR retry loop of another library is SIGINT",
+               "foreign-retry");
+    if (have_socket)
+        case_break("a break during a socket EINTR retry loop is SIGINT", "socket-retry");
+    else
+        SKIP("a break during a socket EINTR retry loop is SIGINT", "no bsdsocket.library");
     case_amigados();
     case_zombie();
     case_pidfd();

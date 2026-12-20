@@ -58,6 +58,7 @@
 #include <proto/execlock.h>
 #include <resources/execlock.h>
 #endif
+#include <aros/crt_signals.h>	/* api_posix_break() */
 
 #include <sys/synch.h>
 #include <sys/socketvar.h>
@@ -1399,6 +1400,35 @@ VOID writeHErrnoValue(struct SocketBase *libPtr)
 {
     if(libPtr->errorHook)
         callErrorHook(libPtr, EHMA_Set_h_errno, *libPtr->hErrnoPtr);
+}
+
+/* The signal registry of the C runtime, found once: it is permanent. */
+static struct CRTSignals *api_crt_signals;
+
+VOID api_posix_break(VOID)
+{
+    struct CRTSignals *reg = __atomic_load_n(&api_crt_signals, __ATOMIC_ACQUIRE);
+    const struct CRTSignalProvider *provider;
+    APTR process = NULL;
+
+    if (reg == NULL) {
+        if ((reg = CRTSignalsGet(FALSE)) == NULL)
+            return;	/* no POSIX runtime was ever loaded */
+        __atomic_store_n(&api_crt_signals, reg, __ATOMIC_RELEASE);
+    }
+    ObtainSemaphoreShared(&reg->cs_Sem);
+    provider = reg->cs_Provider;
+    if (provider != NULL && provider->sp_Version >= 2)
+        process = provider->sp_Current();
+    ReleaseSemaphore(&reg->cs_Sem);
+    /* A caller that is no POSIX process keeps its break. The process keeps
+       its runtime open for the whole call, so the provider stays. */
+    if (process == NULL)
+        return;
+    if (provider->sp_Version >= 3)
+        provider->sp_Interrupted(process);
+    else
+        provider->sp_Deliver(process);	/* delivers, leaves the break */
 }
 
 VOID writeErrnoValue(struct SocketBase *libPtr, int error)

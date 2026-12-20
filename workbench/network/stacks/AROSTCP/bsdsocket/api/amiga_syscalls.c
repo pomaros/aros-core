@@ -363,7 +363,7 @@ AROS_LH3(LONG, accept,
          struct SocketBase *, libPtr, 8, UL)
 {
     AROS_LIBFUNC_INIT
-    return native_accept(s, name, anamelen, libPtr, NULL);
+    return api_signals_return(native_accept(s, name, anamelen, libPtr, NULL));
     AROS_LIBFUNC_EXIT
 }
 
@@ -434,7 +434,7 @@ AROS_LH3(LONG, connect,
 
     DSYSCALLS(__log(LOG_DEBUG, "connect(%ld, sockaddr_in, %ld) called", s, namelen);)
     DSYSCALLS(dump_sockaddr_in((struct sockaddr_in *) name, libPtr);)
-    return __connect(s, name, namelen, libPtr);
+    return api_signals_return(__connect(s, name, namelen, libPtr));
     AROS_LIBFUNC_EXIT
 }
 
