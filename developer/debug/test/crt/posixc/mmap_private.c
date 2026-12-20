@@ -63,12 +63,11 @@ static int anonymous(void)
     return 0;
 }
 
-static int file_test(void)
+static int file_test(const char *path)
 {
     char *p, *a;
     char buf[6], pad[P] = {0};
-    const char *path = "T:mmap-private-test";
-    int fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600);
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
     CHECK(fd >= 0);
     CHECK(write(fd, pad, P) == P && write(fd, "hello", 5) == 5);
     CHECK(lseek(fd, 3, SEEK_SET) == 3);
@@ -88,9 +87,36 @@ static int file_test(void)
     return 0;
 }
 
-int main(void)
+/* Pass a fresh file name on a disposable sparse, 64-bit volume to
+ * exercise the upper offset bits without allocating a dense 4 GiB file. */
+static int sparse_test(const char *path)
 {
-    if (anonymous() || file_test()) return 1;
+    const int64_t at = INT64_C(0x100001000);
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    CHECK(write(fd, "orig", 4) == 4);
+    CHECK(pwrite64(fd, "low!", 4, P) == 4);
+    CHECK(pwrite64(fd, "high", 4, at) == 4);
+    CHECK(!fdatasync(fd));
+    char *p = mmap64(NULL, 2 * P, RW, MAP_PRIVATE, fd, at - P);
+    CHECK(p != MAP_FAILED && !p[P - 1] && !p[2 * P - 1]);
+    CHECK(!memcmp(p + P, "high", 5) && lseek(fd, 0, SEEK_CUR) == 4);
+    CHECK(pwrite64(fd, "over", 4, at) == 4);
+    CHECK(!memcmp(p + P, "high", 5));
+    CHECK(mmap64(p + P, P, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, P) == p + P);
+    CHECK(!close(fd) && !unlink(path));
+    CHECK(!memcmp(p + P, "low!", 5));
+    CHECK(!munmap(p, 2 * P));
+    puts("MMAP wide PASS");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 1 || argc == 2);
+    if (anonymous() || file_test(argc == 2 ? argv[1] : "T:mmap-private-test"))
+        return 1;
+    if (argc == 2 && sparse_test(argv[1])) return 1;
 #ifdef __aarch64__
     uint32_t *p = mmap(NULL, P, RW, ANON, -1, 0);
     CHECK(p != MAP_FAILED);
