@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 John KNIPPER
 # Licensed under the AROS Public License (APL) Version 1.1.
-"""Summarize C:StallTrace output and optionally export a Perfetto timeline."""
+"""Summarize C:StallTrace output and optionally export a Perfetto timeline,
+merged with GUI pipeline timelines (gpui_aros GPUI_AROS_TIMELINE files)."""
 import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
 
-VERSION = 3
+VERSIONS = (2, 3)  # version 3 adds pending waits and offer events
+GUI_KINDS = {1: "close", 2: "newsize", 3: "refresh", 4: "mousemove", 5: "mousedown",
+             6: "mouseup", 7: "rawkey", 8: "menupick", 9: "activate", 10: "moved"}
 PREV, IDLED, MATCH = 8, 16, 4
 
 
@@ -18,7 +21,7 @@ def parse(path, pending=False):
     bins = defaultdict(Counter)
     started = ended = False
     for line in path.read_text(encoding="latin1").splitlines():
-        if line.startswith(f"StallTrace v{VERSION} unit=us "):
+        if any(line.startswith(f"StallTrace v{v} unit=us ") for v in VERSIONS):
             if started:
                 raise ValueError("use a single capture per file")
             started = True
@@ -61,6 +64,124 @@ def parse(path, pending=False):
     return (names, events, stats, bins, waits) if pending else (names, events, stats, bins)
 
 
+def parse_gui(path):
+    """A GUI pipeline timeline: (task, clock, marks), marks as
+    (us, stage, arg) in recording order, and the count of lost marks."""
+    lines = path.read_text(encoding="latin1").splitlines()
+    head = lines[0].split() if lines else []
+    if head[:2] != ["gpui-timeline", "1"]:
+        raise ValueError(f"{path}: not a GUI timeline")
+    fields = dict(f.split("=", 1) for f in head[2:])
+    marks, lost = [], 0
+    for line in lines[1:]:
+        parts = line.split()
+        if parts[:1] == ["lost"]:
+            lost += int(parts[2])
+        elif parts[:1] == ["end"] or not parts:
+            continue
+        elif len(parts) == 3:
+            marks.append((int(parts[0]), parts[1], int(parts[2])))
+        else:
+            # The writer may stop mid-line when the program dies.
+            break
+    return int(fields["task"]), int(fields["clock"]), marks, lost
+
+
+def gui_latencies(marks):
+    """For each input event, the pipeline stages up to the first frame
+    presented after its dispatch: a list of dicts of stage -> us."""
+    out, wake, pending = [], None, None
+    open_chains = []
+    for index, (us, stage, arg) in enumerate(marks):
+        if stage == "wake":
+            wake = us
+        elif stage == "input":
+            pending = dict(input=us, kind=GUI_KINDS.get(arg, str(arg)))
+        elif stage == "dispatch_begin" and pending:
+            pending["wake"] = wake if wake is not None and wake >= pending["input"] else None
+            pending["dispatch"] = us
+            open_chains.append(pending)
+            out.append(pending)
+            pending = None
+        elif stage in ("frame_begin", "draw_begin", "submitted", "present_begin", "present_end", "gpu_done"):
+            for chain in open_chains:
+                if stage == "gpu_done":
+                    if chain.get("frame_seq") == arg:
+                        chain["gpu_done"] = us
+                    continue
+                if stage == "submitted":
+                    chain.setdefault("submitted", us)
+                    chain.setdefault("frame_seq", arg)
+                    continue
+                chain.setdefault(stage, us)
+            if stage in ("present_begin", "present_end"):
+                # Presented: the chains stay open only for their GPU completion
+                open_chains = [c for c in open_chains if "frame_seq" in c and "gpu_done" not in c]
+            elif stage == "gpu_done":
+                open_chains = [c for c in open_chains if "gpu_done" not in c]
+    return out
+
+
+def gui_report(task, marks, lost):
+    print(f"GUI task {task}: {len(marks)} marks, {lost} lost")
+    chains = [c for c in gui_latencies(marks) if "present_begin" in c or "present_end" in c]
+    if not chains:
+        return
+    for c in chains:
+        c["presented"] = min(c.get("present_begin", 1 << 62), c.get("present_end", 1 << 62))
+        c["total"] = c["presented"] - c["input"]
+    # An input that changes nothing waits for the next frame drawn for
+    # another reason: compare kinds separately.
+    by_kind = defaultdict(list)
+    for c in chains:
+        by_kind[c["kind"]].append(c["total"])
+    print("Input to the first frame presented after it, us")
+    for kind, totals in sorted(by_kind.items()):
+        totals.sort()
+        pick = lambda pct: totals[min(len(totals) - 1, (len(totals) * pct) // 100)]
+        print(f"  {kind:<9}  n={len(totals)}  p50={pick(50)}  p90={pick(90)}  p99={pick(99)}  max={totals[-1]}")
+    print("Slowest: total us, kind, then us from the input to wake, dispatch, frame, draw, submit, present, GPU done")
+    for c in sorted(chains, key=lambda c: -c["total"])[:12]:
+        steps = " ".join("-" if c.get(k) is None else str(c[k] - c["input"])
+                         for k in ("wake", "dispatch", "frame_begin", "draw_begin", "submitted",
+                                   "presented", "gpu_done"))
+        print(f"{c['total']:9d}  {c['kind']:<9}  at {c['input']}  {steps}")
+
+
+def gui_trace(task, marks):
+    """Perfetto events: process 3, the GUI task's pipeline on tid=task and
+    the GPU's frames on tid 0."""
+    trace = [dict(ph="M", name="process_name", pid=3, args=dict(name="GUI pipeline")),
+             dict(ph="M", name="thread_name", pid=3, tid=task, args=dict(name=f"GUI task {task}")),
+             dict(ph="M", name="thread_name", pid=3, tid=0, args=dict(name="GPU frames"))]
+    begun, park, submitted = {}, None, {}
+    for us, stage, arg in sorted(marks, key=lambda m: m[0]):
+        base, _, edge = stage.rpartition("_")
+        if edge == "begin":
+            begun[base] = (us, arg)
+        elif edge == "end" and base in begun:
+            start, start_arg = begun.pop(base)
+            name = base if base != "dispatch" else f"dispatch {GUI_KINDS.get(start_arg, start_arg)}"
+            trace.append(dict(ph="X", ts=start, dur=us - start, pid=3, tid=task, name=name))
+        elif stage == "park":
+            park = (us, arg)
+        elif stage == "wake" and park:
+            trace.append(dict(ph="X", ts=park[0], dur=us - park[0], pid=3, tid=task, name="parked",
+                              args=dict(timeout_ms=park[1], signals=f"0x{arg:08x}")))
+            park = None
+        elif stage == "input":
+            trace.append(dict(ph="i", s="t", ts=us, pid=3, tid=task,
+                              name=f"input {GUI_KINDS.get(arg, arg)}"))
+        elif stage == "submitted":
+            submitted[arg] = us
+        elif stage == "gpu_done" and arg in submitted:
+            start = submitted.pop(arg)
+            trace.append(dict(ph="X", ts=start, dur=us - start, pid=3, tid=0, name=f"frame {arg}"))
+        elif stage in ("acquired", "present_begin"):
+            trace.append(dict(ph="i", s="t", ts=us, pid=3, tid=task, name=stage.replace("_begin", "")))
+    return trace
+
+
 def holder(names, flags, prev, prev_pri, prev_us):
     """What the CPU did since its previous decision, as text."""
     if not flags & PREV:
@@ -81,9 +202,24 @@ def percentile(hist, pct):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("capture", type=Path)
+    parser.add_argument("capture", type=Path, nargs="?")
     parser.add_argument("--perfetto", type=Path)
+    parser.add_argument("--gui", type=Path, action="append", default=[],
+                        help="a GUI pipeline timeline to report and merge")
     args = parser.parse_args()
+    if not args.capture and not args.gui:
+        parser.error("give a capture, a --gui timeline or both")
+    gui = [parse_gui(path) for path in args.gui]
+    extra = []
+    for task, clock, marks, lost in gui:
+        if args.capture and clock != 1:
+            print(f"GUI task {task}: its clock is not the trace clock; times do not line up")
+        gui_report(task, marks, lost)
+        extra += gui_trace(task, marks)
+    if not args.capture:
+        if args.perfetto:
+            args.perfetto.write_text(json.dumps({"traceEvents": extra}) + "\n")
+        return
     names, events, stats, bins, waits = parse(args.capture, pending=True)
     if waits:
         print("Woken and not yet run: age us, task, priority, woken on CPU, offered to, mask")
@@ -129,9 +265,9 @@ def main():
                           name=f"pending {task} {names.get(task, '')}".strip(),
                           args=dict(cpu=cpu, offered=offered, mask=f"0x{mask:08x}", priority=pri)))
     if args.perfetto:
-        if not events and not waits:
+        if not events and not waits and not extra:
             parser.error("no retained events to export")
-        args.perfetto.write_text(json.dumps({"traceEvents": trace}) + "\n")
+        args.perfetto.write_text(json.dumps({"traceEvents": trace + extra}) + "\n")
 
 
 if __name__ == "__main__":

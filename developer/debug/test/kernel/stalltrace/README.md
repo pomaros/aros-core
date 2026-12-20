@@ -121,6 +121,36 @@ waits under "Woken and not yet run" and draws them.
   A bin gives destination CPU, inclusive lower edge in us and count.
   Positive bins double in width. The last starts at 2^30 us and is open.
 
+## GUI pipeline
+
+A GPUI program built with gpui_aros records its pipeline when started with
+`GPUI_AROS_TIMELINE=<file>`: input event (input.device time), park and wake
+of the run loop with the signals that woke it, dispatch, frame build, draw,
+and for the GPU renderer surface acquisition, submission, completion and
+presentation. The file names the GUI task's ID and uses this trace's clock
+on AArch64, so the analyzer can merge it.
+
+```
+StallTrace START
+(run the GUI with GPUI_AROS_TIMELINE=RAM:gui.txt and reproduce)
+StallTrace STOP >RAM:timeline.txt
+python3 analyze.py timeline.txt --gui gui.txt --perfetto trace.json
+```
+
+With a watchdog running, the watch report is the capture to analyze.
+
+The report gives, per input kind, the time from the input event to the
+first frame presented after its dispatch, and for the slowest events the
+time from the input to each stage: wake, dispatch, frame, draw, submit,
+present, GPU done. A dash marks a stage that did not happen; a wake before
+the input means the task was already awake. An input that changes nothing
+waits for the next frame drawn for another reason, so compare like kinds.
+In Perfetto, process 3 holds the GUI task's stages on the track of its ID
+and the GPU frames from submission to completion. GPU completion is the
+time wgpu saw it, at its next poll of the device. Several `--gui` files can
+be merged; `--gui` alone reports without a capture. Captures of versions 2
+and 3 are accepted.
+
 ## Timer contention
 
 ```
@@ -152,5 +182,6 @@ functions with simulated CPU IDs and a deterministic clock under ASan and
 UBSan. It checks cross-CPU wakes, cancellation, filtering, collisions,
 clock reversal, wrap, repeated capture during concurrent writes, text
 round-trip, truncated input and Perfetto export, the pending wakes of a
-pinned task offered to another CPU and their report. Guest tests must exercise
+pinned task offered to another CPU and their report, and a GUI timeline
+merged with a capture. Guest tests must exercise
 real scheduler transitions, timer workers and the command's build target.

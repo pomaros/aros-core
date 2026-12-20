@@ -201,4 +201,24 @@ with tempfile.TemporaryDirectory() as work:
         pass
     else:
         raise AssertionError("truncated capture accepted")
+    # A GUI pipeline timeline merged with the capture: one key press drawn
+    # by the GPU, then a mark the dying writer cut short.
+    capture.write_text(first + "StallTrace end\n")
+    timeline = tmp / "gui.txt"
+    timeline.write_text("gpui-timeline 1 clock=1 task=7 capacity=32768\nlost 0 2\n"
+                        "5 park 33\n20 wake 16\n15 input 7\n21 dispatch_begin 7\n23 dispatch_end 7\n"
+                        "24 frame_begin 0\n30 draw_begin 0\n31 acquired 1\n40 submitted 1\n"
+                        "41 present_begin 1\n42 draw_end 0\n43 frame_end 0\n60 gpu_done 1\n70 par")
+    merged = tmp / "merged.json"
+    report = subprocess.check_output([sys.executable, here / "analyze.py", capture, "--gui", timeline,
+                                      "--perfetto", merged], text=True)
+    assert "GUI task 7: 13 marks, 2 lost" in report, report
+    assert "rawkey     n=1  p50=26  p90=26  p99=26  max=26" in report, report
+    assert "       26  rawkey     at 15  5 6 9 15 25 26 45" in report, report
+    gui = [e for e in json.loads(merged.read_text())["traceEvents"] if e.get("pid") == 3 and e["ph"] == "X"]
+    assert sorted((e["name"], e["tid"], e["ts"], e["dur"]) for e in gui) == [
+        ("dispatch rawkey", 7, 21, 2), ("draw", 7, 30, 12), ("frame", 7, 24, 19),
+        ("frame 1", 0, 40, 20), ("parked", 7, 5, 15)], gui
+    alone = subprocess.check_output([sys.executable, here / "analyze.py", "--gui", timeline], text=True)
+    assert alone == report.split("CPU ")[0], alone
 print("StallTrace host PASS")
