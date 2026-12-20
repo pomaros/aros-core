@@ -29,6 +29,7 @@ POSIXCTESTFILES := \
         opendir \
         pipe \
         raise_siginfo \
+        readdir_batch \
         random_state_release \
         statfs \
         strptime \
@@ -57,7 +58,8 @@ POSIXCTESTFILES += \
          argv0_test1 argv0_test2
 
 POSIXCNIXTESTFILES := \
-         random_state_release_child argv0_slave argv0_test3  argv0_test4
+         random_state_release_child argv0_slave argv0_test3  argv0_test4 \
+         readdir_batch_nix
 
 CUNITPOSIXCTESTFILES := \
     cunit-crt-locale-posix \

@@ -6,16 +6,10 @@
 
 #include <aros/debug.h>
 
-#include <dos/dos.h>
-#include <proto/dos.h>
-
+#include <limits.h>
 #include <string.h>
 #include <errno.h>
 
-#include "__posixc_intbase.h"
-
-#include "__fdesc.h"
-#include "__upath.h"
 #include "__dirdesc.h"
 
 /*****************************************************************************
@@ -48,6 +42,21 @@
         of other fields will harm the portability of your programs.
 
     NOTES
+        Entries are read from the filesystem handler in batches of one
+        ExAll() packet (see __dirdesc.h), or one ExNext() packet each where
+        ExAll() does not serve. An entry created or deleted after opendir()
+        or rewinddir() may or may not be returned; every other entry is
+        returned once.
+
+        With POSIX paths the stream starts with "." and "..". d_type comes
+        from the handler's entry type; links are DT_LNK. d_ino is the same
+        for the same name in the same directory and never 0, but it is not
+        the st_ino of stat(). d_off is the telldir() value after the entry,
+        d_reclen the length of the name. Names longer than NAME_MAX are
+        cut. Nothing of stat() is kept: it asks the handler again. An entry
+        of the batch in hand costs no packet and no descriptor lookup, so a
+        descriptor closed under the stream gives EBADF only once the stream
+        needs the handler again.
 
     EXAMPLE
 
@@ -61,108 +70,26 @@
 
 ******************************************************************************/
 {
-    struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
-    int const max = MAXFILENAMELENGTH > NAME_MAX ? NAME_MAX : MAXFILENAMELENGTH;
-    fdesc *desc;
+    const char *name;
+    unsigned char type;
+    unsigned long long ino;
+    size_t len;
 
-    D(bug("readdir("));
-
-    if (!dir)
+    if (!__posixc_dir_read(dir, &name, &type, &ino))
     {
-        D(bug("null)=EFAULT\n"));
-        errno = EFAULT;
+        D(bug("[posixc] readdir(%p) = NULL, errno %d\n", dir, errno));
         return NULL;
     }
 
-    desc = __getfdesc(dir->fd);
-    if (!desc)
-    {
-        D(bug("fd=%d)=EBADF\n", (int)dir->fd));
-        errno = EBADF;
-        return NULL;
-    }
+    len = strnlen(name, NAME_MAX);
+    memcpy(dir->ent.d_name, name, len);
+    dir->ent.d_name[len] = '\0';
+    dir->ent.d_reclen = len;
+    dir->ent.d_type = type;
+    dir->ent.d_ino = ino;
+    dir->ent.d_off = dir->pos;
 
-    if (PosixCBase->doupath && dir->pos == 0)
-    {
-        dir->ent.d_type = DT_DIR;
-        dir->ent.d_name[0]='.';
-        dir->ent.d_name[1]='\0';
-        dir->ent.d_reclen = 1;
-    }
-    else
-    if (PosixCBase->doupath && dir->pos == 1)
-    {
-        dir->ent.d_type = DT_DIR;
-        dir->ent.d_name[0]='.';
-        dir->ent.d_name[1]='.';
-        dir->ent.d_name[2]='\0';
-        dir->ent.d_reclen = 2;
-    }
-    else
-    {
-        struct FileInfoBlock *fib = (struct FileInfoBlock *)dir->priv;
-
-        if (!ExNext(desc->fcb->handle, fib))
-        {
-            dir->pos--;
-            if (IoErr() != ERROR_NO_MORE_ENTRIES)
-            {
-                errno = __stdc_ioerr2errno(IoErr());
-                D(bug(") errno=%d\n", (int)errno));
-            }
-            D(else
-                bug("NO_MORE_ENTRIES)\n"));
-            return NULL;
-        }
-
-        CONST_STRPTR name = fib->fib_FileName;
-        while (TRUE)
-        {
-
-            if (PosixCBase->doupath && name[0] == '.')
-            {
-                if (name[1] == '.')
-                {
-                    if (name[2] == '\0')
-                        continue;
-                }
-                else
-                if (name[1] == '\0')
-                    continue;
-            }
-          
-            strncpy(dir->ent.d_name, name, max);
-            dir->ent.d_name[max] = '\0';    /* ensure NUL-termination */
-            dir->ent.d_reclen = strnlen(dir->ent.d_name, max);
-
-            switch (fib->fib_DirEntryType)
-            {
-            case ST_FILE:
-              dir->ent.d_type = DT_REG;
-              break;
-            case ST_ROOT:
-            case ST_USERDIR:
-              dir->ent.d_type = DT_DIR;
-              break;
-            case ST_SOFTLINK:
-            case ST_LINKFILE:
-            case ST_LINKDIR:
-              dir->ent.d_type = DT_LNK;
-              break;
-            case ST_PIPEFILE:
-              dir->ent.d_type = DT_FIFO;
-              break;
-            default:
-              dir->ent.d_type = DT_UNKNOWN;
-              break;
-            }
-            
-            break;
-        }
-    }
-   
-    D(bug("%s) d_type=%d\n", dir->ent.d_name, (int)dir->ent.d_type));
-    dir->pos++;
-    return &(dir->ent);
+    D(bug("[posixc] readdir(%p) = %s d_type=%d\n", dir, dir->ent.d_name,
+        (int)type));
+    return &dir->ent;
 }

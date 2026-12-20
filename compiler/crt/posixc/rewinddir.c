@@ -1,6 +1,8 @@
 /*
-    Copyright (C) 1995-2001, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
+
+#include "__dirdesc.h"
 
 /*****************************************************************************
 
@@ -16,10 +18,13 @@
 /*  FUNCTION
 
     INPUTS
+        dir - the directory stream
 
     RESULT
 
     NOTES
+        The next readdir() returns the first entry of the directory as it
+        is now, as after opendir().
 
     EXAMPLE
 
@@ -31,6 +36,5 @@
 
 ******************************************************************************/
 {
-    seekdir(dir, 0);
+    __posixc_dir_rewind(dir);
 }
-

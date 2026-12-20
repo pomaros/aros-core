@@ -9,6 +9,7 @@ POSIXC := \
     __exec \
     __at \
     __dl \
+    __dirdesc \
     __cwd_context \
     __cwd_runtime __cwd_runtime_call \
     __mman \

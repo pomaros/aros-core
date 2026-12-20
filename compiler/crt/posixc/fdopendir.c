@@ -50,7 +50,7 @@
 
     INTERNALS
         Mirrors opendir() but reuses the descriptor's lock; the FIB is
-        (re)examined so that readdir()'s ExNext() starts from the top.
+        (re)examined so that readdir() starts from the top.
 
 ******************************************************************************/
 {
@@ -94,8 +94,7 @@
     }
 
     dir->fd = fd;
-    dir->pos = 0;
-    dir->ent.d_name[NAME_MAX] = '\0';
+    __posixc_dir_init(dir);
 
     D(bug("[posixc] %s(%d) = %p\n", __func__, fd, dir));
     return dir;

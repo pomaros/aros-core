@@ -55,6 +55,8 @@
         return -1;
     }
 
+    /* The handler forgets a scan before the lock goes */
+    __posixc_dir_release(dir);
     result = close(dir->fd);
 
     FreeDosObject(DOS_FIB, dir->priv);

@@ -1,10 +1,7 @@
 /*
-    Copyright (C) 1995-2012, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 */
 
-#include <dos/dos.h>
-#include <proto/dos.h>
-#include "__fdesc.h"
 #include "__dirdesc.h"
 
 /*****************************************************************************
@@ -22,10 +19,17 @@
 /*  FUNCTION
 
     INPUTS
+        dir    - the directory stream
+        offset - a value telldir() returned for this stream
 
     RESULT
 
     NOTES
+        The next readdir() returns the entry that followed when telldir()
+        gave offset, as long as the directory has not changed. A position
+        inside the batch the stream holds costs no packet, a later one is
+        reached by reading on, an earlier one by reading again from the
+        first entry.
 
     EXAMPLE
 
@@ -37,21 +41,5 @@
 
 ******************************************************************************/
 {
-    int pos = offset;
-    fdesc *desc = __getfdesc(dir->fd);
-    if (!desc)
-        return;
-
-    if (!Examine(desc->fcb->handle, dir->priv))
-        return;
-
-    if (offset > 1)
-        for
-        (
-            pos = 2;
-            (pos <= offset) && ExNext(desc->fcb->handle, dir->priv);
-            pos++
-        );
-    dir->pos = pos;
+    __posixc_dir_seek(dir, offset);
 }
-

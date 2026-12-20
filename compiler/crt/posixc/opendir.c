@@ -147,8 +147,7 @@
     __setfdesc(fd, desc);
 
     dir->fd = fd;
-    dir->pos = 0;
-    dir->ent.d_name[NAME_MAX] = '\0';
+    __posixc_dir_init(dir);
 
     D(bug("opendir(%s) fd=%d\n", name, fd));
     return dir;
