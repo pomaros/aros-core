@@ -7,7 +7,8 @@ python3 developer/debug/test/crt/fcb_lifetime_host/run.py --tsan --output /tmp/f
 
 The output directory must not exist. The runner compiles actual production C
 bodies for fcb retain/hold/release, final record metadata release, read, write,
-close, dup, dup2, closedir, fstat, fstat64, fsync, lseek, lseek64, ftruncate and ftruncate64 (including their shared resize body).
+close, dup, dup2, closedir, fstat, fstat64, fsync, fdatasync, lseek, lseek64, ftruncate and ftruncate64 (including their shared resize body).
+The fixture uses regular handles without signal membership or pidfds.
 The recursive descriptor table, DOS I/O, registry
 allocation and process record-lock removal are modeled boundaries. Final record
 metadata release executes its actual function with a modeled metadata disposer.

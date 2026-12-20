@@ -66,6 +66,8 @@ parts = {
     'WRITE': syscall('write', 'static ssize_t ar_write(int fd,const void *buf,size_t count)'),
     'FSTAT': syscall('fstat', 'static int ar_fstat(int fd,struct stat *sb)'),
     'FSTAT64': syscall('fstat64', 'static int ar_fstat64(int fd,struct stat64 *sb)'),
+    'FDATASYNC': block(read('fsync.c'), 'int fdatasync(').replace(
+        'int fdatasync(', 'static int ar_fdatasync(').replace('fsync(', 'ar_fsync('),
     'FSYNC': syscall('fsync', 'static int ar_fsync(int fd)'),
     'LSEEK': syscall('lseek', 'static off_t ar_lseek(int fd,off_t offset,int whence)').replace('filedes', 'fd'),
     'LSEEK64': syscall('lseek64', 'static int64_t ar_lseek64(int fd,int64_t offset,int whence)').replace('filedes', 'fd').replace('__off64_t', 'int64_t'),
@@ -116,6 +118,8 @@ controls.update({
         '        if (!Flush(file->handle))\n            goto error;',
         '        (void)Flush(file->handle);'),
         '(file->privflags&_FCB_FLUSHONREAD) && seek_calls==old_seeks'),
+    'fdatasync-error-lost': ('return ar_fsync(fd);', '(void)ar_fsync(fd); return 0;',
+                             'fdatasync reports flush failure'),
     'sync-release-lost': (parts['FSYNC'], parts['FSYNC'].replace(
         '    __releasefcb(file);', '    /* lost sync reference */'),
         'Assertion failed: (atomic_load(&handle_closes[11])==1 && atomic_load(&block_frees)==1)'),
@@ -173,7 +177,7 @@ result = {
     'inputs': {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
                for path in [*inputs, here / 'host.c', Path(__file__)]},
     'scope': ('Actual fcb retain/hold/release, record metadata final release, read, write, '
-              'close, dup, dup2, closedir, metadata/sync/seek and shared resize bodies. Modeled recursive descriptor table '
+              'close, dup, dup2, closedir, metadata/fsync/fdatasync/seek and shared resize bodies. Modeled recursive descriptor table '
               'and DOS/file registry boundary. Concurrent close/reuse before native I/O, '
               'error preservation, overflow and duplicate rollback. No whole fd/cwd '
               'namespace, other local file operations, guest or filesystem acceptance.'),

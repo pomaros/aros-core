@@ -44,6 +44,17 @@ static struct __fd_namespace namespace_boundary;
 static struct __fd_namespace *__fd_space(struct PosixCIntBase *base) {
     (void)base;return &namespace_boundary;
 }
+/* No signal membership or pidfds in the regular-file fixture. Fail if
+ * either subsystem is entered unexpectedly. */
+struct __fcb_pidfd { void *children; };
+static void __posixc_children_drop(void *children) { (void)children; abort(); }
+#define __posixc_sig_due() 0
+#define __posixc_sig_member() 0
+#define __posixc_sig_restart() 0
+#define __posixc_sig_deliver() abort()
+#define __fcb_blocks(file) (abort(), 0)
+#define __posixc_io_wait(fd, events, flags) (abort(), -1)
+#define __POSIXC_SIG_NORESTART 1
 /* FCB_TYPES */
 /* FDESC_TYPES */
 static _Thread_local int metadata_pause, metadata_cleanup, metadata_file_depth;
@@ -86,6 +97,10 @@ static int __getfdslot(int fd) {
     if(fail_slot || fd<0 || fd>=SLOTS){errno=ENOMEM;return -1;}
     if(table[fd])assert(!ar_close(fd));
     return fd;
+}
+static int __getfdslot_from(int fd, int start, BOOL held) {
+    assert(!start && !held);
+    return __getfdslot(fd);
 }
 static void __posixc_reclock_close(fdesc *d) {
     assert(!table_depth && d && d->fcb);
@@ -183,6 +198,7 @@ static void *__getfdhooks(int fd, APTR *data) {
     return fd == 15 ? (void *)1 : NULL;
 }
 /* FSYNC */
+/* FDATASYNC */
 #define OFFSET_BEGINNING -1
 #define OFFSET_CURRENT 0
 #define OFFSET_END 1
@@ -272,7 +288,17 @@ struct metadata_attempt { int operation,error; int64_t result; fcb *file; };
 static void *run_metadata(void *data) {
     struct metadata_attempt *a=data;struct stat sb;struct stat64 wide;
     metadata_pause=metadata_cleanup=1;metadata_original=a->file;
-    a->result=a->operation==0?ar_fstat(5,&sb):a->operation==1?ar_fstat64(5,&wide):a->operation==2?ar_fsync(5):a->operation==3?ar_lseek(5,123,SEEK_SET):a->operation==4?ar_lseek64(5,INT64_C(0x100000007),SEEK_SET):a->operation==5?ar_ftruncate(5,8):ar_ftruncate64(5,8);
+    switch (a->operation) {
+    case 0: a->result = ar_fstat(5, &sb); break;
+    case 1: a->result = ar_fstat64(5, &wide); break;
+    case 2: a->result = ar_fsync(5); break;
+    case 3: a->result = ar_lseek(5, 123, SEEK_SET); break;
+    case 4: a->result = ar_lseek64(5, INT64_C(0x100000007), SEEK_SET); break;
+    case 5: a->result = ar_ftruncate(5, 8); break;
+    case 6: a->result = ar_ftruncate64(5, 8); break;
+    case 7: a->result = ar_fdatasync(5); break;
+    default: abort();
+    }
     a->error=errno;
     if(!a->result && a->operation<2)assert((a->operation?wide.identity:sb.identity)==11);
     return NULL;
@@ -297,7 +323,7 @@ int main(void) {
         assert(atomic_load(&handle_closes[11])==1&&atomic_load(&block_frees)==1&&atomic_load(&record_puts)==1);
         assert(!ar_close(5));assert(atomic_load(&handle_closes[22])==1&&atomic_load(&record_closes)==2);
     }
-    for(int operation=0;operation<7;operation++)for(int failed=0;failed<2;failed++) {
+    for(int operation=0;operation<8;operation++)for(int failed=0;failed<2;failed++) {
         reset_counts();fcb *admitted=install(5,11,0);io_waiting=io_proceed=0;io_fail=failed;
         metadata_ports[11].handle=11;metadata_handles[11].fh_Type=&metadata_ports[11];
         struct metadata_attempt a={.operation=operation,.file=admitted};pthread_t thread;
@@ -309,6 +335,8 @@ int main(void) {
         install(5,22,0);io_proceed=1;
         assert(!pthread_cond_broadcast(&io_changed));assert(!pthread_mutex_unlock(&io_gate));
         assert(!pthread_join(thread,NULL));
+        if (operation == 7 && failed)
+            assert(a.result == -1 && "fdatasync reports flush failure");
         assert(a.result==(failed?-1:operation<3?0:operation==3?123:operation==4?INT64_C(0x100000007):0));if(failed)assert(a.error==EIO);
         assert(atomic_load(&handle_closes[11])==1 && atomic_load(&block_frees)==1);
         assert(!ar_close(5));
@@ -327,6 +355,7 @@ int main(void) {
     assert(ar_ftruncate64(5,1)==-1&&errno==EOVERFLOW);
     assert(ar_fstat(-1,&sb)==-1&&errno==EBADF);
     assert(ar_fstat64(-1,&wide)==-1&&errno==EBADF);
+    assert(ar_fdatasync(-1)==-1&&errno==EBADF);
     assert(ar_fsync(-1)==-1&&errno==EBADF);
     assert(ar_fsync(15)==-1&&errno==EINVAL);
     assert(ar_lseek64(19, 7, SEEK_END) == INT64_C(0x100000007));
