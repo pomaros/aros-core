@@ -88,8 +88,24 @@ static struct PosixCIntBase *open_bases(void)
     return PosixCBase;
 }
 
+/* The launcher Process runs on the caller's standard streams: CreateNewProc()
+   gives them to it and __exec_do() puts them back after the program. They
+   are borrowed. The caller keeps them open only until the report; then it
+   may close them, or they are handles of descriptors this Task copied from
+   the caller, and closing the posixc instance below closes them when it
+   drops the last reference. A Process stream must name a live handle: the
+   stdcio close hook writes the saved buffering mode back into the handle it
+   finds in pr_CIS and pr_COS, and so wrote into freed memory that another
+   Task's DOS packet had reused. So the launcher lets go of its streams
+   before it closes its bases. */
 static void close_bases(struct PosixCIntBase *PosixCBase)
 {
+    struct Process *me = (struct Process *)FindTask(NULL);
+
+    SelectInput(BNULL);
+    SelectOutput(BNULL);
+    me->pr_CES = BNULL;
+
     CloseLibrary((struct Library *)PosixCBase->PosixCBase.StdCIOBase);
     CloseLibrary((struct Library *)PosixCBase->PosixCBase.StdCBase);
     CloseLibrary((struct Library *)PosixCBase);

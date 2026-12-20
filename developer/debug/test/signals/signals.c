@@ -30,6 +30,15 @@
     Each case prints "[SIG] PASS name" or "[SIG] FAIL name: why"; a case
     that cannot run on this system prints "[SIG] SKIP name: why". The last
     line is "[SIG] result=PASS|FAIL pass=N fail=N skip=N".
+
+    Two stress modes run alone, for races that a single pass rarely meets.
+    "SignalTest rounds N" runs N spawn/kill rounds. "SignalTest orphans N"
+    runs N times a killed child whose grandchild ends after it, as the last
+    holder of the pipes on its descriptors 0 and 1, with spawn/kill rounds
+    meanwhile. Each prints a "[SIG] ... done" line and returns 0 when every
+    round went well, else 10. With the mungwall kernel argument, "orphans
+    40" crashed or hung 6 boots in 10 while posix_spawn()'s launcher wrote
+    into a freed handle at its exit.
 */
 
 #include <proto/exec.h>
@@ -1040,6 +1049,29 @@ static int one_round(void)
     return WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM;
 }
 
+/* A child that started a grandchild and is killed: the grandchild keeps
+   the pipes on its descriptors 0 and 1 and ends after it, as the last
+   holder of those handles. While it runs, spawn/kill rounds keep DOS
+   packets in flight. 1 if all went well. */
+static int orphan_round(void)
+{
+    struct child c;
+    int status, i, ok = 0;
+
+    if (spawn_mode(&c, "waitpid") || !await_ready(&c))
+        return 0;
+    kill(c.pid, SIGKILL);
+    if (!reap_within(c.pid, &status, 1000))
+    {
+        dispose(&c);
+        return 0;
+    }
+    finish(&c);
+    for (i = 0; i < 4; i++)
+        ok += one_round();
+    return ok == 4;
+}
+
 static void case_rounds(void)
 {
     const char *name = "200 spawn/kill rounds leave descriptors and memory flat";
@@ -1082,6 +1114,39 @@ int main(int argc, char **argv)
     self = argv[0];
     if (argc >= 3 && !strcmp(argv[1], "child"))
         return child_main(argv[2]);
+    if (argc >= 3 && !strcmp(argv[1], "rounds"))
+    {
+        int n = atoi(argv[2]), ok = 0;
+
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        signal(SIGPIPE, SIG_IGN);
+        for (i = 0; i < n; i++)
+        {
+            ok += one_round();
+            if ((i + 1) % 100 == 0)
+                printf("[SIG] rounds %d/%d ok %d\n", i + 1, n, ok);
+        }
+        printf("[SIG] rounds done %d/%d ok %d\n", n, n, ok);
+        return ok == n ? 0 : 10;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "orphans"))
+    {
+        int n = atoi(argv[2]), ok = 0, tail = 0;
+
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        signal(SIGPIPE, SIG_IGN);
+        for (i = 0; i < n; i++)
+        {
+            ok += orphan_round();
+            if ((i + 1) % 25 == 0)
+                printf("[SIG] orphans %d/%d ok %d\n", i + 1, n, ok);
+        }
+        /* rounds while the last grandchildren end */
+        for (i = 0; i < 40; i++)
+            tail += one_round();
+        printf("[SIG] orphans done %d/%d ok %d, tail %d/40\n", n, n, ok, tail);
+        return ok == n && tail == 40 ? 0 : 10;
+    }
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
