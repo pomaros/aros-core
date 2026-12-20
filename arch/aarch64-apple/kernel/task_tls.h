@@ -80,6 +80,28 @@ static inline int AROSAppleTaskResumeCPU(const struct ExceptionContext *context)
         AROS_TASK_RESUME_CPU_SHIFT) - 1;
 }
 
+/*
+ * A task exception runs on the task's own stack, below the context it
+ * interrupted, and returns to that context (kernel_cpu.c). When that context
+ * names a CPU, the task stays on it until the exception has returned: every
+ * context saved meanwhile names it too, even one saved at a system call.
+ * The CPU is held as index + 1 in bits 16-23 of the kernel-owned flags.
+ */
+#define AROS_TASK_EXCEPT_CPU_SHIFT 16
+#define AROS_TASK_EXCEPT_CPU_MASK UINT32_C(0x00ff0000)
+static inline void AROSAppleTaskExceptCPUSet(struct ExceptionContext *context,
+    int cpu)
+{
+    context->Flags = (context->Flags & ~AROS_TASK_EXCEPT_CPU_MASK) |
+        ((uint32_t)(cpu + 1) << AROS_TASK_EXCEPT_CPU_SHIFT);
+}
+/* -1 when no exception holds the task on a CPU. */
+static inline int AROSAppleTaskExceptCPU(const struct ExceptionContext *context)
+{
+    return (int)((context->Flags & AROS_TASK_EXCEPT_CPU_MASK) >>
+        AROS_TASK_EXCEPT_CPU_SHIFT) - 1;
+}
+
 static inline void AROSAppleTaskTLSInit(struct ExceptionContext *context)
 {
     ((struct AROSAppleTaskContext *)context)->tls_anchor = 0;

@@ -18,9 +18,10 @@
     posixc and pthread includes the wake signal, and the wait first lets go
     of what it holds (I/O requests, retained descriptors, signal bits,
     waiter nodes) before it delivers; read() and write() deliver on entry
-    too. Exec task exceptions are not used: tc_ExceptCode is never called by
-    the aarch64-apple kernel and is called in kernel mode by aarch64-native,
-    so a thread that never reaches a delivery point (a compute loop, a wait
+    too. Exec task exceptions are not used: they interrupt the thread
+    anywhere, inside a library call or holding its locks, and aarch64-native
+    calls tc_ExceptCode in kernel mode; so a thread that never reaches a
+    delivery point (a compute loop, a wait
     in another library) takes its signal when it next gets to one. The end
     of the program is one (stdc's program end calls the provider's
     sp_Deliver before the exit functions): a program whose wait in another

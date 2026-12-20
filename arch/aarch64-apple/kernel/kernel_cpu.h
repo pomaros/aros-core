@@ -82,6 +82,11 @@ _Static_assert(sizeof(struct AROSAppleSIMDContext) ==
 struct Task;
 /* Copy the frame into the task's saved context; 0 when it has none. */
 int cpu_SaveContext(regs_t *regs, struct Task *task);
+/* The task's exception has returned (svc #TASK_EXCEPTION_RETURN_SVC, the
+ * frame in x0): put the context it ran over back in place of the call's
+ * frame. 0 refuses a frame that is not the task's. */
+#define TASK_EXCEPTION_RETURN_SVC 0xa508
+int cpu_TaskExceptionReturn(regs_t *regs);
 uint64_t cpu_RequiredCurrentTaskMasks(void);
 void cpu_ApplyTaskMasks(uint64_t *spsr, int nesting);
 void cpu_ApplyCurrentTaskMasks(uint64_t *spsr);

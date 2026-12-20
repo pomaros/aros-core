@@ -12,6 +12,7 @@
 #include <exec/execbase.h>
 #include <exec/tasks.h>
 #include <hardware/intbits.h>
+#include <proto/exec.h>
 #include <aros/aarch64/cpucontext.h>
 
 #include "kernel_cpu.h"
@@ -146,7 +147,12 @@ int cpu_SaveContext(regs_t *regs, struct Task *task)
     context->cpsr = (uint32_t)regs->spsr;
     context->Flags |= ECF_FPU;
 #if defined(__AROSEXEC_SMP__)
-    AROSAppleTaskResumeCPUSet(context, frame_resumes_here(regs) ? GetCPUNumber() : -1);
+    /* An exception that runs over a context naming a CPU holds the task
+     * there until it returns (task_exception_enter). */
+    if (AROSAppleTaskExceptCPU(context) >= 0)
+        AROSAppleTaskResumeCPUSet(context, AROSAppleTaskExceptCPU(context));
+    else
+        AROSAppleTaskResumeCPUSet(context, frame_resumes_here(regs) ? GetCPUNumber() : -1);
 #endif
     for (index = 0; index < 66; ++index)
         ((volatile uint64_t *)context->fpuContext)[index] = regs->simd[index];
@@ -476,6 +482,156 @@ int cpu_IdleInterrupted(regs_t *regs)
     return refused ? 0 : 1;
 }
 
+/*
+ * Task exceptions.
+ *
+ * Signal() raises a task's exception (TF_EXCEPT) when a signal in its
+ * tc_SigExcept arrives, and the handler in tc_ExceptCode must then run in
+ * the task, as the task, before the task goes on with what it was doing.
+ * The dispatcher sees the flag when it is about to resume the task. It
+ * copies the context it would resume to the task's stack, below that
+ * context's stack pointer, and resumes the task in task_exception_entry()
+ * instead: in the task's mode, with its own TLS and masks, and the copy as
+ * argument. There Exec's Exception() calls the handlers; the handler may do
+ * whatever the task may do, wait included, and need not return (pthread
+ * parks a worker in one for good). Once it has returned the task asks, with
+ * a system call, to resume the copy, which cpu_TaskExceptionReturn() checks
+ * and puts back in place of the call's own frame.
+ *
+ * A context saved inside an access to a CPU's Exec state resumes on that
+ * CPU only (task_tls.h). An exception over such a context holds the task
+ * on that CPU until the copy is resumed; one over a context saved at a
+ * system call lets it go anywhere. Restricted threads run no Exec code and
+ * take no exception here.
+ */
+struct AROSAppleTaskExceptionFrame {
+    uint64_t x[31];
+    uint64_t sp;
+    uint64_t pc;
+    uint64_t spsr;
+    uint64_t simd[66];
+    /* The frame's address, the task and TASK_EXCEPTION_MAGIC, combined */
+    uint64_t check;
+    /* The task's exception hold before this one (AROS_TASK_EXCEPT_CPU_MASK) */
+    uint32_t hold;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct AROSAppleTaskExceptionFrame) % 16 == 0,
+    "task exception frame keeps the stack aligned");
+
+#define TASK_EXCEPTION_MAGIC UINT64_C(0x7a5ce7ce97105e00)
+/* Left untouched below the interrupted stack pointer */
+#define TASK_EXCEPTION_GAP UINT64_C(128)
+/* What must be left below the frame for the handler; with less the
+ * exception waits for the stack to unwind */
+#define TASK_EXCEPTION_STACK_MIN UINT64_C(4096)
+
+static uint64_t task_exception_check(uint64_t frame, struct Task *task)
+{
+    return TASK_EXCEPTION_MAGIC ^ frame ^ (uint64_t)(uintptr_t)task;
+}
+
+/* Runs in the task, as the task: never in kernel context. */
+static void __attribute__((noreturn, used))
+task_exception_entry(struct AROSAppleTaskExceptionFrame *frame)
+{
+    /* Exception() is entered with interrupts off, and leaves them so */
+    Disable();
+    Exception();
+    Enable();
+    for (;;) {
+        register uint64_t x0 __asm__("x0") = (uint64_t)(uintptr_t)frame;
+
+        __asm__ volatile("svc %1" : "+r"(x0) :
+            "i"(TASK_EXCEPTION_RETURN_SVC) : "memory", "cc");
+        /* Refused: there is no context to go back to */
+        bug("[KRN] task %p: exception frame %p refused\n",
+            FindTask(NULL), frame);
+        Wait(0);
+    }
+}
+
+/* cpu_Dispatch: resume the task in its exception handler first */
+static void task_exception_enter(regs_t *regs, struct Task *task,
+    struct ExceptionContext *context)
+{
+    struct AROSAppleTaskExceptionFrame *frame;
+    uint64_t sp = (regs->sp - TASK_EXCEPTION_GAP -
+        sizeof(struct AROSAppleTaskExceptionFrame)) & ~UINT64_C(15);
+    uint32_t index;
+
+    if (sp >= regs->sp || task->tc_SPLower == NULL ||
+        sp < (uint64_t)(uintptr_t)task->tc_SPLower + TASK_EXCEPTION_STACK_MIN)
+        return;
+    frame = (struct AROSAppleTaskExceptionFrame *)(uintptr_t)sp;
+    for (index = 0; index < 31; ++index)
+        frame->x[index] = regs->x[index];
+    frame->sp = regs->sp;
+    frame->pc = regs->elr;
+    frame->spsr = regs->spsr & TASK_SPSR_ALLOWED;
+    for (index = 0; index < 66; ++index)
+        frame->simd[index] = regs->simd[index];
+    frame->check = task_exception_check(sp, task);
+    frame->hold = context->Flags & AROS_TASK_EXCEPT_CPU_MASK;
+    frame->reserved = 0;
+#if defined(__AROSEXEC_SMP__)
+    /* The dispatcher honoured the CPU the context names: this one */
+    if (AROSAppleTaskResumeCPU(context) >= 0)
+        AROSAppleTaskExceptCPUSet(context, AROSAppleTaskResumeCPU(context));
+#endif
+    /*
+     * Exception() takes every raised signal, whenever it was raised: a
+     * Signal() from another CPU that sets the flag again before then is
+     * served by this call, one after it by the next dispatch.
+     */
+    __atomic_fetch_and(&task->tc_Flags, (UBYTE)~TF_EXCEPT, __ATOMIC_ACQ_REL);
+    regs->x[0] = sp;
+    regs->x[29] = 0;
+    regs->x[30] = 0;
+    regs->sp = sp;
+    regs->elr = (uint64_t)(uintptr_t)task_exception_entry;
+    task->tc_SPReg = (APTR)(uintptr_t)sp;
+}
+
+int cpu_TaskExceptionReturn(regs_t *regs)
+{
+    struct Task *task = SysBase != NULL ? GET_THIS_TASK : NULL;
+    struct ExceptionContext *context = task_context(task);
+    struct AROSAppleTaskExceptionFrame *frame;
+    uint64_t sp = regs->x[0];
+    uint32_t index;
+
+    if (context == NULL || AROSAppleTaskExecution(context)->root ||
+        (sp & UINT64_C(15)) != 0 || sp < regs->sp ||
+        sp < (uint64_t)(uintptr_t)task->tc_SPLower ||
+        sp + sizeof(*frame) > (uint64_t)(uintptr_t)task->tc_SPUpper)
+        return 0;
+    frame = (struct AROSAppleTaskExceptionFrame *)(uintptr_t)sp;
+    if (frame->check != task_exception_check(sp, task) ||
+        frame->sp <= sp || frame->sp > (uint64_t)(uintptr_t)task->tc_SPUpper)
+        return 0;
+#if defined(__AROSEXEC_SMP__)
+    if (AROSAppleTaskExceptCPU(context) >= 0 &&
+        AROSAppleTaskExceptCPU(context) != GetCPUNumber())
+        bug("[KRN] task %p: exception held on CPU %d returns on CPU %d\n",
+            task, AROSAppleTaskExceptCPU(context), GetCPUNumber());
+#endif
+    frame->check = 0;
+    context->Flags = (context->Flags & ~AROS_TASK_EXCEPT_CPU_MASK) |
+        (frame->hold & AROS_TASK_EXCEPT_CPU_MASK);
+    for (index = 0; index < 31; ++index)
+        regs->x[index] = frame->x[index];
+    regs->sp = frame->sp;
+    regs->elr = frame->pc;
+    regs->spsr = frame->spsr & TASK_SPSR_ALLOWED;
+    for (index = 0; index < 66; ++index)
+        regs->simd[index] = frame->simd[index];
+    /* Interrupts as the task's nesting says now, back where it was */
+    cpu_ApplyCurrentTaskMasks(&regs->spsr);
+    task->tc_SPReg = (APTR)(uintptr_t)regs->sp;
+    return 1;
+}
+
 void cpu_Dispatch(regs_t *regs)
 {
     struct ExceptionContext *context;
@@ -572,6 +728,9 @@ dispatch_again:
     }
     AROSAppleRestrictedDebugArm(regs,
         AROSAppleTaskExecution(context)->root ? AROSAppleTaskExecution(context)->domain : NULL);
+    /* A raised exception runs before the task goes on */
+    if ((task->tc_Flags & TF_EXCEPT) && !AROSAppleTaskExecution(context)->root)
+        task_exception_enter(regs, task, context);
 #if defined(__AROSEXEC_SMP__)
     AROSAppleDispatchTransition(0);
 #endif

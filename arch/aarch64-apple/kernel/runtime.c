@@ -549,6 +549,11 @@ static int runtime_handle_exception(struct AROSAppleRuntimeFrame *frame)
         frame->elr = AROSAppleRuntimeLocal()->return_pc;
         frame->spsr = SPSR_EL1H_MASKED;
         return 1;
+    case TASK_EXCEPTION_RETURN_SVC:
+        /* A task's exception handler has returned (kernel_cpu.c) */
+        if (!from_el0 || !cpu_TaskExceptionReturn(frame))
+            break;
+        return 1;
     case AROS_APPLE_RUNTIME_SVC_JIT_WRITE:
         frame->x[0] = AROSAppleJitSetWritable(
             SysBase != NULL ? GET_THIS_TASK : NULL, frame->x[0] != 0);

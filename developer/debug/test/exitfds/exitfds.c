@@ -22,7 +22,8 @@
       the master. The program on the slave must read end of file.
     The worker blocks in read(), in fread() (buffered DOS I/O), in poll()
     or in fcntl(F_SETLKW) or flock() for a lock the driver holds, as the
-    case name says. Once a lock case's child has ended, its file must also
+    case name says; in lock-spin it does not block at all but computes,
+    still running on its CPU when the program ends. Once a lock case's child has ended, its file must also
     be closed: the driver can delete it. The observer and the
     program on the slave write what they saw to a file in T:.
 
@@ -98,7 +99,7 @@ static int get_result(const char *file, char *line, size_t size, int ms)
 
 struct work
 {
-    const char *how;    /* read, fread, poll, lockwait, flock */
+    const char *how;    /* read, fread, poll, lockwait, flock, spin */
     int fd;
     int lockfd;
     volatile int ready;
@@ -129,6 +130,15 @@ static void *worker(void *arg)
             flock(w->lockfd, LOCK_EX);
             printf("[XFD] child: flock returned\n");
             return NULL;
+        }
+        if (!strcmp(w->how, "spin"))
+        {
+            /* no call at all, so no cancellation or delivery point */
+            static volatile unsigned long spins;
+
+            w->ready = 1;
+            for (;;)
+                spins++;
         }
     }
     w->ready = 1;
@@ -422,6 +432,7 @@ int main(int argc, char **argv)
     case_lock("wait");
     case_lock("fread");
     case_lock("flock");
+    case_lock("spin");
     case_pty("read");
     case_pty("fread");
     printf("[XFD] result=%s pass=%d fail=%d\n", failed ? "FAIL" : "PASS", passed, failed);

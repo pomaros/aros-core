@@ -392,8 +392,15 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
          * about to, and the task cannot wait again without seeing them;
          * there is nothing to add, and nothing to send. Without this a
          * task that many CPUs signal keeps its own CPU in the IPI handler.
+         *
+         * Not for bits that raise an exception: one can be pending since
+         * before it was made an exception bit (another task stores
+         * tc_SigExcept and then signals the bit, as pthread does to park
+         * a worker whose cancel signal it ignored), and then nobody has
+         * raised it. Only the task's CPU can raise it, so it is sent.
          */
-        if (signalSet && ((pending & signalSet) == signalSet))
+        if (signalSet && ((pending & signalSet) == signalSet) &&
+            !(signalSet & task->tc_SigExcept))
         {
             Enable();
             return;
