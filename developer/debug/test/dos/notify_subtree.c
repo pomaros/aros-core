@@ -39,6 +39,66 @@ static int put(const char *path, LONG mode)
 #define REQUIRE(x) do { if (!(x)) { Printf("SUBTREE FAIL line %ld error %ld\n", \
     (LONG)__LINE__, IoErr()); goto done; } } while (0)
 
+/* Two disjoint parents each need a delivery. Check the classic directory
+ * contract and the relative path on each side of a recursive watch. */
+static int delivered(struct MsgPort *port, struct NotifyRequest *req,
+    int recursive, const char *name)
+{
+    struct Message *msg = receive(port);
+    if (!msg) return 0;
+    int ok = recursive ? matches(msg, req, name) :
+        msg->mn_Length >= sizeof(struct NotifyMessage) &&
+        ((struct NotifyMessage *)msg)->nm_NReq == req;
+    ReplyMsg(msg);
+    return ok;
+}
+
+static int move_between(char *left, char *right, int recursive)
+{
+    char *dirs[] = { left, right };
+    char path[2][256], result[256];
+    const char *names[] = { "before", "after" };
+    struct NotifyRequest req[2] = {0};
+    struct MsgPort *ports[2] = {0};
+    BPTR lock = BNULL;
+    int active = 0, location = -1, rc = RETURN_FAIL;
+    for (int i = 0; i < 2; ++i) {
+        strcpy(path[i], dirs[i]);
+        REQUIRE(AddPart(path[i], names[i], sizeof(path[i])));
+    }
+    REQUIRE((lock = CreateDir(path[0])));
+    location = 0;
+    UnLock(lock);
+    lock = Lock(path[0], SHARED_LOCK);
+    REQUIRE(lock);
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE((ports[i] = CreateMsgPort()));
+        req[i].nr_Name = (STRPTR)dirs[i];
+        req[i].nr_Flags = NRF_SEND_MESSAGE | NRF_WAIT_REPLY |
+            (recursive ? NRF_SUBTREE : 0);
+        req[i].nr_stuff.nr_Msg.nr_Port = ports[i];
+        REQUIRE(StartNotify(&req[i]));
+        ++active;
+        REQUIRE(!recursive || (req[i].nr_Flags & NRF_SUBTREE_ACTIVE));
+    }
+    REQUIRE(Rename(path[0], path[1]));
+    location = 1;
+    for (int i = 0; i < 2; ++i)
+        REQUIRE(delivered(ports[i], &req[i], recursive, names[i]));
+    REQUIRE(NameFromLock(lock, result, sizeof(result)));
+    const char *suffix = "notify-test/new/after";
+    REQUIRE(strlen(result) >= strlen(suffix) &&
+        !strcmp(result + strlen(result) - strlen(suffix), suffix));
+    rc = RETURN_OK;
+done:
+    while (active) EndNotify(&req[--active]);
+    for (int i = 0; i < 2; ++i)
+        if (ports[i]) DeleteMsgPort(ports[i]);
+    if (lock) UnLock(lock);
+    if (location >= 0 && !DeleteFile(path[location])) rc = RETURN_FAIL;
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     struct NotifyRequest req = {0};
@@ -98,6 +158,16 @@ int main(int argc, char **argv)
     REQUIRE(put(path, MODE_OLDFILE));
     msg = receive(port);
     REQUIRE(matches(msg, &req, "new/leaf"));
+    ReplyMsg(msg);
+    msg = NULL;
+    EndNotify(&req);
+    active = 0;
+    REQUIRE((root = CreateDir(child)));
+    UnLock(root);
+    created = 3;
+    REQUIRE(move_between(child, renamed, 0) == RETURN_OK);
+    REQUIRE(move_between(child, renamed, 1) == RETURN_OK);
+    Printf("MOVE PASS\n");
     rc = RETURN_OK;
 done:
     if (msg) ReplyMsg(msg);
@@ -106,7 +176,8 @@ done:
     if (lock) UnLock(lock);
     if (have_file && !DeleteFile(path)) rc = RETURN_FAIL;
     if (created) {
-        if (created == 2 && !DeleteFile(moved ? renamed : child)) rc = RETURN_FAIL;
+        if (created == 3 && !DeleteFile(child)) rc = RETURN_FAIL;
+        if (created >= 2 && !DeleteFile(moved ? renamed : child)) rc = RETURN_FAIL;
         if (!DeleteFile(tree)) rc = RETURN_FAIL;
     }
     if (rc == RETURN_OK) Printf("SUBTREE PASS\n");
