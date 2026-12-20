@@ -411,9 +411,6 @@ static int memory_work_proof(struct timerequest *timer)
 
 static int boot_timeslice_proof(struct timerequest *timer)
 {
-#if defined(AROS_VM_GUEST) && AROS_VM_GUEST
-    (void)timer; return 1;
-#else
     /* Reuse the torn-down worker slots, pinning both to the BSP. They do
      * not voluntarily yield while computing; one long timer request leaves
      * timeslicing to the scheduler heartbeat, not our observation loop. */
@@ -472,7 +469,6 @@ static int boot_timeslice_proof(struct timerequest *timer)
         pause_sample(timer);
     } while(AROSAppleSMPTimeUS()<deadline);
     return 0;
-#endif
 }
 
 

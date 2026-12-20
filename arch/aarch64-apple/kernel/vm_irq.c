@@ -8,6 +8,7 @@
 #include "cpu_monitor.h"
 #if defined(__AROSEXEC_SMP__)
 #include "smp.h"
+#include "platform_smp.h"
 #endif
 #include <aros/apple/runtime.h>
 #include "kernel_cpu.h"
@@ -188,6 +189,34 @@ int AROSVMKernelTimerInitialize(const void *blob, size_t size, struct KernelBase
     return 1;
 }
 
+#if defined(__AROSEXEC_SMP__)
+/*
+ * The boot CPU's scheduler heartbeat. A secondary ticks from its own virtual
+ * timer (AROSAppleSMPTick); on the boot CPU that timer belongs to
+ * timer.device, and a guest binds no other one (the native boot CPU's own
+ * CNTP heartbeat has no counterpart here). The boot CPU's virtual timer
+ * interrupts, which timer.device's 60 Hz VBlank heartbeat keeps coming, are
+ * its ticks instead, no more often than the secondaries' 100 Hz. As on the
+ * native boot CPU, the Exec VBlank server counts no quantum on this platform
+ * (exec/intserver_vblank.c). Without these ticks the boot CPU never ends a
+ * quantum: a task that computes there keeps every ready task of its priority
+ * from running for as long as it computes (ExitFdsTest lock-spin: the
+ * program's main task, woken while its worker spun, never ran again).
+ */
+static void boot_heartbeat(void)
+{
+    static uint64_t last;
+    uint64_t hz, now;
+
+    __asm__ volatile("mrs %0, cntfrq_el0; isb; mrs %1, cntvct_el0" :
+        "=r"(hz), "=r"(now) :: "memory");
+    if (last != 0 && now - last < hz / 100U)
+        return;
+    last = now;
+    AROSSMPBootTick();
+}
+#endif
+
 int AROSVMKernelHandleIRQ(struct AROSAppleRuntimeFrame *frame)
 {
     uint32_t token, id;
@@ -216,9 +245,11 @@ int AROSVMKernelHandleIRQ(struct AROSAppleRuntimeFrame *frame)
     else if (id == timer_id) {
 #if defined(__AROSEXEC_SMP__)
         if(cpu!=AROSCPUMonitorTopology()->boot_cpu) handled=AROSAppleSMPTick();
-        else
-#endif
+        else if ((handled = AROSVMKernelTimerFire()) != 0)
+            boot_heartbeat();
+#else
         handled = AROSVMKernelTimerFire();
+#endif
     }
     else if (id < controller.limit && registered[id]) {
         krnRunIRQHandlers(irq_base, (irqid_t)id);
