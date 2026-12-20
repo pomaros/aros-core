@@ -13,7 +13,7 @@ static int __posixc_resize(int fd, QUAD length)
 {
     int admission_error, saved_errno, error = 0, result = -1;
     QUAD oldpos = -1, size, resized;
-    fcb *file = __holdfcb(fd, &admission_error);
+    fcb *file = __fcb_hold(fd, &admission_error);
 
     if (!file)
     {
@@ -115,7 +115,7 @@ restore:
 done:
     saved_errno = error ? error : errno;
     __fcb_unlock(file);
-    __releasefcb(file);
+    __fcb_put(file);
     errno = saved_errno;
     return result;
 }

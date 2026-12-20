@@ -28,6 +28,9 @@ struct __fd_namespace {
     struct __posixc_map *maps;
     struct __posixc_children *children; /* posix_spawn() children, lazily */
     struct __posixc_sigproc *sigproc;   /* the process: __posixc_signal.c */
+    /* A thread of the process was frozen for good (__fd_abandon()): what
+       it is inside of stays, its mappings included. */
+    BOOL frozen_threads;
 };
 void __posixc_mman_release_namespace(struct __fd_namespace *space);
 struct __fd_namespace *__fd_namespace_create(ULONG process_id);

@@ -269,7 +269,7 @@ static int wait_fds(struct pollfd *fds, nfds_t nfds, const struct timeval *timeo
             s->fd_Object = NULL;
             if (s->fd_Fd < 0)
                 continue;
-            file = __holdfcb(s->fd_Fd, &admission);
+            file = __fcb_hold(s->fd_Fd, &admission);
             if (file)
             {
                 s->fd_Poll = fcb_poll;
@@ -307,7 +307,7 @@ static int wait_fds(struct pollfd *fds, nfds_t nfds, const struct timeval *timeo
 
         for (i = 0; i < admitted; i++)
             if (sources[i].fd_Poll == fcb_poll)
-                __releasefcb(sources[i].fd_Object);
+                __fcb_put(sources[i].fd_Object);
 
         /* A wake with nothing to deliver (a signal the mask blocks, an
            ignored one) resumes the wait. */

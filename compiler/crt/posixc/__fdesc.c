@@ -173,6 +173,73 @@ fcb *__holdfcb(int fd, int *error)
     return file;
 }
 
+/* Record a reference of the calling task's current operation. Each store
+   is ordered so that a task frozen between two of them (see fcb_holds) leaves
+   at most a reference unrecorded, never one recorded twice or freed. */
+static void record_hold(struct PosixCIntBase *base, fcb *file)
+{
+    ULONG count = base->fcb_holds_count;
+
+    if (count == base->fcb_holds_size)
+    {
+        ULONG size = count ? count * 2 : 4;
+        fcb **grown = AllocVec(size * sizeof(*grown), MEMF_PUBLIC);
+        fcb **old = base->fcb_holds;
+
+        if (!grown)
+            return; /* the reference is still given back by __fcb_put() */
+        if (count)
+            CopyMem(old, grown, count * sizeof(*grown));
+        __atomic_store_n(&base->fcb_holds, grown, __ATOMIC_RELEASE);
+        base->fcb_holds_size = size;
+        FreeVec(old);
+    }
+    base->fcb_holds[count] = file;
+    __atomic_store_n(&base->fcb_holds_count, count + 1, __ATOMIC_RELEASE);
+}
+
+fcb *__fcb_hold(int fd, int *error)
+{
+    fcb *file = __holdfcb(fd, error);
+
+    if (file)
+        record_hold(__cwd_runtime_base(), file);
+    return file;
+}
+
+void __fcb_put(fcb *file)
+{
+    struct PosixCIntBase *base = __cwd_runtime_base();
+    ULONG i, count = base->fcb_holds_count;
+
+    for (i = count; i-- > 0;)
+    {
+        if (base->fcb_holds[i] == file)
+        {
+            fcb *last = base->fcb_holds[count - 1];
+
+            __atomic_store_n(&base->fcb_holds_count, count - 1, __ATOMIC_RELEASE);
+            base->fcb_holds[i] = last;
+            break;
+        }
+    }
+    __releasefcb(file);
+}
+
+/* The handler's side of a handle whose FileHandle another task is inside:
+   a task frozen in a transfer (an operation holds io_lock to its end). DOS
+   Close() would wait forever for that task's buffered flush, or free the
+   buffer a read it left with the handler fills. End the handler's open
+   only, which answers or drops that task's requests and releases what the
+   open holds; the FileHandle stays allocated with the frozen task. */
+static void end_open(BPTR handle)
+{
+    struct FileHandle *fh = BADDR(handle);
+
+    if (fh->fh_Type)
+        DoPkt(fh->fh_Type, ACTION_END, fh->fh_Arg1, 0, 0, 0, 0);
+}
+
 void __releasefcb(fcb *file)
 {
     if (__atomic_sub_fetch(&file->opencount, 1, __ATOMIC_ACQ_REL))
@@ -190,8 +257,20 @@ void __releasefcb(fcb *file)
     {
         if (file->privflags & _FCB_ISDIR)
             UnLock(file->handle);
+        else if (!AttemptSemaphore(&file->io_lock))
+        {
+            /* Only a task with no reference of its own is still inside
+               (stdio, which holds io_lock alone), and with this reference
+               gone none can be live: it is frozen for good. It owns or
+               awaits io_lock in this block, which therefore stays too. */
+            end_open(file->handle);
+            return;
+        }
         else
+        {
+            ReleaseSemaphore(&file->io_lock);
             Close(file->handle);
+        }
     }
     FreeVec(file);
 }
@@ -758,7 +837,10 @@ struct __fd_namespace *__fd_namespace_capture(void)
 
 static void finalize_namespace(struct __fd_namespace *space)
 {
-    __posixc_mman_release_namespace(space);
+    /* A frozen thread may be inside a mapping: a buffer a handler is still
+       to fill, its own stack. */
+    if (!space->frozen_threads)
+        __posixc_mman_release_namespace(space);
     __posixc_reclock_release_namespace(space);
     __posixc_children_release_namespace(space);
     __posixc_sig_release_namespace(space);
@@ -922,6 +1004,8 @@ int __init_fd(struct PosixCIntBase *PosixCBase)
     struct Task *task = FindTask(NULL);
 
     PosixCBase->fd_owner = NULL;
+    PosixCBase->fcb_holds = NULL;
+    PosixCBase->fcb_holds_count = PosixCBase->fcb_holds_size = 0;
     PosixCBase->fd_namespace = __cwd_admission_namespace(&pending);
     if (pending)
         return PosixCBase->fd_namespace != NULL;
@@ -967,6 +1051,48 @@ void __exit_fd(struct PosixCIntBase *PosixCBase)
     struct __fd_namespace *space = PosixCBase->fd_namespace;
     PosixCBase->fd_namespace = NULL;
     __fd_namespace_drop(space);
+    FreeVec(PosixCBase->fcb_holds);
+    PosixCBase->fcb_holds = NULL;
+    PosixCBase->fcb_holds_count = PosixCBase->fcb_holds_size = 0;
+}
+
+/* Can another task be inside, or waiting for, this semaphore? */
+static BOOL semaphore_busy(struct SignalSemaphore *sem)
+{
+    if (!AttemptSemaphore(sem))
+        return TRUE;
+    ReleaseSemaphore(sem);
+    return FALSE;
+}
+
+/* frozen is the instance of a task of the calling program that is frozen
+   for good: it runs no code again and its memory stays (pthread's parked
+   workers). Give back the references it holds, so that the program's end
+   closes its descriptors, releases its record locks and finalises the
+   process as POSIX exit() does. Its operation in progress, if any, keeps
+   what it is inside of allocated: the FileHandle and block (__releasefcb())
+   and its own memory. A task frozen inside the table or a mapping edit
+   holds or awaits their guard, which the program's end needs: then nothing
+   is given back and the process's descriptors stay as they are. */
+BOOL __fd_abandon(struct PosixCIntBase *frozen)
+{
+    struct __fd_namespace *space = frozen->fd_namespace;
+    ULONG i, count;
+    fcb **holds;
+
+    if (!space)
+        return TRUE;
+    if (semaphore_busy(&space->guard) || semaphore_busy(&space->map_guard))
+        return FALSE;
+    count = __atomic_load_n(&frozen->fcb_holds_count, __ATOMIC_ACQUIRE);
+    holds = __atomic_load_n(&frozen->fcb_holds, __ATOMIC_ACQUIRE);
+    frozen->fcb_holds_count = 0;
+    space->frozen_threads = TRUE;
+    for (i = 0; i < count; i++)
+        __releasefcb(holds[i]);
+    frozen->fd_namespace = NULL;
+    __fd_namespace_drop(space);
+    return TRUE;
 }
 
 void __close_on_exec_fdescs(void)

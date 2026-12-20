@@ -5,7 +5,7 @@
     Copyright (C) 2026 John KNIPPER <code@jkn.me>
     Distributed under the AROS Public License 1.1.
 
-    Desc: C-runtime thread-context admission, version 3.
+    Desc: C-runtime thread-context admission, version 4.
 
     A C runtime (the provider) that keeps per-task state, such as posixc's
     descriptors and current directory, registers one set of hooks in a
@@ -46,6 +46,15 @@
        tc_Leave() undoes its tc_Enter() and returns the library base the
        Task opened, or NULL; that base is closed after the hook returns, so
        no hook ever closes the library whose code it is running.
+    6. Instead of 5, when the new Task is frozen for good before it left
+       (a pthread worker the program's exit could not end is parked: it
+       never runs C code again and its stack and Task stay allocated),
+       another task of the program may run CRTThreadContextAbandon(&set)
+       once it knows the Task is frozen. Each provider's tc_Abandon() gives
+       back what the frozen instance holds of state its program shares, so
+       the program's own end can release it (descriptors, locks), without
+       closing that instance or freeing what the frozen Task may be inside.
+       An entry the Task had started to leave is skipped.
 
     Rules for a provider:
     - Register once (CRTThreadContextRegister) at library init and
@@ -72,6 +81,11 @@
       stay valid and immutable until unregister returns. Duplicate nodes or
       library names are refused. Withdraw a provider only as part of its library
       expunge protocol: outstanding library opens must prevent code unload.
+    - tc_Abandon() (version 4, may be NULL) runs in another task of the
+      program, for a context tc_Enter() took and tc_Leave() never got. It
+      owns and may free the context; the instance it opened stays open.
+      It must not wait for the frozen Task: it may refuse to give anything
+      back if that Task is frozen inside the shared state.
 
     Nothing here waits or opens a library while holding the registry
     semaphore. The registry is never freed.
@@ -89,8 +103,11 @@
 #include <proto/execlock.h>
 #include <aros/types/spinlock_s.h>
 
+/* The registry's layout is that of version 3: version 4 only appends
+   tc_Abandon to the hooks, which a creator reads when tc_Version says it
+   is there, so creators and providers of both versions share a registry. */
 #define CRT_THREAD_CONTEXTS_SEMNAME  "crt.thread-contexts.v3"
-#define CRT_THREAD_CONTEXT_VERSION   3
+#define CRT_THREAD_CONTEXT_VERSION   4
 #define CRT_THREAD_CONTEXTS_MAX      8
 #define CRT_THREAD_CONTEXT_NAMELEN   64
 #define CRT_THREAD_CONTEXT_RETRIES   8
@@ -106,6 +123,7 @@ struct CRTThreadContextHooks
     BOOL           (*tc_Enter)(APTR context);
     struct Library *(*tc_Leave)(APTR context);
     void           (*tc_Cancel)(APTR context);
+    void           (*tc_Abandon)(APTR context);  /* tc_Version >= 4 */
 };
 
 /* The public registry: a named semaphore in SysBase->SemaphoreList. */
@@ -122,12 +140,14 @@ struct CRTThreadContexts
 #define CRT_ENTRY_NONE      0
 #define CRT_ENTRY_CAPTURED  1
 #define CRT_ENTRY_ENTERED   2
+#define CRT_ENTRY_LEAVING   3   /* tc_Leave() runs: never abandoned */
 
 struct CRTThreadContextEntry
 {
     BOOL           (*ce_Enter)(APTR context);
     struct Library *(*ce_Leave)(APTR context);
     void           (*ce_Cancel)(APTR context);
+    void           (*ce_Abandon)(APTR context);
     struct Library  *ce_Pin;     /* the creator's pin, closed by the creator */
     APTR             ce_Context;
     UBYTE            ce_State;
@@ -358,6 +378,7 @@ static inline BOOL CRTThreadContextCapture(struct CRTThreadContextSet *set)
             copy[n].tc_Enter = h->tc_Enter;
             copy[n].tc_Leave = h->tc_Leave;
             copy[n].tc_Cancel = h->tc_Cancel;
+            copy[n].tc_Abandon = h->tc_Version >= 4 ? h->tc_Abandon : NULL;
             CopyMem((APTR)h->tc_LibName, names[n], len + 1);
             n++;
         }
@@ -404,6 +425,7 @@ static inline BOOL CRTThreadContextCapture(struct CRTThreadContextSet *set)
         e->ce_Enter = copy[i].tc_Enter;
         e->ce_Leave = copy[i].tc_Leave;
         e->ce_Cancel = copy[i].tc_Cancel;
+        e->ce_Abandon = copy[i].tc_Abandon;
         e->ce_Context = NULL;
         {
             BOOL captured = copy[i].tc_Capture(sources[i], &e->ce_Context);
@@ -446,7 +468,9 @@ static inline BOOL CRTThreadContextEnter(struct CRTThreadContextSet *set)
         for (j = i; j-- > 0;)
             if (set->cs_Entries[j].ce_State == CRT_ENTRY_ENTERED)
             {
-                struct Library *base = set->cs_Entries[j].ce_Leave(set->cs_Entries[j].ce_Context);
+                struct Library *base;
+                __atomic_store_n(&set->cs_Entries[j].ce_State, CRT_ENTRY_LEAVING, __ATOMIC_RELEASE);
+                base = set->cs_Entries[j].ce_Leave(set->cs_Entries[j].ce_Context);
                 set->cs_Entries[j].ce_State = CRT_ENTRY_NONE;
                 set->cs_Entries[j].ce_Context = NULL;
                 if (base)
@@ -480,12 +504,33 @@ static inline void CRTThreadContextLeave(struct CRTThreadContextSet *set)
         struct CRTThreadContextEntry *e = &set->cs_Entries[i];
         if (e->ce_State == CRT_ENTRY_ENTERED)
         {
-            struct Library *base = e->ce_Leave(e->ce_Context);
+            struct Library *base;
+            /* Frozen from here on, the Task is not abandoned (point 6) */
+            __atomic_store_n(&e->ce_State, CRT_ENTRY_LEAVING, __ATOMIC_RELEASE);
+            base = e->ce_Leave(e->ce_Context);
             e->ce_State = CRT_ENTRY_NONE;
             e->ce_Context = NULL;
             if (base)
                 CloseLibrary(base);
         }
+    }
+}
+
+/* In another task of the program, once the Task that entered the set is
+   frozen for good and its stores are visible to the caller (point 6). */
+static inline void CRTThreadContextAbandon(struct CRTThreadContextSet *set)
+{
+    ULONG i;
+
+    for (i = set->cs_Count; i-- > 0;)
+    {
+        struct CRTThreadContextEntry *e = &set->cs_Entries[i];
+        if (__atomic_load_n(&e->ce_State, __ATOMIC_ACQUIRE) != CRT_ENTRY_ENTERED)
+            continue;
+        if (e->ce_Abandon)
+            e->ce_Abandon(e->ce_Context);
+        e->ce_State = CRT_ENTRY_NONE;
+        e->ce_Context = NULL;
     }
 }
 

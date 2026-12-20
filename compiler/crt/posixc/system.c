@@ -207,7 +207,7 @@ static int system_no_sh(const char *string, char **environment)
     strcpy(fullcmd, apath);strcat(fullcmd, " ");strcat(fullcmd, args);
     for (unsigned i = 0; i < 3; i++) {
         int admission_error = 0;
-        files[i] = __holdfcb(i, &admission_error);
+        files[i] = __fcb_hold(i, &admission_error);
         if (admission_error) { errno = admission_error; goto done; }
         if (files[i]) {
             __fcb_lock(files[i]);handles[i] = files[i]->handle;__fcb_unlock(files[i]);
@@ -228,7 +228,7 @@ static int system_no_sh(const char *string, char **environment)
     ret = __posixc_exit_status((LONG)result);
 done:
     saved_errno = errno;
-    for (unsigned i = 0; i < 3; i++) if (files[i]) __releasefcb(files[i]);
+    for (unsigned i = 0; i < 3; i++) if (files[i]) __fcb_put(files[i]);
     free(fullcmd);free(copy);
     errno = saved_errno;
     return ret;

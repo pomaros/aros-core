@@ -1,0 +1,17 @@
+# Copyright (C) 2026, John KNIPPER <code@jkn.me>.
+# Distributed under the AROS Public License 1.1.
+
+include $(SRCDIR)/config/aros.cfg
+
+EXEDIR := $(AROS_TESTS)/exitfds
+
+#MM- test : test-exitfds
+
+#MM test-exitfds : includes includes-copy linklibs kernel
+
+USER_CPPFLAGS := -D_GNU_SOURCE
+
+%build_prog mmake=test-exitfds \
+    progname=ExitFdsTest files=exitfds targetdir=$(EXEDIR) uselibs="pthread"
+
+%common

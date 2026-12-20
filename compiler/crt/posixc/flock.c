@@ -161,7 +161,7 @@ static void __flock_put(fcb *f);
 
     /* Retain the description for the whole call: a close() of the number,
        or of a dup of it in another thread, cannot free it meanwhile. */
-    f = __holdfcb(fd, &admission_error);
+    f = __fcb_hold(fd, &admission_error);
     if (!f)
     {
         errno = admission_error ? admission_error : EBADF;
@@ -420,7 +420,7 @@ static void __flock_put(fcb *f)
 {
     if (__atomic_load_n(&f->opencount, __ATOMIC_ACQUIRE) == 1)
         __flock_release(f);
-    __releasefcb(f);
+    __fcb_put(f);
 }
 
 /* Called by close() when the last descriptor of f goes (closedir() closes

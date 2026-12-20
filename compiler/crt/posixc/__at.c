@@ -47,7 +47,7 @@ int __at_enter(int dirfd, BPTR *oldcd, BPTR *dirlock)
     }
 
     int admission_error;
-    file = __holdfcb(dirfd, &admission_error);
+    file = __fcb_hold(dirfd, &admission_error);
     if (!file)
     {
         errno = admission_error ? admission_error : EBADF;
@@ -57,7 +57,7 @@ int __at_enter(int dirfd, BPTR *oldcd, BPTR *dirlock)
     if (!(file->privflags & _FCB_ISDIR))
     {
         __fcb_unlock(file);
-        __releasefcb(file);
+        __fcb_put(file);
         errno = ENOTDIR;
         return -1;
     }
@@ -69,7 +69,7 @@ int __at_enter(int dirfd, BPTR *oldcd, BPTR *dirlock)
     __fcb_unlock(file);
     *dirlock = DupLock(handle);
     error = *dirlock == BNULL ? IoErr() : 0;
-    __releasefcb(file);
+    __fcb_put(file);
     if (*dirlock == BNULL)
     {
         errno = __stdc_ioerr2errno(error);

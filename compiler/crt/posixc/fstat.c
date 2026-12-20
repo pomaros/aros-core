@@ -52,7 +52,7 @@
 ******************************************************************************/
 {
     int admission_error, result, saved_errno;
-    fcb *file = __holdfcb(fd, &admission_error);
+    fcb *file = __fcb_hold(fd, &admission_error);
     if (!file)
     {
         errno = admission_error ? admission_error : EBADF;
@@ -67,7 +67,7 @@
        may reenter CRT services, so do not hold its I/O semaphore here. */
     result = __stat(handle, sb, filehandle);
     saved_errno = errno;
-    __releasefcb(file);
+    __fcb_put(file);
     errno = saved_errno;
     return result;
 }

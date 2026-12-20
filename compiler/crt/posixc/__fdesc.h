@@ -88,6 +88,15 @@ static inline BOOL __fcb_retain(fcb *file)
    EOVERFLOW when a local file cannot admit another operation. */
 fcb *__holdfcb(int fd, int *error);
 void __releasefcb(fcb *file);
+/* The same for an operation of the calling task, which records the
+   reference in its instance until __fcb_put() (see fcb_holds). */
+fcb *__fcb_hold(int fd, int *error);
+void __fcb_put(fcb *file);
+/* The calling program gives back what the frozen task with this instance
+   held of its descriptor table (__cwd_admission_abandon()). FALSE: the task
+   is frozen inside the table, nothing was given back. */
+struct PosixCIntBase;
+BOOL __fd_abandon(struct PosixCIntBase *frozen);
 
 /* privflags */
 #define _FCB_ISDIR        ((unsigned int)1<<0)

@@ -69,7 +69,7 @@
         __posixc_sig_deliver();
 
 again:
-    file = __holdfcb(fd, &admission_error);
+    file = __fcb_hold(fd, &admission_error);
     if (!file)
     {
         if (admission_error)
@@ -94,7 +94,7 @@ again:
     if (directory)
     {
         errno = EISDIR;
-        __releasefcb(file);
+        __fcb_put(file);
         return -1;
     }
 
@@ -104,7 +104,7 @@ again:
     {
         int sigflags;
 
-        __releasefcb(file);
+        __fcb_put(file);
         if (__posixc_io_wait(fd, POLLIN, &sigflags) < 0)
         {
             if (errno == EINTR && !(sigflags & __POSIXC_SIG_NORESTART))
@@ -120,7 +120,7 @@ again:
     if (cnt == -1)
         errno = __stdc_ioerr2errno (IoErr ());
 
-    __releasefcb(file);
+    __fcb_put(file);
     return cnt;
 } /* read */
 

@@ -50,6 +50,7 @@ struct __cwd_admission *__cwd_admission_capture(APTR source);
 BOOL __cwd_admission_enter(struct __cwd_admission *admission);
 struct Library *__cwd_admission_leave(struct __cwd_admission *admission);
 void __cwd_admission_cancel(struct __cwd_admission *admission);
+void __cwd_admission_abandon(struct __cwd_admission *admission);
 struct __fd_namespace *__cwd_admission_namespace(BOOL *pending); /* retained result */
 
 #define POSIXC_CONTEXT_NAME_FROM_LOCK 100

@@ -61,7 +61,7 @@
 {
     QUAD count = -1;
     int admission_error, saved_errno;
-    fcb *file = __holdfcb(filedes, &admission_error);
+    fcb *file = __fcb_hold(filedes, &admission_error);
     if (!file)
     {
         if (!admission_error && filedes >= 0)
@@ -132,7 +132,7 @@ error:
 done:
     saved_errno = errno;
     __fcb_unlock(file);
-    __releasefcb(file);
+    __fcb_put(file);
     errno = saved_errno;
     return (off_t)count;
 } /* lseek */

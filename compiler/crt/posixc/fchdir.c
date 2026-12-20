@@ -53,7 +53,7 @@
 ******************************************************************************/
 {
     int admission_error;
-    fcb *file = __holdfcb(fd, &admission_error);
+    fcb *file = __fcb_hold(fd, &admission_error);
     struct __cwd_directory *directory;
     LONG error;
     BOOL changed;
@@ -61,7 +61,7 @@
     if (!file) { errno = admission_error ? admission_error : EBADF; return -1; }
     __fcb_lock(file);
     if (!(file->privflags & _FCB_ISDIR)) {
-        __fcb_unlock(file); __releasefcb(file);
+        __fcb_unlock(file); __fcb_put(file);
         errno = ENOTDIR; return -1;
     }
     handle = file->handle;
@@ -69,7 +69,7 @@
     /* Admission keeps this immutable directory handle alive during COPY_DIR;
        no fcb semaphore is needed while waiting for the handler. */
     directory = __cwd_directory_capture(handle, &error);
-    __releasefcb(file);
+    __fcb_put(file);
     if (!directory) { errno = __stdc_ioerr2errno(error); return -1; }
     changed = __cwd_runtime_set(directory);
     __cwd_directory_release(directory);

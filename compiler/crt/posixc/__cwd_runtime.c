@@ -10,6 +10,7 @@
 #include <proto/exec.h>
 #include <proto/task.h>
 #include <aros/symbolsets.h>
+#include <aros/debug.h>
 #include <limits.h>
 
 extern APTR TaskResBase;
@@ -409,6 +410,22 @@ struct Library *__cwd_admission_leave(struct __cwd_admission *a)
 void __cwd_admission_cancel(struct __cwd_admission *a)
 {
     (void)__cwd_admission_leave(a); /* only before successful Enter */
+}
+/* The Task that entered a is frozen for good and will never leave
+ * (CRTThreadContextAbandon(), in another task of its program). Its table
+ * reference, its operation's file references and the admission's own are
+ * given back; its instance stays open, as the frozen Task may be inside it. */
+void __cwd_admission_abandon(struct __cwd_admission *a)
+{
+    if (!a)
+        return;
+    if (a->worker && !__fd_abandon((struct PosixCIntBase *)a->worker))
+    {
+        bug("[posixc] a frozen thread holds its process's descriptor table: "
+            "its descriptors stay open\n");
+        return;
+    }
+    (void)__cwd_admission_leave(a); /* the instance is not closed */
 }
 struct __fd_namespace *__cwd_admission_namespace(BOOL *pending)
 {

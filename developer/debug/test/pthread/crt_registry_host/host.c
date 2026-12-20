@@ -130,13 +130,15 @@ static void FreeMem(void *p, size_t size) {
 struct provider {
     struct CRTThreadContextHooks hooks;
     char name[24];
-    int active, opens, captures, entered, left, cancelled, contexts;
+    int active, opens, captures, entered, left, cancelled, contexts, abandoned;
     int fail_open, fail_capture, partial_capture, fail_enter, instance, expunge;
 };
 static struct provider providers[PROVIDERS];
 struct context { struct provider *owner; struct Library *worker; };
 static int reload_on_open;
 static unsigned leave_order[PROVIDERS], leave_count;
+/* the instances abandoned contexts leave open, closed later by their worker */
+static struct Library *abandoned_instance[PROVIDERS];
 static APTR provider_select(unsigned n) {
     assert(semaphore_depth && !namespace_depth);
     return providers[n].active ? selected_instances[n] : NULL;
@@ -165,6 +167,12 @@ static struct Library *provider_leave(unsigned n, APTR data) {
     p->left++; p->contexts--; leave_order[leave_count++] = n; free(c); in_leave = 0;
     return worker;
 }
+static void provider_abandon(unsigned n, APTR data) {
+    struct provider *p = &providers[n]; struct context *c = data;
+    assert(!semaphore_depth && !namespace_depth && c->owner == p && p->opens > 0);
+    assert(!abandoned_instance[n]); abandoned_instance[n] = c->worker;
+    p->abandoned++; p->contexts--; free(c);
+}
 static void provider_cancel(unsigned n, APTR data) {
     struct provider *p = &providers[n]; struct context *c = data;
     assert(!semaphore_depth && !namespace_depth && c->owner == p && p->opens > 0);
@@ -175,7 +183,8 @@ static void provider_cancel(unsigned n, APTR data) {
     static BOOL capture##n(APTR s, APTR *o) { return provider_capture(n,s,o,0); } \
     static BOOL enter##n(APTR c) { return provider_enter(n,c); } \
     static struct Library *leave##n(APTR c) { return provider_leave(n,c); } \
-    static void cancel##n(APTR c) { provider_cancel(n,c); }
+    static void cancel##n(APTR c) { provider_cancel(n,c); } \
+    static void abandon##n(APTR c) { provider_abandon(n,c); }
 HOOKS(0) HOOKS(1) HOOKS(2) HOOKS(3) HOOKS(4) HOOKS(5) HOOKS(6) HOOKS(7) HOOKS(8)
 static BOOL capture_new(APTR s, APTR *o) { return provider_capture(0,s,o,1); }
 static struct Library *OpenLibrary(CONST_STRPTR name, ULONG version) {
@@ -206,6 +215,7 @@ static void reset(void) {
         struct provider *p = &providers[n]; assert(!p->opens && !p->contexts);
         selected_instances[n]=p; p->active = n < 2; p->captures = p->entered = p->left = p->cancelled = 0;
         p->fail_open = p->fail_capture = p->partial_capture = p->fail_enter = p->expunge = 0;
+        p->abandoned = 0;
     }
     leave_count = 0;
 }
@@ -214,7 +224,7 @@ struct worker {
     struct CRTThreadContextSet *set;
     pthread_mutex_t lock;
     pthread_cond_t changed;
-    int ready, proceed, admitted;
+    int ready, proceed, admitted, frozen;
 };
 static void *worker_main(void *data) {
     struct worker *w = data;
@@ -223,7 +233,11 @@ static void *worker_main(void *data) {
     assert(!pthread_cond_broadcast(&w->changed));
     while (!w->proceed) assert(!pthread_cond_wait(&w->changed, &w->lock));
     assert(!pthread_mutex_unlock(&w->lock));
-    if (w->admitted) CRTThreadContextLeave(w->set);
+    if (w->frozen) {
+        /* abandoned: never leaves; only the fixture closes what stayed open */
+        for (unsigned n = 0; n < PROVIDERS; n++)
+            if (abandoned_instance[n]) { CloseLibrary(abandoned_instance[n]); abandoned_instance[n] = NULL; }
+    } else if (w->admitted) CRTThreadContextLeave(w->set);
     return NULL;
 }
 static void enter_worker(struct CRTThreadContextSet *set, BOOL success) {
@@ -242,11 +256,39 @@ static void enter_worker(struct CRTThreadContextSet *set, BOOL success) {
     assert(!pthread_mutex_unlock(&w.lock)); assert(!pthread_join(thread,NULL));
     assert(!pthread_mutex_destroy(&w.lock)); assert(!pthread_cond_destroy(&w.changed));
 }
+/* The worker is frozen after Enter: another thread abandons its set. An entry
+   already being left (skip) is not abandoned. */
+static void abandon_worker(struct CRTThreadContextSet *set, int skip) {
+    struct worker w = { .set=set, .lock=PTHREAD_MUTEX_INITIALIZER, .changed=PTHREAD_COND_INITIALIZER };
+    pthread_t thread; assert(!pthread_create(&thread,NULL,worker_main,&w));
+    assert(!pthread_mutex_lock(&w.lock));
+    while (!w.ready) assert(!pthread_cond_wait(&w.changed,&w.lock));
+    assert(w.admitted);
+    CRTThreadContextReleasePins(set);
+    if (skip >= 0) set->cs_Entries[skip].ce_State = CRT_ENTRY_LEAVING;
+    CRTThreadContextAbandon(set);
+    for (ULONG i=0;i<set->cs_Count;i++)
+        assert((int)i == skip ? set->cs_Entries[i].ce_State==CRT_ENTRY_LEAVING
+                              : set->cs_Entries[i].ce_State==CRT_ENTRY_NONE && !set->cs_Entries[i].ce_Context);
+    /* the abandoned instances stay open, their contexts are gone */
+    for (unsigned n=0;n<PROVIDERS;n++)
+        assert(providers[n].opens == (providers[n].active ? 1 : 0) && !providers[n].left);
+    if (skip >= 0) {
+        /* finish the leave the frozen worker had started */
+        struct CRTThreadContextEntry *e = &set->cs_Entries[skip];
+        abandoned_instance[skip] = e->ce_Leave(e->ce_Context);
+        e->ce_State = CRT_ENTRY_NONE; e->ce_Context = NULL;
+    }
+    w.frozen=1; w.proceed=1; assert(!pthread_cond_broadcast(&w.changed));
+    assert(!pthread_mutex_unlock(&w.lock)); assert(!pthread_join(thread,NULL));
+    assert(!pthread_mutex_destroy(&w.lock)); assert(!pthread_cond_destroy(&w.changed));
+}
 #define INIT(n) do { \
     struct provider *p=&providers[n]; snprintf(p->name,sizeof(p->name),"provider%u.library",n); \
     p->hooks=(struct CRTThreadContextHooks){ .tc_Version=CRT_THREAD_CONTEXT_VERSION, \
       .tc_LibName=p->name, .tc_Select=select##n, .tc_Capture=capture##n, \
-      .tc_Enter=enter##n, .tc_Leave=leave##n, .tc_Cancel=cancel##n }; \
+      .tc_Enter=enter##n, .tc_Leave=leave##n, .tc_Cancel=cancel##n, \
+      .tc_Abandon=abandon##n }; \
 } while (0)
 int main(void) {
     NEWLIST(&SysBase->SemaphoreList);
@@ -276,6 +318,11 @@ int main(void) {
     struct CRTThreadContextSet set;
     reset(); assert(CRTThreadContextCapture(&set)); enter_worker(&set,TRUE);
     assert(leave_count==2 && leave_order[0]==1 && leave_order[1]==0);
+    reset(); assert(CRTThreadContextCapture(&set)); abandon_worker(&set,-1);
+    assert(providers[0].abandoned==1 && providers[1].abandoned==1 && !leave_count);
+    assert(!providers[0].contexts && !providers[1].contexts);
+    reset(); assert(CRTThreadContextCapture(&set)); abandon_worker(&set,0);
+    assert(providers[0].abandoned==0 && providers[0].left==1 && providers[1].abandoned==1);
     reset(); assert(CRTThreadContextCapture(&set)); CRTThreadContextCancel(&set);
     assert(providers[0].cancelled==1 && providers[1].cancelled==1);
     reset(); providers[1].fail_open=1; assert(!CRTThreadContextCapture(&set));

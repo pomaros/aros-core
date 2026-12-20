@@ -23,6 +23,7 @@ static BOOL context_capture(APTR source, APTR *out)
 static BOOL context_enter(APTR context) { return __cwd_admission_enter(context); }
 static struct Library *context_leave(APTR context) { return __cwd_admission_leave(context); }
 static void context_cancel(APTR context) { __cwd_admission_cancel(context); }
+static void context_abandon(APTR context) { __cwd_admission_abandon(context); }
 static int context_init(struct PosixCIntBase *base)
 {
     (void)base;
@@ -34,6 +35,7 @@ static int context_init(struct PosixCIntBase *base)
     context_hooks.tc_Enter = context_enter;
     context_hooks.tc_Leave = context_leave;
     context_hooks.tc_Cancel = context_cancel;
+    context_hooks.tc_Abandon = context_abandon;
     context_registered = CRTThreadContextRegister(&context_hooks);
     return context_registered;
 }

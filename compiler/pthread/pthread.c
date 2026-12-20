@@ -2839,7 +2839,9 @@ int __pthread_Init_Func(void)
 // stay allocated, and it must never run program code again once the
 // segment is unloaded. This task exception parks it: it runs in the
 // worker's own context, the next time the worker is dispatched or as soon
-// as it waits, and never returns.
+// as it waits, and never returns. data is the worker's ThreadInfo.parked:
+// from that store on the worker is frozen, and everything it wrote before
+// is visible to the task that reads it.
 AROS_UFH3S(ULONG, ParkHandler,
     AROS_UFHA(APTR, data, A1),
     AROS_UFHA(ULONG, flags, D0),
@@ -2847,6 +2849,7 @@ AROS_UFH3S(ULONG, ParkHandler,
 {
     AROS_USERFUNC_INIT
 
+    __atomic_store_n((ULONG *)data, 1, __ATOMIC_RELEASE);
     for (;;)
         Wait(0);
 
@@ -2857,13 +2860,15 @@ AROS_UFH3S(ULONG, ParkHandler,
 // (TICKS_PER_SECOND = 50): long enough for a worker at a cancellation
 // point to unwind, short enough that a parked one does not hang the exit.
 #define EXIT_WAIT_TICKS 100
+// How long it then waits for the survivors to be parked
+#define PARK_WAIT_TICKS 50
 
 void __pthread_Exit_Func(void)
 {
     pthread_t i;
     ThreadInfo *inf;
     ULONG waited = 0;
-    BOOL parked = FALSE;
+    BOOL parked = FALSE, all_parked;
 
     DB2(bug("%s()\n", __FUNCTION__));
 
@@ -2907,7 +2912,7 @@ void __pthread_Exit_Func(void)
     __stdc_set_taskexit(NULL);
 #endif
 
-    // park the survivors: their tasks and stacks are leaked on purpose
+    // park the survivors: their tasks, stacks and records are leaked on purpose
     for (i = 1; i < threads_used; i++)
     {
         inf = threads[i];
@@ -2922,8 +2927,10 @@ void __pthread_Exit_Func(void)
              * that makes Signal() raise the exception is set after it, in
              * one step, and the exception is taken on the worker's CPU.
              */
+            inf->parked = 0;
+            inf->parking = TRUE;
             task->tc_ExceptCode = &AROS_ASMSYMNAME(ParkHandler);
-            task->tc_ExceptData = NULL;
+            task->tc_ExceptData = &inf->parked;
             __atomic_fetch_or(&task->tc_SigExcept, SIGBREAKF_CTRL_C, __ATOMIC_SEQ_CST);
             Signal(task, SIGBREAKF_CTRL_C);
             bug("[pthread] exit: worker %u (%s) never reached a cancellation point; parked\n",
@@ -2935,20 +2942,52 @@ void __pthread_Exit_Func(void)
         ReleaseSemaphore(&thread_sem);
     }
 
+    if (parked)
+    {
+        // wait for every parked task to take its exception before the
+        // segment goes: a worker that was running on another core keeps
+        // executing until it is dispatched again or waits
+        for (waited = 0; waited < PARK_WAIT_TICKS; waited++)
+        {
+            all_parked = TRUE;
+            for (i = 1; i < threads_used; i++)
+                if (threads[i]->parking &&
+                    !__atomic_load_n(&threads[i]->parked, __ATOMIC_ACQUIRE))
+                    all_parked = FALSE;
+            if (all_parked)
+                break;
+            Delay(1);
+        }
+
+        // A parked worker never leaves its C runtimes: as POSIX exit() ends
+        // every thread, the program gives back what it held there, so that
+        // the program's end closes the process's descriptors and releases
+        // its record locks. One that was not seen parked may still run: it
+        // keeps all of it.
+        for (i = 1; i < threads_used; i++)
+        {
+            inf = threads[i];
+            if (!inf->parking)
+                continue;
+            if (__atomic_load_n(&inf->parked, __ATOMIC_ACQUIRE))
+            {
+#ifdef __AROS__
+                CRTThreadContextAbandon(&inf->ctxset);
+#endif
+            }
+            else
+                bug("[pthread] exit: worker %u was not seen parked; its process's descriptors stay open\n",
+                    (unsigned)i);
+        }
+    }
+
     // the main thread's slot stays usable for later exit code
     ObtainSemaphore(&thread_sem);
     for (i = 1; i < threads_used; i++)
-        FreeVec(threads[i]);
+        if (!threads[i]->parking)
+            FreeVec(threads[i]);
     threads_used = 1;
     ReleaseSemaphore(&thread_sem);
-
-    if (parked)
-    {
-        // give every parked task a chance to take its exception before the
-        // segment goes: a worker that was running on another core keeps
-        // executing until it is dispatched again or waits
-        Delay(2);
-    }
 
 #if !defined(__AMIGA__) || defined(__MORPHOS__)
     // a parked worker may still have a request on the shared timer unit;

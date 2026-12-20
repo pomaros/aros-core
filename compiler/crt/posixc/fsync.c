@@ -64,7 +64,7 @@ int fdatasync(int fd)
 ******************************************************************************/
 {
     int admission_error, result = -1, saved_errno;
-    fcb *file = __holdfcb(fd, &admission_error);
+    fcb *file = __fcb_hold(fd, &admission_error);
     struct MsgPort *handler;
     LONG error;
 
@@ -118,7 +118,7 @@ int fdatasync(int fd)
 done:
     saved_errno = errno;
     __fcb_unlock(file);
-    __releasefcb(file);
+    __fcb_put(file);
     errno = saved_errno;
     return result;
 } /* fsync */

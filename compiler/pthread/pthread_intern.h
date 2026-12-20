@@ -132,6 +132,10 @@ typedef struct
     struct CRTThreadContextSet ctxset;
     struct PThreadAdmission *admit;
 #endif
+    // set by the program's exit when it parks this worker, and by the
+    // worker itself once it is parked (ParkHandler)
+    BOOL parking;
+    ULONG parked;
 } ThreadInfo;
 
 #ifdef __AROS__

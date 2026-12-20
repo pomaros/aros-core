@@ -40,7 +40,7 @@ static void release_pages(void *address, size_t size)
 static int snapshot(int fd, void *data, size_t length, int64_t offset)
 {
     int error = 0;
-    fcb *file = __holdfcb(fd, &error);
+    fcb *file = __fcb_hold(fd, &error);
     QUAD size, pending, old = -1;
 
     if (!file) return error ? error : EBADF;
@@ -96,7 +96,7 @@ static int snapshot(int fd, void *data, size_t length, int64_t offset)
 out:
     file->seekpastend = pending;
     __fcb_unlock(file);
-    __releasefcb(file);
+    __fcb_put(file);
     return error;
 }
 #endif

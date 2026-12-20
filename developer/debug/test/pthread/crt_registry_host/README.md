@@ -17,6 +17,9 @@ an owned name, invalid/overlong/duplicate registration, withdrawal of unregister
 creator-side pin release, reverse worker unwind, partial capture cancellation,
 inactive providers, pin/entry failures, provider replacement during capture,
 bounded retry exhaustion, overlong names, excess providers and final expunge.
+Abandonment of a frozen worker gives every entered context to its provider's
+tc_Abandon() in another thread, leaves the instances open, and skips an entry
+the worker had started to leave.
 SMP also refuses a missing lock resource or failed namespace write lock; UP
 uses scheduler/interrupt exclusion. Allocation and provider callbacks must run
 outside namespace exclusion, and callbacks other than Active must run outside
