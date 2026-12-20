@@ -915,18 +915,29 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
         BPTR sis = Input(), sos = Output(), ses = me->pr_CES ? me->pr_CES : sos;
         BOOL terminal = sis && sos && IsInteractive(sis) && IsInteractive(sos)
                         && IsInteractive(ses);
+        BOOL interactive = terminal && !command;
+        /* An interactive Shell on a terminal starts as NewShell starts one:
+           S:Shell-Startup runs first (prompt, aliases), then the terminal.
+           The Shell owns the script once it has started. */
+        BPTR script = interactive ? Open("S:Shell-Startup", MODE_OLDFILE)
+                                  : BNULL;
 
         returncode = SystemTags(command ? PosixCBase->exec_args : NULL,
                                 SYS_Input, (IPTR)sis,
                                 SYS_Output, (IPTR)sos,
                                 SYS_Error, (IPTR)ses,
+                                SYS_ScriptInput, (IPTR)script,
                                 SYS_UserShell, TRUE,
-                                SYS_Background, !(terminal && !command),
+                                SYS_Background, !interactive,
                                 SYS_CallingProcess, TRUE,
                                 NP_Name, (IPTR)"Shell",
                                 TAG_END);
         if (returncode == -1)
+        {
+            if (script)
+                Close(script);
             returncode = 127;
+        }
     }
 
     /* RunCommand() does not Close() standard output so may not flush either.
