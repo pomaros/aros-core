@@ -63,6 +63,16 @@
         PomAROS makes a command resident, and the segments dos.library and
         the Shell register (file systems, "shell", "CLI") are not commands.
 
+        The one exception is the name Shell, when no file has it: it runs
+        the AmigaDOS user shell (the one NewShell opens) in the new
+        process, which keeps its process id until the shell ends. Without
+        arguments and on a terminal (interactive standard input, output and
+        error) the shell reads commands until EndCLI or end of file.
+        "Shell -c line" runs the command line, other arguments are run as
+        one command line, and the shell then ends with the command's return
+        code; without arguments and off a terminal it runs the commands on
+        standard input.
+
     EXAMPLE
 
     BUGS

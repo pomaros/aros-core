@@ -34,6 +34,10 @@ struct __posix_spawn_action {
 /* Program search of execvp(), execlp() and posix_spawnp() (__exec.c): 0 and
    an AllocVec'd absolute path in the caller's convention, or an error. */
 int __exec_search(const char *name, char **result);
+/* TRUE when name is the AmigaDOS user shell ("Shell") and it is available:
+   exec*() and posix_spawn*() of that bare name, when no file has it, run
+   the user shell in the new process. See __exec.c. */
+int __exec_user_shell(const char *name);
 /* A copy of the program's Shell path for NP_Path, or BNULL. */
 BPTR __exec_program_path(void);
 

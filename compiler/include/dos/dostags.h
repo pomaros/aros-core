@@ -155,6 +155,14 @@
    */
 #define SYS_CliType     (SYS_Dummy + 14)
 
+  /* (BOOL) Run the shell in the calling process instead of a new one, and
+     return when it ends. The caller must be a Process. Its CLI, streams and
+     current directory are those of the shell while it runs and are put back
+     afterwards. Implies SYS_Asynch FALSE; CLI_BOOT and CLI_SYSTEM are the
+     only CLI types allowed. A program that becomes a shell, as an exec() of
+     the user shell does, keeps its process and so its identity. */
+#define SYS_CallingProcess (SYS_Dummy + 15)
+
 /* This is a *TAG VALUE*, not a tag. Use this together with SYS_Input, SYS_Output and
    SYS_Error, to tell SystemTagList to *duplicate* the respective caller's streams.
 

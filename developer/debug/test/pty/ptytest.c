@@ -183,10 +183,12 @@ static const char *shown(void)
 }
 
 /* Starts argv[0] with a new pseudo-terminal's slave as 0, 1 and 2 and as
-   its console: what a terminal emulator does. */
+   its console: what a terminal emulator does. A bare name is looked up as
+   posix_spawnp() does. */
 static int spawn_on(int *master, pid_t *pid, char *const argv[],
                     const struct winsize *ws, int disc)
 {
+    int search = !strchr(argv[0], '/') && !strchr(argv[0], ':');
     posix_spawn_file_actions_t fa;
     posix_spawnattr_t at;
     int m, s, err;
@@ -208,7 +210,8 @@ static int spawn_on(int *master, pid_t *pid, char *const argv[],
     posix_spawn_file_actions_addclose(&fa, m);
     posix_spawnattr_init(&at);
     posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID);
-    err = posix_spawn(pid, argv[0], &fa, &at, argv, NULL);
+    err = search ? posix_spawnp(pid, argv[0], &fa, &at, argv, NULL)
+                 : posix_spawn(pid, argv[0], &fa, &at, argv, NULL);
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
     close(s);
@@ -997,6 +1000,111 @@ static void case_shell(void)
     close(m);
 }
 
+/* What a terminal emulator does for an AmigaDOS user: posix_spawnp() of
+   the user shell, which has no file of its own, with the slave as stdio. */
+static void case_spawn_shell(void)
+{
+    const char *name = "posix_spawnp(Shell) on the slave: typed command, EndCLI ends that pid with 0";
+    char *argv[] = { "Shell", NULL };
+    int m, status = 0, err;
+    pid_t pid;
+
+    if ((err = spawn_on(&m, &pid, argv, NULL, -1)))
+    {
+        FAIL(name, "spawn: %s", strerror(err));
+        return;
+    }
+    if (!expect(m, ">", 5000))
+        FAIL(name, "no prompt: [%s]", shown());
+    else if (type(m, "Echo \"PTY\" \"SPAWN-SHELL-OK\"\r") || !expect(m, "PTY SPAWN-SHELL-OK", 5000))
+        FAIL(name, "command: [%s]", shown());
+    else if (type(m, "EndCLI\r") || !reap_within(pid, &status, 5000))
+        FAIL(name, "pid %ld still running after EndCLI: [%s]", (long)pid, shown());
+    else if (!exited_with(status, 0))
+        FAIL(name, "status 0x%x after EndCLI", status);
+    else if (!expect_eof(m, 5000))
+        FAIL(name, "no end of file after the Shell ended: [%s]", shown());
+    else
+        PASS("%s", name);
+    reap_hard(pid);
+    close(m);
+}
+
+/* A terminal emulator closing its window: the master goes away. */
+static void case_spawn_shell_hangup(void)
+{
+    const char *name = "posix_spawnp(Shell): closing the master ends the Shell";
+    char *argv[] = { "Shell", NULL };
+    int m, status = 0, err;
+    pid_t pid;
+
+    if ((err = spawn_on(&m, &pid, argv, NULL, -1)))
+    {
+        FAIL(name, "spawn: %s", strerror(err));
+        return;
+    }
+    if (!expect(m, ">", 5000))
+    {
+        FAIL(name, "no prompt: [%s]", shown());
+        close(m);
+    }
+    else
+    {
+        close(m);
+        if (!reap_within(pid, &status, 5000))
+            FAIL(name, "pid %ld still running 5 s after the master closed", (long)pid);
+        else
+            PASS("%s (status 0x%x)", name, status);
+    }
+    reap_hard(pid);
+}
+
+static void case_spawn_shell_command(void)
+{
+    const char *name = "posix_spawnp(Shell, command) runs it and ends with its return code";
+    char *argv[] = { "Shell", "Assign", "PTYTEST-NO-SUCH-VOLUME:", "EXISTS", NULL };
+    int m, status = 0, err;
+    pid_t pid;
+
+    if ((err = spawn_on(&m, &pid, argv, NULL, -1)))
+    {
+        FAIL(name, "spawn: %s", strerror(err));
+        return;
+    }
+    if (!reap_within(pid, &status, 5000))
+        FAIL(name, "pid %ld still running: [%s]", (long)pid, shown());
+    else if (!exited_with(status, RETURN_WARN))
+        FAIL(name, "status 0x%x, expected exit %d: [%s]", status, RETURN_WARN, shown());
+    else
+        PASS("%s", name);
+    reap_hard(pid);
+    close(m);
+}
+
+static void case_spawn_shell_c(void)
+{
+    const char *name = "posix_spawnp(Shell -c line) runs the line whole, as $SHELL -c does";
+    char *argv[] = { "Shell", "-c", "Echo \"C-LINE\" \"OK\"", NULL };
+    int m, status = 0, err;
+    pid_t pid;
+
+    if ((err = spawn_on(&m, &pid, argv, NULL, -1)))
+    {
+        FAIL(name, "spawn: %s", strerror(err));
+        return;
+    }
+    if (!expect(m, "C-LINE OK", 5000))
+        FAIL(name, "no output: [%s]", shown());
+    else if (!reap_within(pid, &status, 5000))
+        FAIL(name, "pid %ld still running: [%s]", (long)pid, shown());
+    else if (!exited_with(status, 0))
+        FAIL(name, "status 0x%x", status);
+    else
+        PASS("%s", name);
+    reap_hard(pid);
+    close(m);
+}
+
 static void case_rounds(void)
 {
     const char *name = "100 open/close rounds leave memory flat";
@@ -1039,6 +1147,16 @@ int main(int argc, char **argv)
     BPTR probe;
 
     self = argv[0];
+    /* Children are this program by its full name: a bare name would be
+       looked up in the path. */
+    if (!strchr(self, '/') && !strchr(self, ':'))
+    {
+        static char full[512];
+
+        if (NameFromLock(GetProgramDir(), (STRPTR)full, sizeof(full))
+            && AddPart((STRPTR)full, (CONST_STRPTR)FilePart((CONST_STRPTR)self), sizeof(full)))
+            self = full;
+    }
     if (argc >= 3 && !strcmp(argv[1], "child"))
         return child_main(argv[2]);
 
@@ -1071,6 +1189,10 @@ int main(int argc, char **argv)
     case_dos_handles();
     case_amigados_commands();
     case_shell();
+    case_spawn_shell();
+    case_spawn_shell_hangup();
+    case_spawn_shell_command();
+    case_spawn_shell_c();
     case_rounds();
 
     printf("[PTY] result=%s pass=%d fail=%d skip=%d\n",

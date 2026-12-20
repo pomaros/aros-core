@@ -359,28 +359,26 @@ void __dos_Boot(struct DosLibrary *DOSBase, ULONG BootFlags, UBYTE Flags)
 
             D(bug("[DOS] %s: initialising CLI\n", __func__);)
 
+            shellrc = SystemTags(NULL,
+                       NP_Name, "Initial CLI",
+                       NP_WindowPtr,
+                           (BootFlags & BF_NO_BOOT_REQUESTERS)
+                               ? (IPTR)-1 : (IPTR)0,
+                       SYS_Background, FALSE,
+                       SYS_Asynch, FALSE,
+                       SYS_Input, cis,
+                       SYS_Output, cos,
+                       SYS_ScriptInput, cas,
 #ifdef DOS_REUSE_BOOT_PROCESS
-            if ((BootFlags & BF_NO_BOOT_REQUESTERS) && shellseg) {
-                /* Appliance boot: this process becomes the Initial CLI
-                 * rather than waiting on a second one, which would pin
-                 * another process and stack for the whole game. */
-                shellrc = internal_RunBootShell(shellseg, cis, cos, cas, DOSBase);
-            } else
+                       /* Appliance boot: this process becomes the Initial
+                        * CLI rather than waiting on a second one, which
+                        * would pin another process and stack for the whole
+                        * game. Without a C shell the BCPL CLI runs as its
+                        * own process. */
+                       SYS_CallingProcess,
+                           (BootFlags & BF_NO_BOOT_REQUESTERS) && shellseg,
 #endif
-            {
-                /* Also retain the BCPL CLI fallback when no C shell exists. */
-                shellrc = SystemTags(NULL,
-                           NP_Name, "Initial CLI",
-                           NP_WindowPtr,
-                               (BootFlags & BF_NO_BOOT_REQUESTERS)
-                                   ? (IPTR)-1 : (IPTR)0,
-                           SYS_Background, FALSE,
-                           SYS_Asynch, FALSE,
-                           SYS_Input, cis,
-                           SYS_Output, cos,
-                           SYS_ScriptInput, cas,
-                           TAG_END);
-            }
+                       TAG_END);
 #ifdef DOS_INITIAL_CONSOLE_NAME
             bug("[DOS-BOOT] initial-cli returned=%ld\n", shellrc);
 #endif

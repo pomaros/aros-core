@@ -18,6 +18,11 @@
 #include "dos_intern.h"
 #include "fs_driver.h"
 
+static LONG internal_RunShellHere(BPTR shellseg, CONST_STRPTR name, LONG cliType,
+                                  BPTR sis, BPTR sos, BPTR ses, BPTR cis,
+                                  BPTR currdir, ULONG eaflags, APTR window,
+                                  BOOL *started, struct DosLibrary *DOSBase);
+
 /*****************************************************************************
 
     NAME */
@@ -120,6 +125,7 @@
     BOOL isCustom      = FALSE;
     BOOL isAsynch      = FALSE;
     BOOL isBackground  = TRUE;
+    BOOL inProcess     = FALSE;
     LONG cliType       = CLI_INVALID;
     ULONG commandlen;
     LONG rc            = -1;
@@ -178,7 +184,18 @@
             case SYS_CliType:
                 cliType = (LONG)tag->ti_Data;
                 break;
+
+            case SYS_CallingProcess:
+                inProcess = tag->ti_Data ? TRUE : FALSE;
+                break;
         }
+    }
+
+    /* A shell run in place is synchronous and a C shell: the BCPL CLI
+     * runs as a handler of its own process. */
+    if (inProcess) {
+        isAsynch = FALSE;
+        isCLI = FALSE;
     }
 
     /* Validate cliType */
@@ -211,6 +228,8 @@
         /* invalid */
         goto end;
     }
+    if (inProcess && cliType != CLI_BOOT && cliType != CLI_SYSTEM)
+        goto end;
 
     /* Current directory - either provided or inherited. Duplicate it
        before anything is set up: BNULL would start the shell in the boot volume */
@@ -343,6 +362,23 @@
 
     if (!shellseg) {
         D(bug("[SystemTagList] No shell available\n"));
+        goto end;
+    }
+
+    if (inProcess) {
+        BOOL started;
+
+        rc = internal_RunShellHere(shellseg,
+            (CONST_STRPTR)GetTagData(NP_Name, (IPTR)shellName, tags), cliType,
+            sis, sos, ses, cis, currdir,
+            (commandlen && cliType == CLI_BOOT) ? EAF_INITIALCOMMAND : 0,
+            (APTR)GetTagData(NP_WindowPtr, (IPTR)me->pr_WindowPtr, tags),
+            &started, DOSBase);
+        if (started) {
+            /* The shell owned the directory and the command input */
+            dupdir = BNULL;
+            cis_opened = FALSE;
+        }
         goto end;
     }
 
@@ -572,90 +608,171 @@ end:
     AROS_LIBFUNC_EXIT
 } /* SystemTagList */
 
-#ifdef DOS_REUSE_BOOT_PROCESS
 /*
- * Run the boot shell in the calling process, the way the AmigaOS boot
- * process becomes the Initial CLI, instead of starting a second process
- * and blocking on it for as long as the boot shell runs. The startup
- * packet is the one SystemTagList() sends for CLI_BOOT. Its reply uses a
+ * Run a shell in the calling process instead of a new one (SYS_CallingProcess):
+ * the way the AmigaOS boot process becomes the Initial CLI, and the way a
+ * program that execs the user shell stays the same process. The startup
+ * packet is the one SystemTagList() sends to a new shell. Its reply uses a
  * private port because the shell does further DOS I/O after replying it.
+ *
+ * The shell takes over the process for as long as it runs: its CLI (a new
+ * one if it has none), streams, current and home directory, console and
+ * window. All of these are as before when it returns, the CLI's strings and
+ * command path included; only the local variables the shell set remain, as
+ * after a script. Once the shell has started, *started is TRUE and currdir
+ * and cis belong to it; on an earlier failure (-1) the caller keeps them.
  */
-LONG internal_RunBootShell(BPTR shellseg, BPTR sis, BPTR sos, BPTR script, struct DosLibrary *DOSBase)
+static LONG internal_RunShellHere(BPTR shellseg, CONST_STRPTR name, LONG cliType,
+                                  BPTR sis, BPTR sos, BPTR ses, BPTR cis,
+                                  BPTR currdir, ULONG eaflags, APTR window,
+                                  BOOL *started, struct DosLibrary *DOSBase)
 {
+    /* The CLI strings CliInitRun() and the shell's commands rewrite */
+    enum { STR_SETNAME, STR_COMMANDNAME, STR_COMMANDFILE, STR_PROMPT, STR_COUNT };
     struct Process *me = (struct Process *)FindTask(NULL);
+    struct CommandLineInterface *cli = Cli(), saved, *shellcli;
+    BSTR *strings[STR_COUNT];
+    UBYTE *copies = NULL;
+    LONG lengths[STR_COUNT];
     struct DosPacket *dp;
     struct ExtArg *ea;
     struct MsgPort *replyport;
-    BPTR currdir = BNULL;
-    BPTR olddir;
-    APTR oldReturnAddr;
+    BPTR *segArray = BADDR(me->pr_SegList);
+    BPTR olddir, oldhome, oldcis, oldcos, oldces, segCount, path = BNULL;
+    APTR oldconsole, oldwindow, oldReturnAddr;
     STRPTR oldName;
-    LONG rc = -1;
+    ULONG oldShellPrivate;
+    LONG oldflags, rc = -1, i;
+
+    *started = FALSE;
 
     dp = AllocDosObject(DOS_STDPKT, NULL);
     ea = AllocMem(sizeof(struct ExtArg), MEMF_PUBLIC | MEMF_CLEAR);
     replyport = CreateMsgPort();
-    if (!dp || !ea || !replyport)
+    if (cli)
     {
+        strings[STR_SETNAME]     = &cli->cli_SetName;
+        strings[STR_COMMANDNAME] = &cli->cli_CommandName;
+        strings[STR_COMMANDFILE] = &cli->cli_CommandFile;
+        strings[STR_PROMPT]      = &cli->cli_Prompt;
+        copies = AllocVec(STR_COUNT * 256, MEMF_ANY);
+        path = internal_CopyPath(cli->cli_CommandDir, DOSBase);
+    }
+    if (!dp || !ea || !replyport ||
+        (cli && (!copies || (cli->cli_CommandDir && !path))))
+    {
+        internal_FreePath(path, DOSBase);
         SetIoErr(ERROR_NO_FREE_STORE);
         goto end;
     }
 
-    if (me->pr_CurrentDir)
+    if (cli)
     {
-        currdir = DupLock(me->pr_CurrentDir);
-        if (!currdir)
-            goto end;
+        for (i = 0; i < STR_COUNT; i++)
+        {
+            lengths[i] = AROS_BSTR_strlen(*strings[i]);
+            if (lengths[i] > 255)
+                lengths[i] = 255;
+            CopyMem(AROS_BSTR_ADDR(*strings[i]), copies + i * 256, lengths[i]);
+        }
+        /* The shell gets a command path of its own */
+        saved = *cli;
+        cli->cli_CommandDir = path;
     }
 
+    dp->dp_Port = replyport;
+    dp->dp_Link->mn_ReplyPort = replyport;
+    dp->dp_Type = cliType;
+    dp->dp_Res1 = 0;                /* CliInitRun style */
+    dp->dp_Res2 = 0;
+    dp->dp_Arg1 = (IPTR)MKBADDR(cli);
+    dp->dp_Arg2 = (IPTR)sis;
+    dp->dp_Arg3 = (IPTR)sos;
+    dp->dp_Arg4 = (IPTR)(cis ? cis : sis);
+    dp->dp_Arg5 = (IPTR)currdir;
+    dp->dp_Arg6 = 1;
+    dp->dp_Arg7 = (IPTR)ea;         /* freed by CliInitRun() */
+    ea->ea_CES = ses;
+    ea->ea_Flags = eaflags;
+    ea = NULL;
+    *started = TRUE;                /* currdir is CliInitRun()'s now */
+
+    /* Detach what CliInitRun() and AROS_CLI release: the current directory
+     * (CliInitRun() unlocks an owned one) and the home directory.
+     */
+    olddir = CurrentDir(BNULL);
+    oldhome = me->pr_HomeDir;
+    me->pr_HomeDir = BNULL;
+    oldcis = me->pr_CIS;
+    oldcos = me->pr_COS;
+    oldces = me->pr_CES;
+    oldconsole = GetConsoleTask();
+    oldwindow = me->pr_WindowPtr;
+    oldflags = me->pr_Flags;
+    oldShellPrivate = me->pr_ShellPrivate;
+    oldReturnAddr = me->pr_ReturnAddr;
+    oldName = me->pr_Task.tc_Node.ln_Name;
+    segCount = segArray[0];
+
+    /* PRF_CLOSECLIERROR from here on means the shell's own error stream */
+    me->pr_Flags &= ~PRF_CLOSECLIERROR;
+    me->pr_WindowPtr = window;
+    me->pr_Task.tc_Node.ln_Name = (STRPTR)name;
+    CallEntry((STRPTR)dp, 0, (LONG_FUNC)((BPTR *)BADDR(shellseg) + 1), me);
+
+    if (GetMsg(replyport) != dp->dp_Link)
+        Alert(AN_QPktFail);
+    rc = dp->dp_Res1;
+
+    shellcli = Cli();
+    if (shellcli && (me->pr_Flags & PRF_CLOSECLIERROR))
+        Close(shellcli->cli_StandardError);
+    if (cli)
     {
-        dp->dp_Port = replyport;
-        dp->dp_Link->mn_ReplyPort = replyport;
-        dp->dp_Type = CLI_BOOT;
-        dp->dp_Res1 = 0;                /* CliInitRun style */
-        dp->dp_Res2 = 0;
-        dp->dp_Arg1 = (IPTR)MKBADDR(Cli());
-        dp->dp_Arg2 = (IPTR)sis;
-        dp->dp_Arg3 = (IPTR)sos;
-        dp->dp_Arg4 = (IPTR)(script ? script : sis);
-        dp->dp_Arg5 = (IPTR)currdir;
-        dp->dp_Arg6 = 1;
-        dp->dp_Arg7 = (IPTR)ea;         /* freed by CliInitRun() */
-        ea = NULL;
-        currdir = BNULL;                /* handed to CliInitRun() */
-
-        /* Detach the old directory before CliInitRun installs the duplicate.
-         * Only free an owned lock: a borrowed lock may belong to SYS: or
-         * another assign. AROS_CLI frees the duplicate on shell exit.
-         */
-        olddir = CurrentDir(BNULL);
-        if (olddir && (me->pr_Flags & PRF_FREECURRDIR))
-            UnLock(olddir);
-
-        oldReturnAddr = me->pr_ReturnAddr;
-        oldName = me->pr_Task.tc_Node.ln_Name;
-        me->pr_Task.tc_Node.ln_Name = "Initial CLI";
-        CallEntry((STRPTR)dp, 0, (LONG_FUNC)((BPTR *)BADDR(shellseg) + 1), me);
-        me->pr_ReturnAddr = oldReturnAddr;
-        me->pr_Task.tc_Node.ln_Name = oldName;
-
-        if (GetMsg(replyport) != dp->dp_Link)
-            Alert(AN_QPktFail);
-
-        rc = dp->dp_Res1;
-        SetIoErr(dp->dp_Res2);
+        internal_FreePath(shellcli->cli_CommandDir, DOSBase);
+        for (i = 0; i < STR_COUNT; i++)
+        {
+            CopyMem(copies + i * 256, AROS_BSTR_ADDR(*strings[i]), lengths[i]);
+            AROS_BSTR_setstrlen(*strings[i], lengths[i]);
+        }
+        *cli = saved;
     }
+    else if (shellcli)
+    {
+        /* CliInitRun() made the CLI: dispose of it as process exit would */
+        removefromrootnode(me, DOSBase);
+        FreeDosObject(DOS_CLI, shellcli);
+        me->pr_CLI = BNULL;
+    }
+
+    segArray[0] = segCount;
+    me->pr_Task.tc_Node.ln_Name = oldName;
+    me->pr_ReturnAddr = oldReturnAddr;
+    me->pr_ShellPrivate = oldShellPrivate;
+    me->pr_Flags = oldflags;
+    me->pr_WindowPtr = oldwindow;
+    SetConsoleTask(oldconsole);
+    me->pr_CES = oldces;
+    me->pr_COS = oldcos;
+    me->pr_CIS = oldcis;
+    me->pr_HomeDir = oldhome;
+    CurrentDir(olddir);             /* the shell freed its own */
+
+    SetIoErr(dp->dp_Res2);
 
 end:
-    if (currdir)
-        UnLock(currdir);
+    FreeVec(copies);
     if (replyport)
         DeleteMsgPort(replyport);
     if (ea)
         FreeMem(ea, sizeof(struct ExtArg));
     if (dp)
+    {
+        LONG err = IoErr();
+
         FreeDosObject(DOS_STDPKT, dp);
+        SetIoErr(err);
+    }
 
     return rc;
 }
-#endif

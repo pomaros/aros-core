@@ -9,6 +9,8 @@
 
 #include <exec/types.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <dos/dostags.h>
 #include <proto/dos.h>
 
 #include <aros/libcall.h>
@@ -17,6 +19,7 @@
 #include <ctype.h>
 #include <assert.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include <unistd.h>
@@ -390,6 +393,44 @@ done:
     return error;
 }
 
+/* The AmigaDOS user shell, the one NewShell opens, is the resident "Shell"
+   (L:UserShell-Seg), not a file in C:. exec*() and posix_spawn*() of the bare
+   name Shell run it when no file of that name is found: in the calling
+   process, which stays the same process (pid) until the shell ends. Without
+   arguments, and with interactive standard input, output and error (a
+   terminal), it is an interactive shell that reads its commands from
+   standard input until EndCLI or end of file. Otherwise it is a background
+   shell: it runs its arguments as one command line, as System() does, or
+   without arguments the commands on standard input, and ends. As with a
+   Unix shell, "Shell -c line" runs the command line given whole, which is
+   how programs run a command through $SHELL. */
+static BOOL is_user_shell(const char *name)
+{
+    return strcasecmp(name, "Shell") == 0;
+}
+
+static BOOL user_shell_available(void)
+{
+    struct Segment *seg;
+    BPTR lock;
+
+    Forbid();
+    seg = FindSegment((STRPTR)"shell", NULL, TRUE);
+    Permit();
+    if (seg)
+        return TRUE;
+    lock = Lock((CONST_STRPTR)"L:UserShell-Seg", SHARED_LOCK);
+    if (!lock)
+        return FALSE;
+    UnLock(lock);
+    return TRUE;
+}
+
+int __exec_user_shell(const char *name)
+{
+    return is_user_shell(name) && user_shell_available();
+}
+
 static char * assign_filename(const char *filename, int searchpath, struct PosixCIntBase *PosixCBase)
 {
     char *found, *copy;
@@ -400,6 +441,8 @@ static char * assign_filename(const char *filename, int searchpath, struct Posix
         return (char *)filename;
 
     error = __exec_search(filename, &found);
+    if (error == ENOENT && __exec_user_shell(filename))
+        return (char *)filename;
     if (error)
     {
         errno = error;
@@ -465,6 +508,7 @@ static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *c
     int argssize = 512;
     struct Process *me;
     struct __cwd_snapshot snapshot;
+    BOOL usershell = FALSE;
 
     if (!__cwd_runtime_snapshot(&snapshot))
     {
@@ -565,6 +609,11 @@ static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *c
         }
         Close(fh);
     }
+    else if (IoErr() == ERROR_OBJECT_NOT_FOUND && is_user_shell(filename2)
+             && user_shell_available())
+    {
+        usershell = TRUE;
+    }
     else
     {
         /* Simply assume it doesn't exist */
@@ -585,6 +634,28 @@ static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *c
         PosixCBase->exec_args[strlen(PosixCBase->exec_args) - 1] = '\n';
     else
         strcat(PosixCBase->exec_args, "\n");
+
+    if (usershell)
+    {
+        if (argv[1] && strcmp(argv[1], "-c") == 0 && argv[2])
+        {
+            size_t len = strlen(argv[2]);
+
+            PosixCBase->exec_args = AllocPooled(PosixCBase->exec_pool, len + 3);
+            if (!PosixCBase->exec_args)
+            {
+                errno = ENOMEM;
+                goto error;
+            }
+            /* An empty line still makes it a command: one blank line */
+            strcpy(PosixCBase->exec_args, len ? argv[2] : " ");
+            strcat(PosixCBase->exec_args, "\n");
+        }
+        /* No program to load: __exec_do_regular() runs the user shell for
+           an exec without a seglist. */
+        PosixCBase->exec_taskname = (char *)"Shell";
+        goto streams;
+    }
 
     /* let's make some sanity tests */
     struct stat st;
@@ -633,6 +704,7 @@ static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *c
         goto error;
     }
 
+streams:
     me = (struct Process *)FindTask(NULL);
 
     for (unsigned i = 0; i < 3; i++)
@@ -825,16 +897,37 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
     PosixCBase->exec_cwd = PosixCBase->exec_progdir = BNULL;
 
     D(bug("[__exec_do_regular] Running program, PosixCBase=%x\n", PosixCBase));
-    returncode = RunCommand(
-        PosixCBase->exec_seglist,
-        /* Launcher tasks (vfork children via CreateNewProc) may have no CLI;
-           Cli()==NULL here would be dereferenced at the stack-size argument.
-           Fall back to a generous fixed stack in that case. */
-        (cli ? cli->cli_DefaultStack * CLI_DEFAULTSTACK_UNIT
-             : 1024 * 1024),
-        (STRPTR)PosixCBase->exec_args,
-        strlen(PosixCBase->exec_args)
-    );
+    if (PosixCBase->exec_seglist)
+        returncode = RunCommand(
+            PosixCBase->exec_seglist,
+            /* Launcher tasks (vfork children via CreateNewProc) may have no
+               CLI; Cli()==NULL here would be dereferenced at the stack-size
+               argument. Fall back to a generous fixed stack in that case. */
+            (cli ? cli->cli_DefaultStack * CLI_DEFAULTSTACK_UNIT
+                 : 1024 * 1024),
+            (STRPTR)PosixCBase->exec_args,
+            strlen(PosixCBase->exec_args)
+        );
+    else
+    {
+        /* The user shell (see is_user_shell()), in this process */
+        BOOL command = PosixCBase->exec_args[0] != '\n';
+        BPTR sis = Input(), sos = Output(), ses = me->pr_CES ? me->pr_CES : sos;
+        BOOL terminal = sis && sos && IsInteractive(sis) && IsInteractive(sos)
+                        && IsInteractive(ses);
+
+        returncode = SystemTags(command ? PosixCBase->exec_args : NULL,
+                                SYS_Input, (IPTR)sis,
+                                SYS_Output, (IPTR)sos,
+                                SYS_Error, (IPTR)ses,
+                                SYS_UserShell, TRUE,
+                                SYS_Background, !(terminal && !command),
+                                SYS_CallingProcess, TRUE,
+                                NP_Name, (IPTR)"Shell",
+                                TAG_END);
+        if (returncode == -1)
+            returncode = 127;
+    }
 
     /* RunCommand() does not Close() standard output so may not flush either.
        So to be sure flush them here */

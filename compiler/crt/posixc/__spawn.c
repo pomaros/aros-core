@@ -311,9 +311,13 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
     {
         error = __exec_search(path, &found);
         errno = saved_errno;
-        if (error)
+        /* The user shell has no file: the launcher runs it by name */
+        if (error == ENOENT && __exec_user_shell(path))
+            error = 0;
+        else if (error)
             return error;
-        path = found;
+        else
+            path = found;
     }
 
     memset(&request, 0, sizeof(request));
