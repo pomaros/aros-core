@@ -46,7 +46,7 @@ mutations = {
     'pins-released-before-ack': ('create', '    Wait(admit->mask);\n    admitted = admit->result;\n    CRTThreadContextReleasePins(&set);\n', '    CRTThreadContextReleasePins(&set);\n    Wait(admit->mask);\n    admitted = admit->result;\n'),
     'pins-from-worker-copy': ('create', '    CRTThreadContextReleasePins(&set);\n', '    CRTThreadContextReleasePins(&inf->ctxset);\n'),
     'leave-not-called': ('create', '    CRTThreadContextLeave(&inf->ctxset);\n', ''),
-    'no-cancel-on-create-failure': ('create', '        CRTThreadContextCancel(&set);\n#endif\n        _pthread_free_affinity(affinity);\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);', '        /* leaked contexts */\n#endif\n        _pthread_free_affinity(affinity);\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);'),
+    'no-cancel-on-create-failure': ('create', '        CRTThreadContextCancel(&set);\n        _pthread_free_affinity(affinity);\n#endif\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);', '        /* leaked contexts */\n        _pthread_free_affinity(affinity);\n#endif\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);'),
     'memset-after-leave': ('create', '    else\n        ClearThreadInfo(inf);\n', '    else\n        memset(inf, 0, sizeof(ThreadInfo));\n'),
     'untracked-life': ('create', '        tracked = inf->life->tracked = TrackThreadLife(inf->life);\n', '        tracked = inf->life->tracked = FALSE;\n'),
     'memset-after-refusal': ('create', '            ClearThreadInfo(inf);\n            ReleaseSemaphore(&thread_sem);\n            return;\n', '            memset(inf, 0, sizeof(ThreadInfo));\n            ReleaseSemaphore(&thread_sem);\n            return;\n'),

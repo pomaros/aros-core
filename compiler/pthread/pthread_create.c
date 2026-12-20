@@ -364,8 +364,8 @@ static void StarterFunc(void)
         FreeVec(admit);
         FreeVec(life);
         CRTThreadContextCancel(&set);
-#endif
         _pthread_free_affinity(affinity);
+#endif
         return EAGAIN;
     }
 
@@ -379,8 +379,8 @@ static void StarterFunc(void)
             FreeVec(admit);
             FreeVec(life);
             CRTThreadContextCancel(&set);
-#endif
             _pthread_free_affinity(affinity);
+#endif
             return EAGAIN;
         }
         __atomic_store_n(&threads_used, threadnew + 1, __ATOMIC_RELEASE);
@@ -447,8 +447,8 @@ static void StarterFunc(void)
         FreeVec(admit);
         FreeVec(life);
         CRTThreadContextCancel(&set);
-#endif
         _pthread_free_affinity(affinity);
+#endif
         return EAGAIN;
     }
     ReleaseSemaphore(&thread_sem);
