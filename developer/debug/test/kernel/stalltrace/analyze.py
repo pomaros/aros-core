@@ -7,13 +7,16 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 
+VERSION = 2
+PREV, IDLED, MATCH = 8, 16, 4
+
 
 def parse(path):
     names, events, stats = {}, [], {}
     bins = defaultdict(Counter)
     started = ended = False
     for line in path.read_text(encoding="latin1").splitlines():
-        if line.startswith("StallTrace v1 unit=us "):
+        if line.startswith(f"StallTrace v{VERSION} unit=us "):
             if started:
                 raise ValueError("use a single capture per file")
             started = True
@@ -33,9 +36,10 @@ def parse(path):
                 cpu, low, count = map(int, line.split()[1:])
                 bins[cpu][low] += count
             elif line.startswith("event "):
-                _, us, cpu, kind, task, pri, state, flags, source, delay = line.split()
-                events.append((int(us), int(cpu), kind, int(task), int(pri),
-                               int(state), int(flags), int(source), int(delay)))
+                _, us, cpu, kind, *fields = line.split()
+                if len(fields) != 9:
+                    raise ValueError("unexpected event: " + line)
+                events.append((int(us), int(cpu), kind) + tuple(int(f) for f in fields))
             elif line.strip():
                 raise ValueError("unexpected record: " + line)
     if not ended:
@@ -47,6 +51,15 @@ def parse(path):
         raise ValueError("missing CPU summary")
     events.sort(key=lambda e: e[0])  # stable for equal stamps on a CPU
     return names, events, stats, bins
+
+
+def holder(names, flags, prev, prev_pri, prev_us):
+    """What the CPU did since its previous decision, as text."""
+    if not flags & PREV:
+        return "unknown"
+    if flags & IDLED:
+        return f"idle {prev_us} us"
+    return f"{prev} {names.get(prev, '')} pri {prev_pri} ran {prev_us} us".replace("  ", " ")
 
 
 def percentile(hist, pct):
@@ -70,19 +83,31 @@ def main():
               f"overwritten={row['overwritten']}  collisions={row['collisions']}  "
               f"backwards={row['backwards']}")
     trace, slow = [], []
-    for us, cpu, kind, task, pri, state, flags, source, delay in events:
+    held = defaultdict(lambda: [0, 0, 0])
+    for us, cpu, kind, task, pri, state, flags, source, delay, prev, prev_pri, prev_us in events:
         name = f"{task} {names.get(task, '')}".strip()
+        before = holder(names, flags, prev, prev_pri, prev_us)
         trace.append(dict(ph="i", s="t", ts=us, pid=1, tid=cpu, name=f"{kind} {name}",
-                          args=dict(priority=pri, state=state, flags=flags)))
-        if kind == "run" and flags & 4:
-            slow.append((delay, us, source, cpu, name))
+                          args=dict(priority=pri, state=state, flags=flags, before=before)))
+        if kind == "run" and flags & MATCH:
+            slow.append((delay, us, source, cpu, name, before))
             # Separate tracks for different tasks, including cross-CPU wakes.
             trace.append(dict(ph="X", ts=us-delay, dur=delay, pid=2, tid=task,
                               name=f"ready {name}", args=dict(source=source, cpu=cpu)))
+            if flags & PREV:
+                key = "idle" if flags & IDLED else f"{prev} {names.get(prev, '')}".strip()
+                row = held[key]
+                row[0] += 1
+                row[1] += delay
+                row[2] = max(row[2], prev_us)
     if slow:
-        print("Longest retained ready-to-run delays")
-        for delay, us, source, cpu, name in sorted(slow, reverse=True)[:12]:
-            print(f"{delay:9d} us  CPU {source}->{cpu}  at {us}  {name}")
+        print("Longest retained ready-to-run delays, and what the CPU did before")
+        for delay, us, source, cpu, name, before in sorted(slow, reverse=True)[:12]:
+            print(f"{delay:9d} us  CPU {source}->{cpu}  at {us}  {name}  after {before}")
+    if held:
+        print("Before retained dispatches: runs, summed delay us, longest stretch us")
+        for key, (count, total, longest) in sorted(held.items(), key=lambda kv: -kv[1][1])[:12]:
+            print(f"{count:6d} {total:10d} {longest:10d}  {key}")
     if args.perfetto:
         if not events:
             parser.error("no retained events to export")

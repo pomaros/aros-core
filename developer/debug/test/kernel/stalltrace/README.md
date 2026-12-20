@@ -19,6 +19,10 @@ StallTrace DUMP >RAM:slow.txt
 
 MINUS means minimum microseconds. The example retains dispatches with a
 measured delay of at least 500 us. All matched wakes count in the histogram.
+Each retained dispatch also names what its CPU did just before: the task it
+ran, with its priority and how long, or idle. When several tasks wait
+together, the first one dispatched after the wait names the task that held
+the CPU; the analyzer sums the delays by that holder.
 For a timeline of individual decisions, omit MINUS.
 
 ```
@@ -66,8 +70,11 @@ resolution. An idle event is a decision, not a measurement of idle time.
   extra scheduler locks. A disabled probe only tests admission. Kernel and
   command must agree on the version and size in `aros/stalltrace.h`.
   Each event line gives time in us, CPU, kind, task ID, priority, Exec
-  state, flags, source CPU and delay in us. Flags 1, 2 and 4 indicate
-  quantum expiry, front insertion and a valid delay respectively.
+  state, flags, source CPU, delay in us, and what the CPU did since its
+  previous decision: task ID, priority and length in us. Flags 1, 2 and 4
+  indicate quantum expiry, front insertion and a valid delay. Flag 8 marks
+  a known previous stretch, flag 16 an idle one (task ID 0). The first
+  decision on a CPU after START has none.
   A bin gives destination CPU, inclusive lower edge in us and count.
   Positive bins double in width. The last starts at 2^30 us and is open.
 

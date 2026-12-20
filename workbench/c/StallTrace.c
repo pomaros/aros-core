@@ -20,7 +20,7 @@
 int __nocommandline = 1;
 APTR KernelBase;
 struct Device *TimerBase;
-const char version[] = "$VER: StallTrace 1.0 (19.12.2026)";
+const char version[] = "$VER: StallTrace 2.0 (20.12.2026)";
 
 /* Never read the log of a running capture. No DOS output, allocation or
  * task enumeration until control has been released. */
@@ -83,7 +83,7 @@ static void names(const struct StallLog *snapshot)
 static void report(const struct StallLog *snapshot, BOOL summary)
 {
     static const char *const events[] = {"switch", "wake", "run", "idle", "cancel"};
-    printf("StallTrace v1 unit=us capacity=%u\n", STALL_ENTRIES);
+    printf("StallTrace v%u unit=us capacity=%u\n", STALL_VERSION, STALL_ENTRIES);
     if (!summary)
         names(snapshot);
     for (unsigned i = 0; i < STALL_CPUS; ++i)
@@ -107,10 +107,11 @@ static void report(const struct StallLog *snapshot, BOOL summary)
         for (uint64_t j = first; j < log->written; ++j)
         {
             const struct StallEvent *e = &log->events[j % STALL_ENTRIES];
-            printf("event %llu %u %s %u %d %u %u %u %llu\n",
+            printf("event %llu %u %s %u %d %u %u %u %llu %u %d %u\n",
                 (unsigned long long)e->us, i, e->event <= STALL_CANCEL ? events[e->event] : "?",
                 (unsigned)e->task, (int)e->priority, e->state, e->flags, e->source,
-                (unsigned long long)e->delay);
+                (unsigned long long)e->delay, (unsigned)e->prev, (int)e->prev_priority,
+                (unsigned)e->prev_us);
         }
     }
     puts("StallTrace end");
