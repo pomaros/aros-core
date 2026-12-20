@@ -151,12 +151,19 @@ USER_LDFLAGS     :=
 # comments before make evaluates the architecture condition.
 #MM workbench-c : workbench-c-stalltrace
 #MM workbench-c-quick : workbench-c-stalltrace-quick
+#MM workbench-c : workbench-c-taskaffinity
+#MM workbench-c-quick : workbench-c-taskaffinity-quick
 ifeq ($(AROS_TARGET_CPU)-$(AROS_TARGET_VARIANT),aarch64-smp)
 #MM workbench-c-stalltrace : includes linklibs
 %build_prog mmake=workbench-c-stalltrace progname=StallTrace \
     files=StallTrace targetdir=$(AROS_C) uselibs="stdcio" coverageinstr=no
+#MM workbench-c-taskaffinity : includes linklibs
+%build_prog mmake=workbench-c-taskaffinity progname=TaskAffinity \
+    files=TaskAffinity targetdir=$(AROS_C) uselibs="stdcio" coverageinstr=no
 else
 workbench-c-stalltrace workbench-c-stalltrace-quick:
+	$(Q)$(NOP)
+workbench-c-taskaffinity workbench-c-taskaffinity-quick:
 	$(Q)$(NOP)
 endif
 
