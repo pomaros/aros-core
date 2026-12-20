@@ -16,6 +16,9 @@
 #include <stdint.h>
 
 #include "kernel_cpu.h"
+#include "kernel_base.h"
+#include "kernel_interrupts.h"
+#include <aros/aarch64/cpucontext.h>
 #include "kernel_intern.h"
 #include "cpu_monitor.h"
 #include "kernel_intr.h"
@@ -369,6 +372,40 @@ static void irq_mask_abort(void)
     ++local->irq_mask_abandoned;
 }
 
+/* Native ABI adapters use exception 0 for Linux SVC, trampoline return
+ * and a presence probe. Restricted domains consume their own traps first.
+ * Only copy the public integer context. Never import EL, interrupt masks,
+ * address-space state, or an FPU pointer from the callback. */
+static int native_svc_extension(struct AROSAppleRuntimeFrame *frame)
+{
+    struct ExceptionContext regs;
+    const uint64_t nzcv = UINT64_C(0xf0000000);
+
+    if (frame->vector != 8 || (frame->spsr & 31) != 0 ||
+        (frame->service != 0 && frame->service != 0x4c53 &&
+         frame->service != 0x4c54))
+        return 0;
+    for (unsigned i = 0; i < 29; ++i)
+        regs.x[i] = frame->x[i];
+    regs.fp = frame->x[29];
+    regs.lr = frame->x[30];
+    regs.sp = frame->sp;
+    regs.pc = frame->elr;
+    regs.cpsr = (ULONG)frame->spsr;
+    regs.Flags = 0;
+    regs.fpuContext = NULL;
+    if (!krnRunExceptionHandlers(KernelBase, 0, &regs))
+        return 0;
+    for (unsigned i = 0; i < 29; ++i)
+        frame->x[i] = regs.x[i];
+    frame->x[29] = regs.fp;
+    frame->x[30] = regs.lr;
+    frame->sp = regs.sp;
+    frame->elr = regs.pc;
+    frame->spsr = (frame->spsr & ~nzcv) | (regs.cpsr & nzcv);
+    return 1;
+}
+
 static int runtime_handle_exception(struct AROSAppleRuntimeFrame *frame)
 {
     uintptr_t (*callback)(void);
@@ -441,6 +478,9 @@ static int runtime_handle_exception(struct AROSAppleRuntimeFrame *frame)
         else
             ++AROSAppleRuntimeLocal()->proof->el1_service_count;
     }
+
+    if (native_svc_extension(frame))
+        return 1;
 
     /* The scheduler entries, and the two run list moves SMP Exec asks for. */
     if ((service >= AROS_APPLE_RUNTIME_SVC_KERNEL_BASE &&
