@@ -11,6 +11,7 @@ POSIXC := \
     __dl \
     __cwd_context \
     __cwd_runtime __cwd_runtime_call \
+    __mman \
     __fd_namespace \
     __fdesc \
     __reclock \

@@ -13,6 +13,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include "__fdesc.h"
+#include <unistd.h>
+
+/* ACTION_FLUSH covers both the file data and its metadata. */
+int fdatasync(int fd)
+{
+    return fsync(fd);
+}
 
 /*****************************************************************************
 

@@ -24,9 +24,12 @@ struct __fd_namespace {
        one fd.library reference of its own (__getfdslot()), which close()
        and the table's disposal release. */
     BOOL registry_tried;
+    struct SignalSemaphore map_guard;
+    struct __posixc_map *maps;
     struct __posixc_children *children; /* posix_spawn() children, lazily */
     struct __posixc_sigproc *sigproc;   /* the process: __posixc_signal.c */
 };
+void __posixc_mman_release_namespace(struct __fd_namespace *space);
 struct __fd_namespace *__fd_namespace_create(ULONG process_id);
 BOOL __fd_namespace_retain(struct __fd_namespace *space);
 /* Called after the last admission/instance reference is gone. The callback

@@ -517,6 +517,7 @@ int execv(const char *path, char *const argv[]);
 int execve(const char *path, char *const argv[], char *const envp[]);
 int fchdir(int fd);
 int fsync(int fd);
+int fdatasync(int fd);
 pid_t getpid(void);
 pid_t getppid(void);
 uid_t getuid(void);

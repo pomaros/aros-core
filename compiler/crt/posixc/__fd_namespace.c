@@ -11,6 +11,7 @@ struct __fd_namespace *__fd_namespace_create(ULONG process_id)
         space->references = 1;
         space->process_id = process_id;
         InitSemaphore(&space->guard);
+        InitSemaphore(&space->map_guard);
     }
     return space;
 }

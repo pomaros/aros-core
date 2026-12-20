@@ -209,3 +209,9 @@ USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/..
 USER_INCLUDES := -I$(SRCDIR)/$(CURDIR)/..
 USER_CPPFLAGS := -D_GNU_SOURCE
 %build_prog mmake=test-crt-posixc-stdio-closed progname=stdio_closed files=stdio_closed targetdir=$(EXEDIR) uselibs="pthread"
+
+#MM- test-crt-posixc : test-crt-posixc-mmap-private
+#MM- test-crt-posixc-quick : test-crt-posixc-mmap-private-quick
+#MM test-crt-posixc-mmap-private : includes includes-copy linklibs kernel
+%build_prog mmake=test-crt-posixc-mmap-private \
+    progname=mmap_private files=mmap_private targetdir=$(EXEDIR) uselibs="pthread"
