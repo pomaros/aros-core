@@ -110,6 +110,17 @@
         (struct StdCIntBase *)__aros_getbase_StdCBase();
     D(bug("[%s] %s()\n", STDCNAME, __func__));
 
+    /* A POSIX signal still pending is delivered before the program ends
+       (aros/crt_signals.h, sp_Deliver): one whose default action ends the
+       process enters this function again, as an abnormal exit. */
+    {
+        const struct CRTSignalProvider *provider;
+        APTR process = __stdc_sigprocess(&provider);
+
+        if (process && provider->sp_Version >= 2)
+            provider->sp_Deliver(process);
+    }
+
     struct ETask *etask = GetETask(FindTask(NULL));
     if (etask)
         etask->et_Result1 = *StdCBase->startup_errorptr;

@@ -21,7 +21,11 @@
     too. Exec task exceptions are not used: tc_ExceptCode is never called by
     the aarch64-apple kernel and is called in kernel mode by aarch64-native,
     so a thread that never reaches a delivery point (a compute loop, a wait
-    in another library) takes its signal when it next gets to one.
+    in another library) takes its signal when it next gets to one. The end
+    of the program is one (stdc's program end calls the provider's
+    sp_Deliver before the exit functions): a program whose bsdsocket call
+    took the wake and returned EINTR, and that then returns from main() or
+    calls exit(), dies of a pending SIGTERM instead of exiting normally.
 
     A handler runs in a thread that does not block its signal, with the
     action's mask added; a blocking call it interrupted returns EINTR unless
@@ -891,6 +895,20 @@ static void provider_programend(APTR process)
     ending(proc, DYING_EXIT, 0, 1, 0);
 }
 
+/* The program is about to end (stdc's program end, before the exit
+   functions): what a wait of another library took the wake of is
+   delivered now. Once the program's task has left (main_exiting), its exit
+   path runs again and __posixc_sig_deliver() has nothing more to do. */
+static void provider_deliver(APTR process)
+{
+    struct __posixc_sigthread *thr = process;
+    struct PosixCIntBase *base;
+
+    if (self(&base) != thr || !must_act(base, thr))
+        return;
+    __posixc_sig_deliver();
+}
+
 static const struct CRTSignalProvider provider =
 {
     CRT_SIGNALS_VERSION,
@@ -899,7 +917,8 @@ static const struct CRTSignalProvider provider =
     provider_raise,
     provider_exit,
     provider_threadexit,
-    provider_programend
+    provider_programend,
+    provider_deliver
 };
 
 static int sig_init(LIBBASETYPEPTR base)

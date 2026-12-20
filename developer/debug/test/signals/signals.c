@@ -10,16 +10,19 @@
     waitpid(), sleep(), nanosleep(), usleep(), pthread_cond_wait(),
     pthread_cond_timedwait(), pthread_join(), sem_wait() and a contended
     pthread mutex, the main thread itself and the main thread parked in a
-    join while workers run. Then handlers (a SIGTERM handler that exits
+    join while workers run, and a wait of another library (an Exec Wait()
+    that the wake ends, as it ends a bsdsocket call with EINTR) followed
+    by the end of the program. Then handlers (a SIGTERM handler that exits
     with its own code; EINTR from read(), poll() and nanosleep(); no EINTR
-    with SA_RESTART), masks (a child blocking SIGTERM survives it and dies
-    of SIGKILL; sigpending()), raise() and kill(getpid()), SIGKILL that
-    cannot be caught, SIGCHLD ignored by default, a break sent to the
-    child's task (a Shell CTRL-C) that ends it as SIGINT, a multi-threaded child
-    that leaves no task behind, a plain AmigaDOS command that gets the
-    break, kill() on an exited child not yet reaped, a pidfd that becomes
-    readable, and 200 spawn/kill rounds that leave descriptors and memory
-    flat.
+    with SA_RESTART; a handler run at the end of the program after a
+    foreign wait, a blocked signal not), masks (a child blocking SIGTERM
+    survives it and dies of SIGKILL; sigpending()), raise() and
+    kill(getpid()), SIGKILL that cannot be caught, SIGCHLD ignored by
+    default, a break sent to the child's task (a Shell CTRL-C) that ends it
+    as SIGINT, a multi-threaded child that leaves no task behind, a plain
+    AmigaDOS command that gets the break, kill() on an exited child not yet
+    reaped, a pidfd that becomes readable, and 200 spawn/kill rounds that
+    leave descriptors and memory flat.
 
     Each case prints "[SIG] PASS name" or "[SIG] FAIL name: why"; a case
     that cannot run on this system prints "[SIG] SKIP name: why". The last
@@ -95,6 +98,12 @@ static void on_signal(int sig)
 {
     (void)sig;
     handled++;
+}
+
+/* An exit function: the handler ran before it (43), or did not (44). */
+static void exit_by_handled(void)
+{
+    _exit(handled == 1 ? 43 : 44);
 }
 
 static void install(int sig, int flags)
@@ -198,6 +207,35 @@ static int child_main(const char *mode)
         getsockname(s, (struct sockaddr *)&a, &len);
         ready();
         recv(s, &c, 1, 0);
+    }
+    else if (!strcmp(mode, "foreign") || !strcmp(mode, "foreign-exit"))
+    {
+        /* A wait of another library: the wake ends it the way it ends a
+           bsdsocket call with EINTR, and no POSIX delivery point follows
+           before the program ends. */
+        ready();
+        Wait(SIGBREAKF_CTRL_C);
+        if (!strcmp(mode, "foreign-exit"))
+            exit(0);
+    }
+    else if (!strcmp(mode, "foreign-handler"))
+    {
+        install(SIGTERM, 0);
+        atexit(exit_by_handled);
+        ready();
+        Wait(SIGBREAKF_CTRL_C);
+        return 0; /* exit_by_handled() decides the status */
+    }
+    else if (!strcmp(mode, "foreign-masked"))
+    {
+        sigset_t s;
+
+        sigemptyset(&s);
+        sigaddset(&s, SIGTERM);
+        sigprocmask(SIG_BLOCK, &s, NULL);
+        ready();
+        Wait(SIGBREAKF_CTRL_C);
+        return 5;
     }
     else if (!strcmp(mode, "poll"))
     {
@@ -946,7 +984,7 @@ int main(int argc, char **argv)
     static const char *waits[] = {
         "read", "write", "console", "socket", "poll", "select", "waitpid",
         "sleep", "nanosleep", "usleep", "condwait", "condtimedwait", "join",
-        "semwait", "mutex", "parked", NULL
+        "semwait", "mutex", "parked", "foreign", "foreign-exit", NULL
     };
     int i;
 
@@ -980,6 +1018,10 @@ int main(int argc, char **argv)
     case_exit("poll EINTR after a handler", "eintr-poll", SIGUSR1, 0, NULL, 500);
     case_exit("nanosleep EINTR after a handler", "eintr-nanosleep", SIGUSR1, 0, NULL, 500);
     case_exit("read restarted with SA_RESTART", "restart-read", SIGUSR1, 0, "x", 500);
+    case_exit("SIGTERM handler runs at the end after a foreign wait", "foreign-handler",
+              SIGTERM, 43, NULL, 500);
+    case_exit("blocked SIGTERM not delivered at the end after a foreign wait",
+              "foreign-masked", SIGTERM, 5, NULL, 500);
     case_masked();
     case_allmasked();
     case_threads(SIGTERM);

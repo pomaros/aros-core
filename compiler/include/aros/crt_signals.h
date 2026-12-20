@@ -5,7 +5,7 @@
     Copyright (C) 2026, John KNIPPER <code@jkn.me>.
     Distributed under the AROS Public License 1.1.
 
-    Desc: the C runtime's signal provider, version 1.
+    Desc: the C runtime's signal provider, version 2.
 
     stdc.library holds signal(), raise(), abort() and exit(). Signals that
     one program sends another (kill()), the signal mask of each thread and
@@ -32,6 +32,9 @@
     - The provider structure and its hooks stay valid and unchanged until
       it is withdrawn. Withdrawing takes the semaphore exclusively, so it
       waits for every sp_Current() in progress.
+    - The registry keeps its name across versions; a caller uses a hook
+      added by a later version only when sp_Version says the provider has
+      it (sp_Deliver: version 2).
 */
 
 #include <exec/types.h>
@@ -45,7 +48,7 @@
 #include <aros/crt_thread_context.h>
 
 #define CRT_SIGNALS_SEMNAME "crt.signals.v1"
-#define CRT_SIGNALS_VERSION 1
+#define CRT_SIGNALS_VERSION 2
 
 struct CRTSignalProvider
 {
@@ -75,6 +78,19 @@ struct CRTSignalProvider
     /* The task that started the program has run its exit functions: the
        other threads of the process stop at their next delivery point. */
     void (*sp_ProgramEnd)(APTR process);
+
+    /* Version 2. Deliver the signals pending for the calling thread that it
+       does not block, as at any delivery point of the runtime: handlers run
+       here, and the default action of a signal ends the process and does
+       not return. The caller holds nothing.
+       stdc calls it in the task that started the program when the program
+       ends (main() returned, exit(), _Exit(), abort()), before the exit
+       functions run: a wait in another library (a bsdsocket call that
+       returned EINTR) took the wake signal of a POSIX signal without
+       delivering it, and a program that then ends must not end normally.
+       Ended by a signal, the program enters its exit path again,
+       abnormally. */
+    void (*sp_Deliver)(APTR process);
 };
 
 /* The public registry. Never freed. */
