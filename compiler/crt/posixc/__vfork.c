@@ -338,6 +338,18 @@ D(bug("launcher: executing command\n"));
     FreeSignal(child_signal);
 
     D(bug("launcher: closing libraries\n"));
+    /* The launcher's streams are the parent's (NP_Input/Output/Error above):
+       borrowed, and possibly closed by now. Closing the bases below may also
+       drop the last reference to them, and the stdcio close hook writes its
+       saved buffering mode into the handle that is still pr_CIS or pr_COS.
+       Let go of them first, as posix_spawn()'s launcher does. */
+    {
+        struct Process *me = (struct Process *)FindTask(NULL);
+
+        me->pr_CIS = BNULL;
+        me->pr_COS = BNULL;
+        me->pr_CES = BNULL;
+    }
     CloseLibrary((struct Library *)PosixCBase->PosixCBase.StdCIOBase);
     CloseLibrary((struct Library *)PosixCBase->PosixCBase.StdCBase);
     CloseLibrary((struct Library *)PosixCBase);
