@@ -371,16 +371,32 @@ static void case_close_during_wait(void)
         PASS(name);
 }
 
-static void case_mixed(int sock)
+static void case_mixed(int published)
 {
     const char *name = "mixed-owners";
-    int ev = eventfd(0, 0), p[2];
+    int ev = eventfd(0, 0), p[2], sock = -1;
     struct pollfd f[4];
     struct later l;
     pthread_t t;
     int n, count = 3;
 
-    if (pipe(p) != 0) { FAIL(name, "pipe"); close(ev); return; }
+    /* A socket that stays idle: the loopback pair of case_sockets() ends at
+       EOF, which is readable. */
+    if (published >= 0)
+    {
+        struct sockaddr_in a;
+
+        memset(&a, 0, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sock = socket(AF_INET, SOCK_DGRAM, 0);
+        if (sock >= 0 && bind(sock, (struct sockaddr *)&a, sizeof(a)))
+        {
+            CloseSocket(sock);
+            sock = -1;
+        }
+    }
+    if (pipe(p) != 0) { FAIL(name, "pipe"); close(ev); if (sock >= 0) CloseSocket(sock); return; }
     f[0].fd = p[0]; f[0].events = POLLIN;
     f[1].fd = ev; f[1].events = POLLIN;
     f[2].fd = -1; f[2].events = POLLIN;        /* skipped */
@@ -391,10 +407,12 @@ static void case_mixed(int sock)
     pthread_join(t, NULL);
     if (n != 1 || f[0].revents || f[1].revents != POLLIN || f[2].revents ||
         (count == 4 && f[3].revents))
-        FAIL(name, "n=%d revents %#x %#x %#x", n, f[0].revents, f[1].revents, f[2].revents);
+        FAIL(name, "n=%d revents %#x %#x %#x %#x", n, f[0].revents, f[1].revents, f[2].revents,
+             count == 4 ? f[3].revents : 0);
     else
         PASS(name);
     if (sock < 0) printf("[RDY] mixed-owners ran without a socket entry\n");
+    else CloseSocket(sock);
     close(ev);
     close(p[0]);
     close(p[1]);
