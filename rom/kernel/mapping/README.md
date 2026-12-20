@@ -88,3 +88,36 @@ pins drained and acknowledged translation removal before returning physical
 backing, while preserving the virtual reservation. The coordinator supplies
 zero backing through the pager, owns physical allocation/free and transactional
 range handling, and must not treat component success as hardware qualification.
+
+## File page-in queue
+
+`file_pager.c` connects the mapping engine, the domain pins and the page
+filler. The owner supplies resident slots per backing file and retains its
+independent handle through the last I/O retirement. The mapping owner is
+the address of its domain pin. All views of one file share the queue.
+The coordinator must hold the mapping lock across each transition below,
+except during the actual fill and release of temporary storage.
+
+1. `KrnFilePagerFault` either returns the existing mapping decision or
+   appends a request and retains its mapping. The caller registers a
+   waiter before unlocking. A full queue leaves an absent page unchanged.
+   Arrange a retry after retirement. No DOS call runs on the fault stack.
+2. A worker takes the oldest pending request. It drops the lock before
+   `KrnFilePagerFill`. The DOS adapter in `rom/dos/pager_io.c` opens a
+   retained handle from a duplicated lock and uses `ACTION_READ_AT64`
+   through the handler port. Only the handler task enters the filesystem.
+3. Before acknowledging a write or truncate, the serialized handler must
+   report the affected range to `KrnFilePagerChanged`. An overlapping
+   read already taken by the worker becomes stale. A size change also
+   invalidates any running EOF or tail decision. Queued reads observe
+   the current length when taken.
+4. `KrnFilePagerFinish` verifies the lease and mapping generation.
+   Discard unpublished pages outside the lock. Retire the lease and
+   wake waiters even on cancellation. Closing a domain prevents new
+   submissions. The worker must still drain existing requests.
+
+The guest probe drives admission explicitly, then starts a separate worker
+and checks a real DOS read after the original handle closes. It exercises
+one read-only view. Platform exception dispatch, joining the resident cache
+across aliases, native mutation callbacks and shared writeback still need
+integration before a handler can advertise shared mappings.

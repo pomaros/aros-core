@@ -110,3 +110,35 @@ until every slice has retired. No data bytes or PTEs move in this operation.
 Three mutations remove the drained-page check or corrupt the slice/attachment
 offset; each must fail its designated semantic assertion. These component
 checks do not implement the native allocation lifetime or a Linux mmap API.
+
+## File queue and DOS worker
+
+Run from the root of the common core with a fresh output directory in
+`OUT`. The host check covers an overlapping write, two readers, saturation,
+EOF followed by growth, stale completions and close with I/O in flight.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -Irom/kernel/mapping rom/kernel/mapping/file_pager.c \
+    rom/kernel/mapping/pager.c rom/kernel/mapping/mapping.c \
+    rom/kernel/mapping/domain.c \
+    developer/debug/test/kernel/mapping_host/file_pager_test.c \
+    -o "$OUT/file_pager_test" && "$OUT/file_pager_test"
+```
+
+With the AArch64 AROS compiler driver and a configured SDK, build the
+guest probe with the same four mapping sources and the DOS adapter.
+
+```sh
+"$CC" --target=aarch64-unknown-aros --sysroot="$SDK" -B"$TOOLS" \
+    -O2 -mcmodel=large -fno-pic -fno-pie -Irom/kernel/mapping -Irom/dos \
+    rom/kernel/mapping/file_pager.c rom/kernel/mapping/pager.c \
+    rom/kernel/mapping/mapping.c rom/kernel/mapping/domain.c \
+    rom/dos/pager_io.c developer/debug/test/kernel/mapping_host/file_pager_guest.c \
+    -lpthread -o "$OUT/PagerTest"
+```
+
+Run `PagerTest AFSPLUS19:alpha0.from-aros` on a disposable volume after
+the AFS+ file probe has written the five bytes `hello`. Expect
+`PAGER retained read PASS`. Admission is explicit. No exception handler
+is installed by this program.
