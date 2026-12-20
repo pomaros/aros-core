@@ -375,18 +375,26 @@ static void irq_mask_abort(void)
 /* Native ABI adapters use exception 0 for Linux SVC, trampoline return
  * and a presence probe. Restricted domains consume their own traps first.
  * Only copy the public integer context. Never import EL, interrupt masks,
- * address-space state, or an FPU pointer from the callback. */
+ * address-space state, or an FPU pointer from the callback.
+ *
+ * Exec-time only: before KernelBase there are no handlers to offer the
+ * trap to. The register copies go through volatile stores: a plain loop
+ * becomes a memcpy call, and this code is laid out with the pre-Exec
+ * runtime functions tests/early-kernel-runtime.sh holds to integer-only
+ * code without block calls. */
 static int native_svc_extension(struct AROSAppleRuntimeFrame *frame)
 {
     struct ExceptionContext regs;
+    volatile __typeof__(regs.x[0]) *to_regs = regs.x;
+    volatile uint64_t *to_frame = frame->x;
     const uint64_t nzcv = UINT64_C(0xf0000000);
 
-    if (frame->vector != 8 || (frame->spsr & 31) != 0 ||
+    if (!KernelBase || frame->vector != 8 || (frame->spsr & 31) != 0 ||
         (frame->service != 0 && frame->service != 0x4c53 &&
          frame->service != 0x4c54))
         return 0;
     for (unsigned i = 0; i < 29; ++i)
-        regs.x[i] = frame->x[i];
+        to_regs[i] = frame->x[i];
     regs.fp = frame->x[29];
     regs.lr = frame->x[30];
     regs.sp = frame->sp;
@@ -397,7 +405,7 @@ static int native_svc_extension(struct AROSAppleRuntimeFrame *frame)
     if (!krnRunExceptionHandlers(KernelBase, 0, &regs))
         return 0;
     for (unsigned i = 0; i < 29; ++i)
-        frame->x[i] = regs.x[i];
+        to_frame[i] = regs.x[i];
     frame->x[29] = regs.fp;
     frame->x[30] = regs.lr;
     frame->sp = regs.sp;
