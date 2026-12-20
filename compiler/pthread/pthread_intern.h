@@ -131,12 +131,40 @@ typedef struct
 #ifdef __AROS__
     struct CRTThreadContextSet ctxset;
     struct PThreadAdmission *admit;
+    // until the worker's process is removed; NULL once the system does not
+    // track it
+    struct PThreadLife *life;
 #endif
     // set by the program's exit when it parks this worker, and by the
     // worker itself once it is parked (ParkHandler)
     BOOL parking;
     ULONG parked;
 } ThreadInfo;
+
+#ifdef __AROS__
+/*
+ * A worker executes program code after it has told its joiner that it is
+ * finished, and on another CPU the joiner runs meanwhile: the program may
+ * end and its segment be unloaded before the worker is out of it. The
+ * worker therefore holds sem for its whole life and hands the release to
+ * task.resource, which performs it when the process is removed, from system
+ * code. The program's segment goes only once every life is released.
+ */
+struct PThreadLife
+{
+    struct MinNode node;
+    struct SignalSemaphore sem;
+    BOOL tracked;       /* task.resource releases sem at the removal */
+    BOOL leaked;        /* the worker was parked and never ends */
+};
+
+extern struct MinList thread_lives;
+// free the lives whose processes are gone; returns how many are left that
+// are not leaked. Call with thread_sem held.
+ULONG ReapThreadLives(void);
+// called by the worker: hold life->sem and register its release
+BOOL TrackThreadLife(struct PThreadLife *life);
+#endif
 
 #ifdef __AROS__
 /* Two references: worker publishes its result and drops its reference before

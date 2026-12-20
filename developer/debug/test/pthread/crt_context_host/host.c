@@ -18,7 +18,11 @@ __thread struct Task *this_task;
 /* ---- the AROS pthread names, apart from the host's ---- */
 typedef unsigned int aros_pthread_t;
 struct sched_param_aros { int sched_priority; };
-typedef struct { void *stackaddr; size_t stacksize; int detachstate; struct sched_param_aros param; } aros_pthread_attr_t;
+typedef struct { unsigned long bits[2]; } cpu_set_t;
+typedef struct { void *stackaddr; size_t stacksize; int detachstate; struct sched_param_aros param; int affinityset; cpu_set_t affinity; } aros_pthread_attr_t;
+/* pthread_attr_setaffinity_np() is not exercised: no mask is ever made */
+static int _pthread_cpuset_to_mask(size_t n, const cpu_set_t *set, APTR *mask) { (void)n; (void)set; (void)mask; abort(); }
+static void _pthread_free_affinity(APTR mask) { assert(mask == NULL); }
 #undef PTHREAD_KEYS_MAX
 #undef PTHREAD_THREADS_MAX
 #undef PTHREAD_DESTRUCTOR_ITERATIONS
@@ -40,6 +44,7 @@ static inline int aros_pthread_attr_init(aros_pthread_attr_t *a) { memset(a, 0, 
 #define NP_StackSize 2
 #define NP_UserData 3
 #define NP_Name 4
+#define NP_Affinity 6
 #define TAG_IGNORE 5
 #define TAG_DONE 0
 struct SignalSemaphore thread_sem, tls_sem;
@@ -164,15 +169,59 @@ static void provider_register(struct provider *p)
 }
 
 static struct Task *CreateNewProcTags(IPTR tag, ...);
+/* task.resource releases a worker's life when its process is removed: here
+   when its host thread's entry has returned (task_main) */
+struct PThreadLife;
+struct MinList thread_lives;
+static BOOL TrackThreadLife(struct PThreadLife *life);
+static ULONG ReapThreadLives(void);
+#define ADDTAIL(l, n) AddTail((struct List *)(l), (struct Node *)(n))
 /* A C-library call from pthread's worker code: only while a runtime is in */
 static void *crt_memset(void *d, int c, size_t n) { assert(this_task->crt_live > 0); return memset(d, c, n); }
 /* ---- the actual pthread code ---- */
 #include "pthread_actual.c"
 
+/* ---- the lives task.resource releases ---- */
+static __thread struct PThreadLife *held_life;
+static atomic_int lives_held, lives_tracked;
+static BOOL TrackThreadLife(struct PThreadLife *life)
+{
+    assert(this_task != creator_task && !held_life);
+    held_life = life; atomic_fetch_add(&lives_held, 1); atomic_fetch_add(&lives_tracked, 1);
+    return TRUE;
+}
+/* a life is free once its worker has left all program code */
+static struct PThreadLife *released[64]; static int released_count;
+static pthread_mutex_t released_lock = PTHREAD_MUTEX_INITIALIZER;
+static ULONG ReapThreadLives(void)
+{
+    ULONG left = 0;
+    struct MinNode *n, *next;
+    for (n = thread_lives.mlh_Head; (next = n->mln_Succ); n = next)
+    {
+        struct PThreadLife *life = (struct PThreadLife *)n; int gone = 0;
+        pthread_mutex_lock(&released_lock);
+        for (int i = 0; i < released_count; i++)
+            if (released[i] == life) { released[i] = released[--released_count]; gone = 1; break; }
+        pthread_mutex_unlock(&released_lock);
+        if (gone) { Remove((struct Node *)n); FreeVec(life); } else left++;
+    }
+    return left;
+}
+
 /* ---- the CreateNewProc mock: a host thread per Task ---- */
 static int fail_create;
 struct newtask { struct Task task; void (*entry)(void); };
-static void *task_main(void *x) { struct newtask *t = x; this_task = &t->task; t->entry(); return NULL; }
+static void *task_main(void *x)
+{
+    struct newtask *t = x; this_task = &t->task; t->entry();
+    if (held_life)
+    {
+        pthread_mutex_lock(&released_lock); released[released_count++] = held_life; pthread_mutex_unlock(&released_lock);
+        atomic_fetch_sub(&lives_held, 1); held_life = NULL;
+    }
+    return NULL;
+}
 static pthread_t host_threads[64]; static struct newtask *host_tasks[64]; static int host_count;
 static struct Task *CreateNewProcTags(IPTR tag, ...)
 {
@@ -232,6 +281,7 @@ int main(void)
     pthread_rwlock_init(&thread_sem.lock, NULL); pthread_rwlock_init(&tls_sem.lock, NULL);
 
     NEWLIST(&SysBase->SemaphoreList);
+    NEWLIST(&thread_lives);
     assert(CRTThreadContextsGet(TRUE));
     provider_register(&prov[0]); provider_register(&prov[1]);
     aros_pthread_t id; aros_pthread_attr_t detached; aros_pthread_attr_init(&detached); detached.detachstate = AROS_CREATE_DETACHED;
@@ -244,8 +294,11 @@ int main(void)
     assert(atomic_load(&prov[0].entered) == 1 && atomic_load(&prov[1].captured) == 0);
     /* A's pin closed by the creator; B, inactive, never opened */
     assert(atomic_load(&prov[0].creator_closes) == 1 && atomic_load(&prov[1].creator_closes) == 0 && !(this_task->crt_live > 0));
+    /* the worker's life is filed and held until its process is gone */
+    assert(atomic_load(&lives_tracked) == 1 && thread_lives.mlh_Head->mln_Succ && ReapThreadLives() <= 1);
     free_slot(id);
     assert(atomic_load(&started) == 1 && atomic_load(&start_saw_worker) == 1 && atomic_load(&prov[0].left) == 1);
+    assert(atomic_load(&lives_held) == 0 && ReapThreadLives() == 0 && !thread_lives.mlh_Head->mln_Succ);
 
     /* 2. no provider active: no runtime is invented for the worker. */
     reset(); prov[0].active = prov[1].active = 0;
@@ -326,8 +379,10 @@ int main(void)
     prov[1].hooks->tc_LibName = name;
 
     reset();
+    /* every worker's process is gone: each life can be freed */
+    assert(atomic_load(&lives_held) == 0 && ReapThreadLives() == 0);
     /* left: the permanent registry and pthread's ThreadInfo slots; every
-       context and every admission token was freed */
+       context, admission token and life was freed */
     assert(atomic_load(&live_mem) == 1 + (int)threads_used);
     printf("PASS: owned admission: success after Enter, second-Enter failure, capture/token/create failures, creator runtime closed, fast detached worker, reload during capture, inactive never opened, pin failure, unrepresentable set\n");
     return 0;

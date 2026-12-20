@@ -26,7 +26,7 @@ def block(text, start):
 
 c = create.read_text(); it = intern.read_text(); pc = pthreadc.read_text()
 threadinfo = it[it.index('typedef struct\n{\n    void *(*start)(void *);'):it.index('} ThreadInfo;') + len('} ThreadInfo;')]
-admission = block(it, 'struct PThreadAdmission\n')+';'
+admission = block(it, 'struct PThreadAdmission\n')+';\n'+block(it, 'struct PThreadLife\n')+';'
 clear = block(c, 'static void ClearThreadInfo(')
 release = block(c, 'static void ReleaseAdmission(')
 starter = block(c, 'static void StarterFunc(void)')
@@ -46,8 +46,9 @@ mutations = {
     'pins-released-before-ack': ('create', '    Wait(admit->mask);\n    admitted = admit->result;\n    CRTThreadContextReleasePins(&set);\n', '    CRTThreadContextReleasePins(&set);\n    Wait(admit->mask);\n    admitted = admit->result;\n'),
     'pins-from-worker-copy': ('create', '    CRTThreadContextReleasePins(&set);\n', '    CRTThreadContextReleasePins(&inf->ctxset);\n'),
     'leave-not-called': ('create', '    CRTThreadContextLeave(&inf->ctxset);\n', ''),
-    'no-cancel-on-create-failure': ('create', '        CRTThreadContextCancel(&set);\n#endif\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);', '        /* leaked contexts */\n#endif\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);'),
+    'no-cancel-on-create-failure': ('create', '        CRTThreadContextCancel(&set);\n#endif\n        _pthread_free_affinity(affinity);\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);', '        /* leaked contexts */\n#endif\n        _pthread_free_affinity(affinity);\n        return EAGAIN;\n    }\n    ReleaseSemaphore(&thread_sem);'),
     'memset-after-leave': ('create', '    else\n        ClearThreadInfo(inf);\n', '    else\n        memset(inf, 0, sizeof(ThreadInfo));\n'),
+    'untracked-life': ('create', '        tracked = inf->life->tracked = TrackThreadLife(inf->life);\n', '        tracked = inf->life->tracked = FALSE;\n'),
     'memset-after-refusal': ('create', '            ClearThreadInfo(inf);\n            ReleaseSemaphore(&thread_sem);\n            return;\n', '            memset(inf, 0, sizeof(ThreadInfo));\n            ReleaseSemaphore(&thread_sem);\n            return;\n'),
 
 }
@@ -61,6 +62,7 @@ expected_causes = {
     'no-cancel-on-create-failure': 'Assertion failed: (atomic_load(&prov[0].cancelled) == 1 && GetThreadId(NULL) != PTHREAD_THREADS_MAX)',
     'memset-after-leave': 'Assertion failed: (this_task->crt_live > 0)',
     'memset-after-refusal': 'Assertion failed: (this_task->crt_live > 0)',
+    'untracked-life': 'Assertion failed: (atomic_load(&lives_tracked) == 1',
 }
 # A use after free, which AddressSanitizer finds and ThreadSanitizer does not.
 memory_only = {'worker-frees-token'}

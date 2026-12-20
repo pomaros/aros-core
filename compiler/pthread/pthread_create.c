@@ -62,6 +62,7 @@ static void StarterFunc(void)
     struct Task *waiter;
     int i, j;
     int foundkey = TRUE;
+    BOOL tracked = FALSE;
 #ifdef USE_ASYNC_CANCEL
     APTR oldexcept;
 #endif
@@ -89,7 +90,13 @@ static void StarterFunc(void)
         struct PThreadAdmission *admit = inf->admit;
         struct Task *creator = admit->creator;
         ULONG mask = admit->mask;
-        BOOL admitted = CRTThreadContextEnter(&inf->ctxset);
+        BOOL admitted;
+
+        // first: the program must not end without waiting for this process
+        tracked = inf->life->tracked = TrackThreadLife(inf->life);
+        if (!tracked)
+            inf->life = NULL;
+        admitted = CRTThreadContextEnter(&inf->ctxset);
 
         inf->admit = NULL;
         admit->result = admitted;
@@ -205,8 +212,11 @@ static void StarterFunc(void)
     else
         ClearThreadInfo(inf);
     ReleaseSemaphore(&thread_sem);
-    // the joiner may unload our code: let it run once we are gone
-    Forbid();
+    // The joiner may end the program, and the program's end waits for our
+    // process's removal (TrackThreadLife()). Untracked, only Forbid() holds
+    // the joiner off until we are gone, and only on a single CPU.
+    if (!tracked)
+        Forbid();
     if (waiter)
         Signal(waiter, SIGF_PARENT);
 }
@@ -291,6 +301,7 @@ static void StarterFunc(void)
 #ifdef __AROS__
     struct CRTThreadContextSet set;
     struct PThreadAdmission *admit;
+    struct PThreadLife *life;
     BYTE sigbit;
     ULONG i;
     BOOL admitted;
@@ -321,9 +332,13 @@ static void StarterFunc(void)
     }
     // AllocVec: memory from a thread's C runtime goes away with the thread
     admit = AllocVec(sizeof(*admit), MEMF_PUBLIC | MEMF_CLEAR);
-    sigbit = admit ? AllocSignal(-1) : -1;
+    // AllocVec too: the life outlives the thread, freed by a later reap
+    life = admit ? AllocVec(sizeof(*life), MEMF_PUBLIC | MEMF_CLEAR) : NULL;
+    sigbit = life ? AllocSignal(-1) : -1;
     if (sigbit < 0)
     {
+        if (life)
+            FreeVec(life);
         if (admit)
             FreeVec(admit);
         CRTThreadContextCancel(&set);
@@ -334,6 +349,7 @@ static void StarterFunc(void)
     admit->creator = GET_THIS_TASK;
     admit->mask = 1UL << sigbit;
     SetSignal(0, admit->mask);
+    InitSemaphore(&life->sem);
 #endif
 
     ObtainSemaphore(&thread_sem);
@@ -346,6 +362,7 @@ static void StarterFunc(void)
 #ifdef __AROS__
         FreeSignal(sigbit);
         FreeVec(admit);
+        FreeVec(life);
         CRTThreadContextCancel(&set);
 #endif
         _pthread_free_affinity(affinity);
@@ -360,6 +377,7 @@ static void StarterFunc(void)
 #ifdef __AROS__
             FreeSignal(sigbit);
             FreeVec(admit);
+            FreeVec(life);
             CRTThreadContextCancel(&set);
 #endif
             _pthread_free_affinity(affinity);
@@ -388,6 +406,7 @@ static void StarterFunc(void)
     for (i = 0; i < inf->ctxset.cs_Count; i++)
         inf->ctxset.cs_Entries[i].ce_Pin = NULL;
     inf->admit = admit;
+    inf->life = life;
 
 #endif
 
@@ -426,6 +445,7 @@ static void StarterFunc(void)
 #ifdef __AROS__
         FreeSignal(sigbit);
         FreeVec(admit);
+        FreeVec(life);
         CRTThreadContextCancel(&set);
 #endif
         _pthread_free_affinity(affinity);
@@ -441,6 +461,15 @@ static void StarterFunc(void)
     CRTThreadContextReleasePins(&set);
     FreeSignal(sigbit);
     ReleaseAdmission(admit);
+    // the worker holds its life now (even a refused one, until its end),
+    // so no reap can free it before the program's end can see it
+    ObtainSemaphore(&thread_sem);
+    ReapThreadLives();
+    if (life->tracked)
+        ADDTAIL(&thread_lives, &life->node);
+    else
+        FreeVec(life);
+    ReleaseSemaphore(&thread_sem);
     if (!admitted)
         return EAGAIN;
 

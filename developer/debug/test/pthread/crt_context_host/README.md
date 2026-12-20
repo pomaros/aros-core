@@ -11,8 +11,11 @@ process creation and two runtime providers are boundary models.
 Scenarios cover acknowledgement before successful creation, partial Enter
 failure, capture/token/process-creation refusal, creator code lifetime through
 admission, worker exit, detached slot retirement, module replacement during
-capture, inactive providers, pin refusal and overlong names. Nine compiled
-ASan/UBSan mutations and eight TSan mutations must fail for their named cause.
+capture, inactive providers, pin refusal and overlong names. Each worker
+hands its life record to a task.resource model that releases it once the
+host thread's entry has returned; the creator files it and the program's
+records are all freed at the end. Ten compiled ASan/UBSan mutations and nine
+TSan mutations must fail for their named cause.
 Timeouts and compilation failures never count as successful controls. Runtime
 calls from worker teardown are instrumented to refuse calls after Leave.
 

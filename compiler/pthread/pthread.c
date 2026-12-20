@@ -81,6 +81,7 @@ TWIN_FIELD(struct SignalSemaphore, ss_Owner, struct __pthread_twin_signalsemapho
 TWIN_FIELD(struct SignalSemaphore, ss_QueueCount, struct __pthread_twin_signalsemaphore, __queuecount);
 #if defined(__AROS__)
 #include <proto/task.h>
+#include <resources/task_rt.h>
 #endif
 
 
@@ -2785,6 +2786,50 @@ static void OnceCleanup(void *arg)
 //
 
 #ifdef __AROS__
+struct MinList thread_lives;
+
+ULONG ReapThreadLives(void)
+{
+    struct PThreadLife *life, *next;
+    ULONG left = 0;
+
+    ForeachNodeSafe(&thread_lives, life, next)
+    {
+        if (life->leaked)
+            continue;
+        // the semaphore is free only once task.resource has released it
+        if (AttemptSemaphore(&life->sem))
+        {
+            REMOVE(&life->node);
+            FreeVec(life);
+        }
+        else
+            left++;
+    }
+
+    return left;
+}
+
+BOOL TrackThreadLife(struct PThreadLife *life)
+{
+    struct Library *TaskResBase = tlstaskres;
+    struct RTRequest request = {
+        .size = sizeof(request),
+        .action = RT_ADOPT,
+        .type = RT_SEMAPHORE,
+        .flags = RTF_EXCLUSIVE,
+        .object = (IPTR)&life->sem,
+    };
+
+    ObtainSemaphore(&life->sem);
+    if (TaskResBase && TaskResBase->lib_NegSize >= 22 * LIB_VECTSIZE &&
+        TaskResourceControl(&request))
+        return TRUE;
+    ReleaseSemaphore(&life->sem);
+
+    return FALSE;
+}
+
 // exit(), abort() or an unhandled signal in a thread: the program's exit code
 // has to run in the program's task (stdc.library asks it to break), so only
 // this thread ends
@@ -2804,6 +2849,11 @@ int __pthread_Init_Func(void)
 
     InitSemaphore(&thread_sem);
     InitSemaphore(&tls_sem);
+#ifdef __AROS__
+    NEWLIST((struct List *)&thread_lives);
+    if (!tlstaskres)
+        tlstaskres = OpenResource("task.resource");
+#endif
 
 #if !defined(__AMIGA__) || defined(__MORPHOS__)
     memset(&timer_shared_mp, 0, sizeof(timer_shared_mp));
@@ -2862,6 +2912,8 @@ AROS_UFH3S(ULONG, ParkHandler,
 #define EXIT_WAIT_TICKS 100
 // How long it then waits for the survivors to be parked
 #define PARK_WAIT_TICKS 50
+// How long it waits for finished workers' processes to be removed
+#define LIFE_WAIT_SECONDS 2
 
 void __pthread_Exit_Func(void)
 {
@@ -2883,8 +2935,9 @@ void __pthread_Exit_Func(void)
     for (i = 1; i < threads_used; i++)
     {
         inf = threads[i];
-        // idle workers never return: cancel them. A finished thread's task
-        // is gone; thread_sem keeps a running one from finishing meanwhile
+        // idle workers never return: cancel them. A finished thread only
+        // has its process's end left; thread_sem keeps a running one from
+        // finishing meanwhile
         ObtainSemaphore(&thread_sem);
         if (inf->task && !inf->finished)
             pthread_cancel(i);
@@ -2935,6 +2988,11 @@ void __pthread_Exit_Func(void)
             Signal(task, SIGBREAKF_CTRL_C);
             bug("[pthread] exit: worker %u (%s) never reached a cancellation point; parked\n",
                 (unsigned)i, task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "");
+#ifdef __AROS__
+            // its life is never released: do not wait for it
+            if (inf->life)
+                inf->life->leaked = TRUE;
+#endif
             // the parked task still points at this record
             inf->task = NULL;
             parked = TRUE;
@@ -2980,6 +3038,42 @@ void __pthread_Exit_Func(void)
                     (unsigned)i);
         }
     }
+
+#ifdef __AROS__
+    // A finished or joined worker can still be executing its last program
+    // instructions, on another CPU: the segment may only go once each
+    // worker's process is removed. That end is system code, so it comes.
+    {
+        struct timeval now;
+        struct timespec deadline;
+        struct PThreadLife *life;
+        ULONG left;
+
+        gettimeofday(&now, NULL);
+        deadline.tv_sec = now.tv_sec + LIFE_WAIT_SECONDS;
+        deadline.tv_nsec = now.tv_usec * 1000;
+        for (;;)
+        {
+            ObtainSemaphore(&thread_sem);
+            left = ReapThreadLives();
+            life = NULL;
+            if (left)
+                ForeachNode(&thread_lives, life)
+                    if (!life->leaked)
+                        break;
+            ReleaseSemaphore(&thread_sem);
+            if (!left)
+                break;
+            // only this task frees records now: life stays valid
+            if (_obtain_sema_timed(&life->sem, &deadline, FALSE) != 0)
+            {
+                bug("[pthread] exit: %u worker processes did not end\n", (unsigned)left);
+                break;
+            }
+            ReleaseSemaphore(&life->sem);
+        }
+    }
+#endif
 
     // the main thread's slot stays usable for later exit code
     ObtainSemaphore(&thread_sem);
