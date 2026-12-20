@@ -66,6 +66,15 @@
     *StdCBase->exit_jmpbuf = *exitjmp;
     errno = 0; /* Reset at program entry, never on an additional library open. */
     StdCBase->startup_task = FindTask(NULL);
+
+    /* The program starts in its process, if the task has one */
+    {
+        const struct CRTSignalProvider *provider;
+        APTR process = __stdc_sigprocess(&provider);
+
+        if (process && provider->sp_Version >= 4)
+            provider->sp_ProgramStart(process);
+    }
 }
 
 /*****************************************************************************

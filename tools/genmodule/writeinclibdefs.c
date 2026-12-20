@@ -223,6 +223,7 @@ void writeinclibdefs(struct config *cfg)
                 "\n"
                 "LIBBASETYPEPTR __GM_GetBaseParent(LIBBASETYPEPTR);\n"
                 "ULONG __GM_GetBaseOpenCount(LIBBASETYPEPTR);\n"
+                "void __GM_RetireBase(LIBBASETYPEPTR);\n"
         );
     }
 

@@ -52,6 +52,7 @@ struct Library *__cwd_admission_leave(struct __cwd_admission *admission);
 void __cwd_admission_cancel(struct __cwd_admission *admission);
 void __cwd_admission_abandon(struct __cwd_admission *admission);
 struct __fd_namespace *__cwd_admission_namespace(BOOL *pending); /* retained result */
+BOOL __cwd_runtime_can_unbind(struct PosixCIntBase *base);
 
 #define POSIXC_CONTEXT_NAME_FROM_LOCK 100
 #define POSIXC_CONTEXT_SYSTEM 101

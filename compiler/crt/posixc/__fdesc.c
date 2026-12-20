@@ -1056,6 +1056,30 @@ void __exit_fd(struct PosixCIntBase *PosixCBase)
     PosixCBase->fcb_holds_count = PosixCBase->fcb_holds_size = 0;
 }
 
+/* A library the program loaded may have opened this base in the program's
+   task, from its initialisation (egl.library does, for the C runtime of its
+   own code), and keeps it open for as long as it stays loaded: the last
+   close of the program and of what started it (a posix_spawn() launcher)
+   is then not the base's last one, and the base outlives the program. The
+   process must not: when the closes in the task leave only the opens those
+   libraries took during the program (program_held, __posixc_signal.c),
+   the base is ended at once, as at its last close (__GM_RetireBase()),
+   and the process with it, as POSIX exit() ends it: the descriptors are
+   closed, the record locks released, the children and signals let go,
+   the standard bases it published closed. The base then only serves
+   those references: the task's later opens get a new base, and the last
+   close frees it, from any task. */
+static int __fd_program_close(struct PosixCIntBase *base)
+{
+    if (!(base->flags & PROGRAM_ENDED) || !base->program_held ||
+        __GM_GetBaseOpenCount(base) != base->program_held + 1 ||
+        base->fd_owner != base || !base->fd_namespace ||
+        base->sigthread.task != FindTask(NULL) || !__cwd_runtime_can_unbind(base))
+        return TRUE;
+    __GM_RetireBase(base);
+    return TRUE;
+}
+
 /* Can another task be inside, or waiting for, this semaphore? */
 static BOOL semaphore_busy(struct SignalSemaphore *sem)
 {
@@ -1145,6 +1169,8 @@ void __updatestdio(void)
 
 ADD2OPENLIB(__init_fd, 2);
 ADD2CLOSELIB(__exit_fd, 2);
+/* after runtime_can_close(), which may refuse the close */
+ADD2CANCLOSELIB(__fd_program_close, 10);
 ADD2ABORTOPENLIB(__exit_fd, 2);
 
 /* Dispatch never borrows an owner table or object across an unprotected gap.

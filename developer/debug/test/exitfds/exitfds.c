@@ -26,11 +26,18 @@
     still running on its CPU when the program ends. Once a lock case's child has ended, its file must also
     be closed: the driver can delete it. The observer and the
     program on the slave write what they saw to a file in T:.
+    - lock-held: as lock-fread, the idle worker parked with its lock,
+      and the program's C runtime is still open when the program ends,
+      as when a library the program loaded opened it in the program's
+      task (egl.library) and stays loaded. The next process started
+      must still get the lock.
 
     Each case prints "[XFD] PASS name" or "[XFD] FAIL name: why"; the last
     line is "[XFD] result=PASS|FAIL pass=N fail=N". The PTY cases need
     L:pty-handler and DEVS:DOSDrivers/PTY mounted, the others PIPE:.
 */
+
+#include <proto/exec.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -99,7 +106,7 @@ static int get_result(const char *file, char *line, size_t size, int ms)
 
 struct work
 {
-    const char *how;    /* read, fread, poll, lockwait, flock, spin */
+    const char *how;    /* read, fread, poll, lockwait, flock, spin, held */
     int fd;
     int lockfd;
     volatile int ready;
@@ -144,7 +151,7 @@ static void *worker(void *arg)
     w->ready = 1;
     if (!strcmp(w->how, "read"))
         read(w->fd, buf, sizeof(buf));
-    else if (!strcmp(w->how, "fread"))
+    else if (!strcmp(w->how, "fread") || !strcmp(w->how, "held"))
     {
         FILE *f = fdopen(w->fd, "r");
 
@@ -262,6 +269,35 @@ static int child(const char *kind, const char *how, const char *tag)
         sleep_ms(10);
     /* let the worker block, and the program it talks to start */
     sleep_ms(500);
+    /* What a library's initialisation does when the program loads it: it
+       opens the C runtime in the program's task, and keeps it open for as
+       long as it stays loaded, past the program's end. */
+    if (!strcmp(how, "held") && !OpenLibrary((CONST_STRPTR)"posixc.library", 0))
+    {
+        printf("[XFD] child: OpenLibrary posixc.library failed\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* take <file>: the next process; exits 0 if it gets the record lock on
+   bytes 0-9 of file, 3 if another process holds it */
+static int take(const char *file)
+{
+    struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 10 };
+    int fd = open(file, O_RDWR);
+
+    if (fd < 0)
+        return 2;
+    if (fcntl(fd, F_SETLK, &fl))
+    {
+        fl.l_type = F_WRLCK;
+        if (!fcntl(fd, F_GETLK, &fl) && fl.l_type != F_UNLCK)
+            printf("[XFD] take: held by process %d\n", (int)fl.l_pid);
+        close(fd);
+        return 3;
+    }
+    close(fd);
     return 0;
 }
 
@@ -312,9 +348,8 @@ static int observer(const char *file)
 
 /* --- the driver --- */
 
-static int run_child(const char *kind, const char *how, const char *tag)
+static int run_argv(char **argv, int *code)
 {
-    char *argv[] = { self, "child", (char *)kind, (char *)how, (char *)tag, NULL };
     int status = 0, err;
     pid_t pid;
 
@@ -323,7 +358,18 @@ static int run_child(const char *kind, const char *how, const char *tag)
         return err;
     if (waitpid(pid, &status, 0) != pid)
         return errno;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : EIO;
+    if (!WIFEXITED(status))
+        return EIO;
+    *code = WEXITSTATUS(status);
+    return 0;
+}
+
+static int run_child(const char *kind, const char *how, const char *tag)
+{
+    char *argv[] = { self, "child", (char *)kind, (char *)how, (char *)tag, NULL };
+    int code = 0, err = run_argv(argv, &code);
+
+    return err ? err : code ? EIO : 0;
 }
 
 static void case_pipe(const char *how)
@@ -369,8 +415,20 @@ static void case_lock(const char *how)
         FAIL(name, "child: %s", strerror(err));
     else
     {
+        char *argv[] = { self, "take", file, NULL };
+        int code = 0;
+
         fl.l_start = 0;
-        if (fcntl(fd, F_SETLK, &fl))
+        /* lock-held: the next process asks first, as a program started
+           again after the child's would */
+        if (!strcmp(how, "held") && ((err = run_argv(argv, &code)) || code))
+        {
+            if (err)
+                FAIL(name, "the next process: %s", strerror(err));
+            else
+                FAIL(name, "the next process did not get the lock (exit %d): the child's process did not end", code);
+        }
+        else if (fcntl(fd, F_SETLK, &fl))
             FAIL(name, "the child's record lock is still held: F_SETLK 0-9: %s", strerror(errno));
         else
         {
@@ -424,6 +482,8 @@ int main(int argc, char **argv)
         return slave(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "observer"))
         return observer(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "take"))
+        return take(argv[2]);
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     case_pipe("read");
@@ -433,6 +493,7 @@ int main(int argc, char **argv)
     case_lock("fread");
     case_lock("flock");
     case_lock("spin");
+    case_lock("held");
     case_pty("read");
     case_pty("fread");
     printf("[XFD] result=%s pass=%d fail=%d\n", failed ? "FAIL" : "PASS", passed, failed);

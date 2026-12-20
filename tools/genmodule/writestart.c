@@ -307,6 +307,7 @@ static void writedecl(FILE *out, struct config *cfg)
                     "    APTR retaddr;\n"
                     "    BPTR cis, cos, ces;\n"
                     "    LIBBASETYPEPTR oldpertaskbase;\n"
+                    "    BOOL retired; /* __GM_RetireBase() */\n"
             );
         }
         fprintf(out,
@@ -1626,6 +1627,7 @@ static void writeopenlib(FILE *out, struct config *cfg)
             if (cfg->options & OPTION_PERTASKBASE)
                 fprintf(out,
                         "        dupbase->task = thistask;\n"
+                        "        dupbase->retired = FALSE;\n"
                         "        if (thistask->tc_Node.ln_Type == NT_PROCESS)\n"
                         "        {\n"
                         "             dupbase->retaddr = ((struct Process *)thistask)->pr_ReturnAddr;\n"
@@ -1697,6 +1699,36 @@ static void writecloselib(FILE *out, struct config *cfg)
             );
         return;
     }
+    if ((cfg->options & OPTION_PERTASKBASE) && cfg->modtype != DEVICE)
+        fprintf(out,
+                "/* Ends base now, in the task that owns it, as its last close would:\n"
+                "   the CLOSELIB functions run, the relative libraries are closed, and\n"
+                "   the offset table and the task's slot go back to what they were\n"
+                "   before it was opened. The library calls it when what the base\n"
+                "   stands for in the task has ended (a program's C runtime, once the\n"
+                "   program has) while another module still holds it open. The base\n"
+                "   then only serves those references: later opens in the task get a\n"
+                "   new base, and its last close, from any task, only frees it. */\n"
+                "void __GM_RetireBase(LIBBASETYPEPTR base)\n"
+                "{\n"
+                "    struct __GM_DupBase *dupbase = (struct __GM_DupBase *)base;\n"
+                "    char *offsettable;\n"
+                "\n"
+                "    if (dupbase->retired || dupbase->task != FindTask(NULL))\n"
+                "        return;\n"
+                "    dupbase->retired = TRUE;\n"
+                "    offsettable = __aros_getoffsettable();\n"
+                "    __aros_setoffsettable(base);\n"
+                "    set_call_libfuncs(SETNAME(CLOSELIB), -1, 0, base);\n"
+                "    set_close_rellibraries(base);\n"
+                "    __aros_setoffsettable(offsettable == (char *)base\n"
+                "                          ? (char *)dupbase->oldbase : offsettable);\n"
+                "    if (__GM_GetPerTaskBase() == base)\n"
+                "        __GM_SetPerTaskBase(dupbase->oldpertaskbase);\n"
+                "    dupbase->task = NULL;\n"
+                "}\n"
+                "\n"
+        );
     if (cfg->modtype != DEVICE)
         fprintf(out,
                 "AROS_LH0 (BPTR, GM_UNIQUENAME(CloseLib),\n"
@@ -1776,6 +1808,23 @@ static void writecloselib(FILE *out, struct config *cfg)
         fprintf(out,
                 "    LIBBASETYPEPTR rootbase = GM_ROOTBASE_FIELD(LIBBASE);\n"
                 "    struct __GM_DupBase *dupbase = (struct __GM_DupBase *)LIBBASE;\n"
+        );
+        if (cfg->options & OPTION_PERTASKBASE && cfg->modtype != DEVICE)
+            fprintf(out,
+                    "    /* A retired base has been ended already (__GM_RetireBase()):\n"
+                    "       its closes only count down, the last one frees it, and the\n"
+                    "       offset table and the slot of the closing task, which no\n"
+                    "       longer name it, are left alone. */\n"
+                    "    if (dupbase->retired)\n"
+                    "    {\n"
+                    "        dupbase->taskopencount--;\n"
+                    "        if (dupbase->taskopencount != 0)\n"
+                    "            return BNULL;\n"
+                    "    }\n"
+                    "    else\n"
+                    "    {\n"
+            );
+        fprintf(out,
                 "    __aros_setoffsettable(LIBBASE);\n"
         );
         if (cfg->options & OPTION_PERTASKBASE)
@@ -1799,6 +1848,10 @@ static void writecloselib(FILE *out, struct config *cfg)
                     "    if (dupbase->task == FindTask(NULL))\n"
                     "        __GM_SetPerTaskBase(dupbase->oldpertaskbase);\n"
                     "    dupbase->task = NULL;\n"
+            );
+        if (cfg->options & OPTION_PERTASKBASE && cfg->modtype != DEVICE)
+            fprintf(out,
+                    "    }\n"
             );
         fprintf(out,
                 "    __freebase(LIBBASE);\n"

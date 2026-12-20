@@ -355,6 +355,15 @@ static void runtime_close(struct PosixCIntBase *base)
     }
     binding_release(b);
 }
+/* The program of this task has ended while another module keeps its base
+ * open (__fdesc.c): can the base end now, as at its last close? Its binding
+ * must be the innermost one, outside any POSIX scope (runtime_can_close()). */
+BOOL __cwd_runtime_can_unbind(struct PosixCIntBase *base)
+{
+    struct __cwd_binding *b = base->cwd_runtime;
+    return !b || (b->owner_id == GetETaskID(FindTask(NULL)) &&
+        binding() == b && !b->scope_depth && !b->context_scope);
+}
 APTR __cwd_runtime_source(void)
 {
     return binding();
