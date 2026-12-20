@@ -43,8 +43,47 @@ python3 analyze.py timeline.txt --perfetto trace.json
 
 Open trace.json in Perfetto. Process 1 has one track per CPU with scheduler
 decisions. Process 2 has one track per task ID with ready-to-dispatch
-intervals. A task may migrate. A zero duration is below the clock's
-resolution. An idle event is a decision, not a measurement of idle time.
+intervals and, from PENDING or WATCH output, a "pending" slice for each task
+still waiting to run. A task may migrate. A zero duration is below the
+clock's resolution. An idle event is a decision, not a measurement of idle
+time.
+
+## Pending wakes
+
+A task that was woken and has not run yet has no delay sample: the delay is
+measured at dispatch. PENDING lists these tasks while a capture runs.
+
+```
+StallTrace START
+StallTrace PENDING OLDER 1000
+```
+
+Each `wait` line gives the wake time in us, task ID, priority, the CPU that
+woke it, the CPU it was offered to, its affinity mask and its age in us.
+The offered CPU is the waking CPU when the task may run there, or the idle
+CPU the scheduler signalled by IPI (an `offer` event in the timeline). 255
+means none: the task waits for a CPU in its mask to look at the ready list.
+The mask holds the task's first 32 CPUs; ffffffff means any CPU, 0 a task
+with no mask or one that excludes its creator's CPU. OLDER lists only waits
+of at least that many us. The age needs a clock the command can read: the
+header's clock field is 1 on Apple targets (CNTVCT) and 0 elsewhere, where
+ages read 0.
+
+WATCH is the watchdog. It polls the pending wakes and, at the first one
+older than OLDER (default 100000 us), stops the capture and prints the
+pending wakes, then the stopped capture as DUMP does. CTRL-C stops it
+without a report.
+
+```
+StallTrace START
+Run >RAM:watch.txt StallTrace WATCH OLDER 200000 EVERY 50 CPU 1
+```
+
+EVERY is the polling period in ms (default 100). CPU pins the watchdog to
+that CPU, so that a starved CPU 0 does not starve the watchdog too. After
+a report the capture is stopped: STOP is refused and DUMP prints it again,
+without the pending lines. analyze.py reads the watch report, lists its
+waits under "Woken and not yet run" and draws them.
 
 ## Limits and interpretation
 
@@ -74,7 +113,11 @@ resolution. An idle event is a decision, not a measurement of idle time.
   previous decision: task ID, priority and length in us. Flags 1, 2 and 4
   indicate quantum expiry, front insertion and a valid delay. Flag 8 marks
   a known previous stretch, flag 16 an idle one (task ID 0). The first
-  decision on a CPU after START has none.
+  decision on a CPU after START has none. In an `offer` event the source
+  CPU is the CPU offered the task.
+- The pending wakes are read without the ready list lock. The command
+  checks the task ID before and after copying an entry, so an entry can
+  be missed or a just-dispatched task listed, not mixed with another's.
   A bin gives destination CPU, inclusive lower edge in us and count.
   Positive bins double in width. The last starts at 2^30 us and is open.
 
@@ -108,5 +151,6 @@ pause/resume and deadline tests.
 functions with simulated CPU IDs and a deterministic clock under ASan and
 UBSan. It checks cross-CPU wakes, cancellation, filtering, collisions,
 clock reversal, wrap, repeated capture during concurrent writes, text
-round-trip, truncated input and Perfetto export. Guest tests must exercise
+round-trip, truncated input and Perfetto export, the pending wakes of a
+pinned task offered to another CPU and their report. Guest tests must exercise
 real scheduler transitions, timer workers and the command's build target.

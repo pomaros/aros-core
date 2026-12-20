@@ -58,9 +58,6 @@ struct KernelBase;
 extern int AROS_SLIB_ENTRY(KrnIsSuper, Kernel, 13)(void);
 #endif
 
-#if defined(__AROSEXEC_SMP__)
-#include "stalltrace.h"
-#endif
 
 /* When the last CPU-usage window was closed (microseconds). */
 static ULONG core_TaskUsageStamp = 0;
@@ -94,6 +91,9 @@ static inline BOOL core_AffinityMatch(struct Task *t, uint32_t cpumask)
 
     return (((uint32_t *)aff)[0] & cpumask) != 0;
 }
+
+/* The trace's pending wakes record the woken task's mask and offer */
+#include "stalltrace.h"
 
 /* Runlist spinlock guarding a task in this state; NULL if it has no runlist. */
 static inline spinlock_t *core_TaskListSpinLock(ULONG state)

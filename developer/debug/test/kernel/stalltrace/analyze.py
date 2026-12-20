@@ -7,12 +7,14 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 PREV, IDLED, MATCH = 8, 16, 4
 
 
-def parse(path):
-    names, events, stats = {}, [], {}
+def parse(path, pending=False):
+    """The capture; with pending=True also the waits it lists, as
+    (woken_us, task, priority, waking_cpu, offered_cpu, mask, age_us)."""
+    names, events, stats, waits = {}, [], {}, []
     bins = defaultdict(Counter)
     started = ended = False
     for line in path.read_text(encoding="latin1").splitlines():
@@ -35,6 +37,11 @@ def parse(path):
             elif line.startswith("bin "):
                 cpu, low, count = map(int, line.split()[1:])
                 bins[cpu][low] += count
+            elif line.startswith("pending "):
+                continue
+            elif line.startswith("wait "):
+                us, task, pri, cpu, offered, mask, age = line.split()[1:]
+                waits.append((int(us), int(task), int(pri), int(cpu), int(offered), int(mask, 16), int(age)))
             elif line.startswith("event "):
                 _, us, cpu, kind, *fields = line.split()
                 if len(fields) != 9:
@@ -50,7 +57,8 @@ def parse(path):
     if set(bins) - set(stats) or any(e[1] not in stats for e in events):
         raise ValueError("missing CPU summary")
     events.sort(key=lambda e: e[0])  # stable for equal stamps on a CPU
-    return names, events, stats, bins
+    waits.sort(key=lambda w: w[0])
+    return (names, events, stats, bins, waits) if pending else (names, events, stats, bins)
 
 
 def holder(names, flags, prev, prev_pri, prev_us):
@@ -76,7 +84,12 @@ def main():
     parser.add_argument("capture", type=Path)
     parser.add_argument("--perfetto", type=Path)
     args = parser.parse_args()
-    names, events, stats, bins = parse(args.capture)
+    names, events, stats, bins, waits = parse(args.capture, pending=True)
+    if waits:
+        print("Woken and not yet run: age us, task, priority, woken on CPU, offered to, mask")
+        for us, task, pri, cpu, offered, mask, age in sorted(waits, key=lambda w: -w[6]):
+            where = "nowhere" if offered == 255 else f"CPU {offered}"
+            print(f"{age:9d}  {task} {names.get(task, '')}  pri {pri}  CPU {cpu}  offered {where}  mask 0x{mask:08x}")
     for cpu, row in sorted(stats.items()):
         print(f"CPU {cpu}  n={row['matched']}  p50={percentile(bins[cpu], 50)}  "
               f"p99={percentile(bins[cpu], 99)}  max={row['max_us']} us  "
@@ -87,6 +100,8 @@ def main():
     for us, cpu, kind, task, pri, state, flags, source, delay, prev, prev_pri, prev_us in events:
         name = f"{task} {names.get(task, '')}".strip()
         before = holder(names, flags, prev, prev_pri, prev_us)
+        if kind == "offer":
+            name = f"{name} to CPU {source}"
         trace.append(dict(ph="i", s="t", ts=us, pid=1, tid=cpu, name=f"{kind} {name}",
                           args=dict(priority=pri, state=state, flags=flags, before=before)))
         if kind == "run" and flags & MATCH:
@@ -108,8 +123,13 @@ def main():
         print("Before retained dispatches: runs, summed delay us, longest stretch us")
         for key, (count, total, longest) in sorted(held.items(), key=lambda kv: -kv[1][1])[:12]:
             print(f"{count:6d} {total:10d} {longest:10d}  {key}")
+    for us, task, pri, cpu, offered, mask, age in waits:
+        # A wait still open at the capture's end, on the task's track
+        trace.append(dict(ph="X", ts=us, dur=age, pid=2, tid=task,
+                          name=f"pending {task} {names.get(task, '')}".strip(),
+                          args=dict(cpu=cpu, offered=offered, mask=f"0x{mask:08x}", priority=pri)))
     if args.perfetto:
-        if not events:
+        if not events and not waits:
             parser.error("no retained events to export")
         args.perfetto.write_text(json.dumps({"traceEvents": trace}) + "\n")
 

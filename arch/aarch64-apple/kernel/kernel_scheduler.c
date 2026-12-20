@@ -19,6 +19,7 @@ extern void AROSAppleReadTaskName(const char *, char *, uint32_t);
 #define CORE_SCHEDULER_READ_NAME AROSAppleReadTaskName
 #define CORE_SCHEDULER_RESUME_CPU(task) resume_cpu(task)
 #define CORE_SCHEDULER_TIME_US() AROSAppleSMPTimeUS()
+#define CORE_SCHEDULER_TRACE_CLOCK STALL_CLOCK_CNTVCT_US
 #define CORE_SCHEDULER_TIME_AVAILABLE() 1
 #else
 /* Per-task CPU accounting needs the SMP timer. */
@@ -146,6 +147,7 @@ static int restricted_park_control(struct Task *task,struct ExceptionContext *co
                 for (cpu=0;cpu<AROS_APPLE_SMP_MAX_CPUS;++cpu)
                     if (cpu!=self && (online&(1U<<cpu)) && AROSCPUIdle(cpu) &&
                         core_AffinityMatch(task,1U<<cpu)) { kick=cpu;break; }
+                if (kick!=self) core_Trace(STALL_OFFER,task,kick,0);
             } else if (task->tc_State==TS_FROZEN && GetIntETask(task) &&
                 GetIntETask(task)->iet_FrozenState==TS_WAIT) {
                 /* FreezeTasks() owns it. It thaws ready. */

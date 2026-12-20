@@ -14,8 +14,9 @@ from analyze import parse, percentile
 here = Path(__file__).resolve().parent
 root = here.parents[4]
 command = (root / "workbench/c/StallTrace.c").read_text()
-control = command[command.index("static BOOL capture("):command.index("static void names(")]
-report = command[command.index("static void names("):command.index("#define CALLS")]
+control = command[command.index("static BOOL capture("):command.index("/* The trace's clock")]
+waits = command[command.index("/* The trace's clock"):command.index("/* Names of live tasks")]
+report = command[command.index("static void pending_report("):command.index("#define CALLS")]
 fixture = r'''
 #include <assert.h>
 #include <stdio.h>
@@ -27,7 +28,13 @@ typedef unsigned ULONG;
 typedef int BOOL;
 #define TRUE 1
 #define FALSE 0
-struct Task { unsigned id; struct { int ln_Pri; const char *ln_Name; } tc_Node; };
+typedef uintptr_t IPTR;
+struct Task { unsigned id; struct { int ln_Pri; const char *ln_Name; } tc_Node; IPTR iet_CpuAffinity; };
+#define TASKAFFINITY_ANY ((IPTR)-1)
+#define TASKAFFINITY_ALL_BUT_SELF ((IPTR)-2)
+#define GetIntETask(t) (t)
+static inline BOOL core_AffinityMatch(struct Task *t, uint32_t m)
+{ return t->iet_CpuAffinity == TASKAFFINITY_ANY || (t->iet_CpuAffinity && t->iet_CpuAffinity != TASKAFFINITY_ALL_BUT_SELF && (((uint32_t *)t->iet_CpuAffinity)[0] & m)); }
 static _Thread_local unsigned core;
 static _Thread_local uint64_t stamp;
 static unsigned reads, running;
@@ -39,7 +46,9 @@ static unsigned reads, running;
 #define CORE_SCHEDULER_READ_NAME(src,dst,n) snprintf(dst,n,"%s",src)
 #include "stalltrace.h"
 
-''' + control + report + r'''
+''' + control + waits + r'''
+static void pending_names(const struct Pending *p, unsigned count) { (void)p; (void)count; }
+''' + report + r'''
 static void *writer(void *arg)
 {
     core = (unsigned)(uintptr_t)arg;
@@ -51,7 +60,9 @@ static void *writer(void *arg)
 }
 int main(void)
 {
-    struct Task a = {7, {-5, "wake.ping"}}, b = {7 + STALL_PENDING, {1, "other"}}, c = {9, {3, "holder"}};
+    static uint32_t two = 0x6;
+    struct Task a = {7, {-5, "wake.ping"}, TASKAFFINITY_ANY}, b = {7 + STALL_PENDING, {1, "other"}, TASKAFFINITY_ANY},
+        c = {9, {3, "holder"}, TASKAFFINITY_ANY}, d = {11, {2, "pinned"}, (IPTR)&two};
     struct StallTrace *t = &core_SchedulerTrace;
     static struct StallLog out[STALL_CPUS];
     core_Trace(STALL_IDLE, NULL, 0, 0);
@@ -79,7 +90,7 @@ int main(void)
     assert(out[1].bins[0]==1 && out[1].bins[4]==1 && out[1].written==1);
     assert(out[1].events[0].source==0 && out[1].events[0].priority==-5);
     assert(out[1].events[0].flags & STALL_MATCH);
-    report(out,0);
+    report(out,0,NULL,0,0);
     assert(capture(t,1,0,0,NULL));
     stamp=91; core_Trace(STALL_RUN,&a,2,0);
     for (unsigned i=0;i<STALL_ENTRIES+1;i++) {
@@ -122,6 +133,25 @@ int main(void)
     stamp=340; core_Trace(STALL_RUN,&a,2,0);
     assert(capture(t,0,1,0,out));
     assert(out[3].events[0].prev==c.id && !strcmp(out[3].names[c.id % STALL_NAMES].text,"holder"));
+    /* Pending wakes: a task woken and not yet run, with its mask, priority
+       and the CPU it was offered to, read live; a dispatch takes it off */
+    static struct Pending seen[STALL_PENDING];
+    uint64_t now;
+    assert(capture(t,1,0,0,NULL));
+    core=0; stamp=400; core_Trace(STALL_WAKE,&d,3,2);
+    assert(t->pending[d.id].task==d.id && t->pending[d.id].mask==0x6 && t->pending[d.id].priority==2);
+    assert(t->pending[d.id].cpu==0 && t->pending[d.id].offered==STALL_NO_CPU);
+    core_Trace(STALL_OFFER,&d,2,0);
+    assert(t->pending[d.id].offered==2);
+    core=1; stamp=405; core_Trace(STALL_WAKE,&a,3,2);
+    assert(t->pending[a.id].offered==1 && t->pending[a.id].mask==UINT32_MAX);
+    assert(pending(t,0,seen,&now)==2 && now==0);
+    report(NULL,FALSE,seen,2,now);
+    core=2; stamp=430; core_Trace(STALL_RUN,&d,2,0);
+    assert(pending(t,0,seen,&now)==1 && seen[0].w.task==a.id);
+    assert(capture(t,0,1,0,out));
+    assert(out[0].events[1].event==STALL_OFFER && out[0].events[1].source==2);
+    assert(out[2].events[0].delay==30 && out[2].events[0].source==0);
     pthread_t threads[2];
     running=1;
     for (unsigned i=0;i<2;i++) assert(!pthread_create(&threads[i],NULL,writer,(void *)(uintptr_t)i));
@@ -146,8 +176,18 @@ with tempfile.TemporaryDirectory() as work:
                     "-I", str(root / "arch/aarch64-native/kernel"), "test.c", "-o", "test"],
                    cwd=tmp, check=True)
     capture = tmp / "capture"
-    capture.write_bytes(subprocess.check_output([tmp / "test"], timeout=20))
+    output = subprocess.check_output([tmp / "test"], timeout=20).decode("latin1")
+    first, waiting = output.split("StallTrace end\n")[:2]
+    capture.write_text(first + "StallTrace end\n")
     names, events, stats, bins = parse(capture)
+    capture.write_text(waiting + "StallTrace end\n")
+    _, _, _, _, waits = parse(capture, pending=True)
+    assert waits == [(400, 11, 2, 0, 2, 0x6, 0), (405, 7, -5, 1, 1, 0xffffffff, 0)], waits
+    pending_trace = tmp / "pending.json"
+    subprocess.run([sys.executable, here / "analyze.py", capture, "--perfetto", pending_trace], check=True)
+    open_waits = [e for e in json.loads(pending_trace.read_text())["traceEvents"] if e["name"].startswith("pending")]
+    assert [e["tid"] for e in open_waits] == [11, 7] and open_waits[0]["args"]["offered"] == 2
+    capture.write_text(first + "StallTrace end\n")
     assert names[7] == "wake.ping" and events == [(23, 1, "run", 7, -5, 2, 4, 0, 10, 0, 0, 0)]
     assert percentile(bins[1], 99) == "8..15" and stats[1]["matched"] == 2
     output = tmp / "trace.json"

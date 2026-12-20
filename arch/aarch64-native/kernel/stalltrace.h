@@ -7,7 +7,10 @@
 */
 #include <aros/stalltrace.h>
 
-static struct StallTrace core_SchedulerTrace;
+#ifndef CORE_SCHEDULER_TRACE_CLOCK
+#define CORE_SCHEDULER_TRACE_CLOCK STALL_CLOCK_NONE
+#endif
+static struct StallTrace core_SchedulerTrace = { .clock = CORE_SCHEDULER_TRACE_CLOCK };
 const struct StallControl core_StallControl = {
     STALL_VERSION, sizeof(struct StallTrace), &core_SchedulerTrace
 };
@@ -62,21 +65,36 @@ static void __attribute__((noinline)) core_Record(unsigned event, struct Task *t
     if (event == STALL_RUN)
         ++log->runs;
 
-    if (id && (event == STALL_WAKE || event == STALL_RUN || event == STALL_CANCEL))
+    if (id && (event == STALL_WAKE || event == STALL_RUN || event == STALL_CANCEL ||
+        event == STALL_OFFER))
     {
         struct StallWake *w = &t->pending[id % STALL_PENDING];
 
         if (event == STALL_WAKE)
         {
+            void *aff = GetIntETask(task) ? (void *)(IPTR)GetIntETask(task)->iet_CpuAffinity : NULL;
+
             if (w->task)
                 ++log->collisions;
-            w->task = id;
-            w->cpu = cpu;
             w->us = us;
+            w->cpu = cpu;
+            w->offered = core_AffinityMatch(task, 1U << cpu) ? cpu : STALL_NO_CPU;
+            w->priority = task->tc_Node.ln_Pri;
+            w->mask = (IPTR)aff == TASKAFFINITY_ANY ? UINT32_MAX :
+                (!aff || (IPTR)aff == TASKAFFINITY_ALL_BUT_SELF) ? 0 : ((uint32_t *)aff)[0];
+            /* The ID last: a reader that sees it sees the rest */
+            __atomic_store_n(&w->task, id, __ATOMIC_RELEASE);
+        }
+        else if (event == STALL_OFFER)
+        {
+            /* state carries the CPU the task was offered to */
+            source = state;
+            if (w->task == id)
+                w->offered = state;
         }
         else if (w->task == id)
         {
-            w->task = 0;
+            __atomic_store_n(&w->task, 0, __ATOMIC_RELEASE);
             if (event == STALL_CANCEL)
                 ++log->cancelled;
             else if (us < w->us)
