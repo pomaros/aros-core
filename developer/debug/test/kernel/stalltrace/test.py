@@ -4,6 +4,7 @@
 """Exercise the actual recorder, capture protocol and text report on the host."""
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -149,6 +150,9 @@ int main(void)
     report(NULL,FALSE,seen,2,now);
     core=2; stamp=430; core_Trace(STALL_RUN,&d,2,0);
     assert(pending(t,0,seen,&now)==1 && seen[0].w.task==a.id);
+    /* What a debugger reads from a stopped system, for decode.py */
+    FILE *dump = fopen("dump.bin", "wb");
+    assert(dump && fwrite(t, sizeof(*t), 1, dump) == 1 && !fclose(dump));
     assert(capture(t,0,1,0,out));
     assert(out[0].events[1].event==STALL_OFFER && out[0].events[1].source==2);
     assert(out[2].events[0].delay==30 && out[2].events[0].source==0);
@@ -176,7 +180,22 @@ with tempfile.TemporaryDirectory() as work:
                     "-I", str(root / "arch/aarch64-native/kernel"), "test.c", "-o", "test"],
                    cwd=tmp, check=True)
     capture = tmp / "capture"
-    output = subprocess.check_output([tmp / "test"], timeout=20).decode("latin1")
+    output = subprocess.check_output([tmp / "test"], cwd=tmp, timeout=20).decode("latin1")
+    # A raw dump of the live trace, decoded by the command's own report code
+    size = subprocess.check_output([sys.executable, here / "decode.py", "--size"], text=True)
+    assert int(size) == (tmp / "dump.bin").stat().st_size, size
+    decoded = subprocess.check_output([sys.executable, here / "decode.py", tmp / "dump.bin"], text=True)
+    assert decoded.startswith("decoded state=2 minimum_us=0 clock=0\nStallTrace v3 "), decoded
+    assert "wait 405 7 -5 1 1 0xffffffff 25\n" in decoded, decoded
+    (tmp / "decoded").write_text(decoded)
+    _, dumped, _, _, dumped_waits = parse(tmp / "decoded", pending=True)
+    assert dumped_waits == [(405, 7, -5, 1, 1, 0xffffffff, 25)], dumped_waits
+    assert (430, 2, "run", 11, 2, 2, 4, 0, 30, 0, 0, 0) in dumped, dumped
+    later = subprocess.check_output([sys.executable, here / "decode.py", tmp / "dump.bin", "--now", "1405"], text=True)
+    assert "wait 405 7 -5 1 1 0xffffffff 1000\n" in later, later
+    (tmp / "short.bin").write_bytes(b"\0" * 16)
+    assert subprocess.run([sys.executable, here / "decode.py", tmp / "short.bin"],
+                          capture_output=True).returncode == 2
     first, waiting = output.split("StallTrace end\n")[:2]
     capture.write_text(first + "StallTrace end\n")
     names, events, stats, bins = parse(capture)
@@ -221,4 +240,19 @@ with tempfile.TemporaryDirectory() as work:
         ("frame 1", 0, 40, 20), ("parked", 7, 5, 15)], gui
     alone = subprocess.check_output([sys.executable, here / "analyze.py", "--gui", timeline], text=True)
     assert alone == report.split("CPU ")[0], alone
+    # The same marks as the ring lies in memory: capacity 16, written 15,
+    # one torn mark (sequence not yet stored)
+    stages = {n: i + 1 for i, n in enumerate(("park", "wake", "input", "dispatch_begin", "dispatch_end",
+              "frame_begin", "frame_end", "draw_begin", "draw_end", "acquired", "submitted", "gpu_done",
+              "present_begin", "present_end"))}
+    marks = [line.split() for line in timeline.read_text().splitlines()[2:-1]]
+    ring = bytearray(b"GPUITL01" + struct.pack("<6IQ", 1, 1, 7, 16, 24, 0, len(marks) + 2) + bytes(16 * 24))
+    for index, (us, stage, arg) in enumerate(marks + [["80", "park", "1"], ["90", "wake", "0"]]):
+        struct.pack_into("<QQII", ring, 40 + index * 24, 0 if index == 14 else index + 1, int(us),
+                         stages[stage], int(arg))
+    (tmp / "ring.bin").write_bytes(ring)
+    from_ring = subprocess.check_output([sys.executable, here / "analyze.py", "--gui-ring", tmp / "ring.bin"],
+                                        text=True)
+    assert from_ring.startswith("GUI task 7: 14 marks, 1 lost\n"), from_ring
+    assert "rawkey     n=1  p50=26" in from_ring, from_ring
 print("StallTrace host PASS")

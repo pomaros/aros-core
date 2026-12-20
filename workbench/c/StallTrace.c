@@ -397,6 +397,18 @@ static int watch(struct StallTrace *t, BOOL loop, uint64_t older, ULONG every, s
     return RETURN_OK;
 }
 
+/* The trace's address on the debug console, where a hypervisor transcript
+ * keeps it when the system freezes before any file is written: a debugger
+ * dumps that many bytes and decode.py reads them. */
+static void announce(const struct StallTrace *t)
+{
+    char line[96];
+    snprintf(line, sizeof(line), "[StallTrace] trace=0x%llx bytes=%u version=%u\n",
+        (unsigned long long)(IPTR)t, (unsigned)sizeof(*t), (unsigned)STALL_VERSION);
+    for (const char *c = line; *c; ++c)
+        RawPutChar(*c);
+}
+
 int main(void)
 {
     enum { START, STOP, DUMP, MINUS, SUMMARY, TIMER, CPUS, PENDING, WATCH, OLDER, EVERY, CPU, ARG_COUNT };
@@ -442,6 +454,8 @@ int main(void)
                 PutStr("StallTrace: out of memory\n");
             else
             {
+                if (a[WATCH])
+                    announce(ctl->trace);
                 rc = watch(ctl->trace, !!a[WATCH], (uint64_t)older, (ULONG)every, copy);
                 if (fflush(stdout) || ferror(stdout)) rc = RETURN_ERROR;
             }
@@ -456,7 +470,11 @@ int main(void)
                 PutStr("StallTrace: busy or wrong state (START/DUMP when stopped, STOP when running)\n");
             else
             {
-                if (a[START]) printf("StallTrace started minimum_us=%ld\n", (long)minimum);
+                if (a[START])
+                {
+                    announce(ctl->trace);
+                    printf("StallTrace started minimum_us=%ld\n", (long)minimum);
+                }
                 else report(copy, !!a[SUMMARY], NULL, 0, 0);
                 if (!fflush(stdout) && !ferror(stdout)) rc = RETURN_OK;
             }

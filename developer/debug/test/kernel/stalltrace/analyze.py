@@ -7,6 +7,7 @@ import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import struct
 
 VERSIONS = (2, 3)  # version 3 adds pending waits and offer events
 GUI_KINDS = {1: "close", 2: "newsize", 3: "refresh", 4: "mousemove", 5: "mousedown",
@@ -85,6 +86,31 @@ def parse_gui(path):
             # The writer may stop mid-line when the program dies.
             break
     return int(fields["task"]), int(fields["clock"]), marks, lost
+
+
+GUI_STAGES = ("park", "wake", "input", "dispatch_begin", "dispatch_end", "frame_begin",
+              "frame_end", "draw_begin", "draw_end", "acquired", "submitted", "gpu_done",
+              "present_begin", "present_end")
+
+
+def parse_gui_ring(path):
+    """A raw memory dump of the timeline's ring (gpui_aros timeline.rs), as
+    parse_gui returns a file: the ring keeps the marks a writer could not
+    save when the system stopped."""
+    data = path.read_bytes()
+    if data[:8] != b"GPUITL01":
+        raise ValueError(f"{path}: not a GUI timeline ring")
+    fmt, clock, task, capacity, size, _, written = struct.unpack_from("<6IQ", data, 8)
+    if fmt != 1 or size != 24 or len(data) < 40 + capacity * size:
+        raise ValueError(f"{path}: format {fmt}, mark size {size}, {len(data)} bytes")
+    marks, lost = [], 0
+    for index in range(max(0, written - capacity), written):
+        seq, us, stage, arg = struct.unpack_from("<QQII", data, 40 + (index % capacity) * size)
+        if seq != index + 1 or not 1 <= stage <= len(GUI_STAGES):
+            lost += 1  # being written or overwritten when the system stopped
+            continue
+        marks.append((us, GUI_STAGES[stage - 1], arg))
+    return task, clock, marks, lost
 
 
 def gui_latencies(marks):
@@ -206,10 +232,12 @@ def main():
     parser.add_argument("--perfetto", type=Path)
     parser.add_argument("--gui", type=Path, action="append", default=[],
                         help="a GUI pipeline timeline to report and merge")
+    parser.add_argument("--gui-ring", type=Path, action="append", default=[],
+                        help="a raw memory dump of a GUI timeline ring")
     args = parser.parse_args()
-    if not args.capture and not args.gui:
+    if not args.capture and not args.gui and not args.gui_ring:
         parser.error("give a capture, a --gui timeline or both")
-    gui = [parse_gui(path) for path in args.gui]
+    gui = [parse_gui(path) for path in args.gui] + [parse_gui_ring(path) for path in args.gui_ring]
     extra = []
     for task, clock, marks, lost in gui:
         if args.capture and clock != 1:

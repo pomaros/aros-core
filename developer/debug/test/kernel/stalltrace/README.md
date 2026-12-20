@@ -121,6 +121,30 @@ waits under "Woken and not yet run" and draws them.
   A bin gives destination CPU, inclusive lower edge in us and count.
   Positive bins double in width. The last starts at 2^30 us and is open.
 
+## A dump from a stopped system
+
+When the system freezes, no command runs to write a file. START and WATCH
+print the trace's address and size on the debug console:
+
+```
+[StallTrace] trace=0x530da200 bytes=540800 version=3
+```
+
+A debugger attached to the stopped system (the m1n1 hypervisor's GDB server,
+or QEMU's `--gdb` stub) reads those bytes, and `decode.py` turns them into
+the command's text with the command's own report code, pending wakes
+included. A wait's age is measured from the newest event in the dump, or
+from `--now`.
+
+```
+(lldb) memory read --force --binary --outfile trace.bin --count 540800 0x530da200
+python3 decode.py trace.bin > stopped.txt
+python3 analyze.py stopped.txt --perfetto stopped.json
+```
+
+`decode.py --size` prints the size the dump must have. A dump of a running
+capture is not atomic: events written while it is read may be torn.
+
 ## GUI pipeline
 
 A GPUI program built with gpui_aros records its pipeline when started with
@@ -145,6 +169,9 @@ time from the input to each stage: wake, dispatch, frame, draw, submit,
 present, GPU done. A dash marks a stage that did not happen; a wake before
 the input means the task was already awake. An input that changes nothing
 waits for the next frame drawn for another reason, so compare like kinds.
+After a freeze, the ring's address and size are on the debug console
+(`[GPUI] timeline ring=0x... bytes=...`); `--gui-ring` reads a raw dump of
+it, including the marks the writer thread had not saved.
 In Perfetto, process 3 holds the GUI task's stages on the track of its ID
 and the GPU frames from submission to completion. GPU completion is the
 time wgpu saw it, at its next poll of the device. Several `--gui` files can
@@ -182,6 +209,7 @@ functions with simulated CPU IDs and a deterministic clock under ASan and
 UBSan. It checks cross-CPU wakes, cancellation, filtering, collisions,
 clock reversal, wrap, repeated capture during concurrent writes, text
 round-trip, truncated input and Perfetto export, the pending wakes of a
-pinned task offered to another CPU and their report, and a GUI timeline
-merged with a capture. Guest tests must exercise
+pinned task offered to another CPU and their report, a raw dump decoded
+back to text, and a GUI timeline, as a file and as a ring dump, merged with
+a capture. Guest tests must exercise
 real scheduler transitions, timer workers and the command's build target.
