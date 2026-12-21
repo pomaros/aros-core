@@ -17,6 +17,7 @@
 #include "__posixc_poll.h"
 #include "__posixc_signal.h"
 #include <poll.h>
+#include <signal.h>
 
 /*****************************************************************************
 
@@ -111,6 +112,15 @@ again:
         errno = __stdc_ioerr2errno (IoErr ());
 
     __fcb_put(file);
+
+    /* A write to a pipe with no reader also sends SIGPIPE to the writing
+       thread (POSIX); its default action ends the process, as "git log |
+       head" expects. Only in a process of the POSIX runtime. */
+    if (cnt == -1 && errno == EPIPE && __posixc_sig_member())
+    {
+        __posixc_sig_raise(SIGPIPE);
+        errno = EPIPE;
+    }
     return cnt;
 } /* write */
 

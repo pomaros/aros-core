@@ -742,6 +742,13 @@ static int raise_here(int sig)
     return 0;
 }
 
+/* A signal the library itself sends to the calling thread (SIGPIPE from
+   write()): as raise(), without the round trip through stdc. */
+int __posixc_sig_raise(int sig)
+{
+    return raise_here(sig);
+}
+
 int __posixc_sig_action(int sig, const struct sigaction *act, struct sigaction *oldact)
 {
     struct __posixc_sigthread *thr = self(NULL);

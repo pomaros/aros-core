@@ -61,6 +61,7 @@ BOOL __posixc_sig_ready(ULONG received);
 int __posixc_sig_deliver(void);
 /* Whether the calling thread belongs to a process that takes signals. */
 BOOL __posixc_sig_member(void);
+int __posixc_sig_raise(int sig);
 /* At the end of a call that waited: a break the wait took that was no
    POSIX signal (pthread_cancel(), a CheckSignal() user) is given back. */
 void __posixc_sig_settle(void);
