@@ -160,7 +160,9 @@ Exec_InitETask(struct Task *task, struct Task *parent, struct ExecBase *SysBase)
         {
             Disable();
             EXEC_SPINLOCK_LOCK(&piet->iet_TaskLock, NULL, SPINLOCK_MODE_READ);
-            paff = piet->iet_CpuAffinity;
+            /* A task that keeps itself on some CPUs can send the tasks
+             * it starts to others (SetTaskChildAffinity()). */
+            paff = piet->iet_ChildAffinity ? piet->iet_ChildAffinity : piet->iet_CpuAffinity;
             if (paff && (IPTR)paff != TASKAFFINITY_ANY)
             {
                 int i, count = KrnGetCPUCount();
@@ -316,6 +318,9 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
     if (IntETask(et)->iet_CpuAffinity &&
         ((IPTR)IntETask(et)->iet_CpuAffinity != TASKAFFINITY_ANY))
         KrnFreeCPUMask(IntETask(et)->iet_CpuAffinity);
+    if (IntETask(et)->iet_ChildAffinity &&
+        ((IPTR)IntETask(et)->iet_ChildAffinity != TASKAFFINITY_ANY))
+        KrnFreeCPUMask(IntETask(et)->iet_ChildAffinity);
 #endif
 
 #if defined(__AROSEXEC_SMP__)

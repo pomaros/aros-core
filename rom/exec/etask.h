@@ -90,6 +90,7 @@ struct IntETask
     cpumask_t           *iet_CpuAffinity;        /* bitmap of cores this task can run on    */
     spinlock_t          *iet_SpinLock;          /* pointer to spinlock task is spinning on */
     ULONG               iet_Evict;              /* another core's RemTask() wants this running task off its core */
+    cpumask_t           *iet_ChildAffinity;     /* mask new children start with; NULL: this task's own */
 #endif
 #ifndef __mc68000
     /* Last CPU-usage sample, for arches that sweep iet_CpuUsage. */

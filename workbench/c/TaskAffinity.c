@@ -6,10 +6,13 @@
 
     TaskAffinity LIST
     TaskAffinity NAME pattern | ID n | TREE n  CPUS 4-7 | 0,2 | any
+    TaskAffinity ID n CHILDREN CPUS 4-7 | any | own
 
-    TREE n matches task n and its descendants. A changed mask takes effect
-    at the task's next dispatch; a running task outside its new mask leaves
-    its CPU at its next system call.
+    TREE n matches task n and its descendants. CHILDREN sets the CPUs the
+    tasks that the matching tasks start from now on run on, leaving their
+    own (SetTaskChildAffinity); "own" goes back to the task's own mask.
+    A changed mask takes effect at the task's next dispatch; a running task
+    outside its new mask leaves its CPU at its next system call.
 */
 #include <exec/tasks.h>
 #include <exec/execbase.h>
@@ -23,7 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-const char version[] = "$VER: TaskAffinity 1.0 (20.12.2026)";
+const char version[] = "$VER: TaskAffinity 1.1 (21.12.2026)";
 APTR KernelBase;
 APTR TaskResBase;
 
@@ -108,14 +111,20 @@ static int parse_cpus(const char *s, ULONG *bits, int *any)
 
 int main(void)
 {
-    SIPTR args[5] = { 0 };
-    struct RDArgs *rda = ReadArgs((CONST_STRPTR)"NAME/K,ID/K/N,TREE/K/N,CPUS/K,LIST/S", args, NULL);
+    SIPTR args[6] = { 0 };
+    struct RDArgs *rda = ReadArgs((CONST_STRPTR)"NAME/K,ID/K/N,TREE/K/N,CPUS/K,LIST/S,CHILDREN/S", args, NULL);
     char pat[256];
     int i, changed = 0, matched = 0;
     if (!rda) { PrintFault(IoErr(), (CONST_STRPTR)"TaskAffinity"); return RETURN_FAIL; }
     KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
     TaskResBase = OpenResource((CONST_STRPTR)"task.resource");
     if (!KernelBase || !TaskResBase) { FreeArgs(rda); return RETURN_FAIL; }
+    if (args[5] && ((struct Library *)TaskResBase)->lib_Version < 4)
+    {
+        Printf((CONST_STRPTR)"CHILDREN needs task.resource 4\n");
+        FreeArgs(rda);
+        return RETURN_FAIL;
+    }
     if (args[0] && ParsePatternNoCase((CONST_STRPTR)args[0], (STRPTR)pat, sizeof pat) < 0) { FreeArgs(rda); return RETURN_FAIL; }
     snapshot();
     for (i = 0; i < nrows; i++)
@@ -129,10 +138,11 @@ int main(void)
         matched++;
         if (args[3])
         {
-            ULONG bits; int any, c;
+            ULONG bits; int any, c, own = args[5] && !strcmp((const char *)args[3], "own");
             APTR m;
-            if (!parse_cpus((const char *)args[3], &bits, &any)) { Printf((CONST_STRPTR)"bad CPUS\n"); break; }
-            m = any ? (APTR)TASKAFFINITY_ANY : KrnAllocCPUMask();
+            if (!own && !parse_cpus((const char *)args[3], &bits, &any)) { Printf((CONST_STRPTR)"bad CPUS\n"); break; }
+            if (own) any = 1;
+            m = own ? NULL : any ? (APTR)TASKAFFINITY_ANY : KrnAllocCPUMask();
             if (!any)
             {
                 KrnClearCPUMask(m);
@@ -144,7 +154,7 @@ int main(void)
                 struct Task *t;
                 BOOL ok = FALSE;
                 while ((t = NextTaskEntry(tl, LTF_ALL)) != NULL)
-                    if (t == r->t && GetETaskID(t) == r->id) { ok = SetTaskAffinity(t, m); break; }
+                    if (t == r->t && GetETaskID(t) == r->id) { ok = args[5] ? SetTaskChildAffinity(t, m) : SetTaskAffinity(t, m); break; }
                 UnLockTaskList(tl, LTF_ALL);
                 if (ok) changed++;
                 Printf((CONST_STRPTR)"%s %lu %s\n", (IPTR)(ok ? "set" : "FAILED"), (IPTR)r->id, (IPTR)r->name);

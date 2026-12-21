@@ -55,6 +55,7 @@ TASKRES_FUNCS :=             \
         AddTaskNotifyHook    \
         RemTaskNotifyHook    \
         SetTaskAffinity      \
+        SetTaskChildAffinity \
         TaskStopHookControl \
         NotifyTaskStopped   \
         TaskResourceControl \
