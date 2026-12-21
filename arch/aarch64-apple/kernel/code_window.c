@@ -181,10 +181,8 @@ static void pool_give(const struct AROSAppleCodeWindowOps *ops, uint64_t physica
 static void release(uint32_t first, uint32_t pages)
 {
     uint64_t saved = AROSAppleMemoryLockAcquire(&window_lock);
-    uint32_t index;
 
-    for (index = 0; index < pages; ++index)
-        page_bitmap_set(window_reserved, first + index, 0);
+    page_bitmap_fill(window_reserved, first, first + pages, 0);
     AROSAppleMemoryLockRelease(&window_lock, saved);
 }
 
@@ -204,7 +202,12 @@ static void unback(const struct AROSAppleCodeWindowOps *ops,
             pool_give(ops, physical);
             ++backed;
             executable_pages += executable != 0;
-        }
+        } else if (index + 1U < pages)
+            /* A reservation is mostly holes: gigabytes, with a few pages.
+             * Go on with the page before the next one that has a mapping. */
+            index = (uint32_t)((ops->next_backed(ops->context,
+                page_address(first + index + 1U), page_address(first + pages)) -
+                page_address(first)) / AROS_APPLE_PAGE_SIZE) - 1U;
     }
     saved = AROSAppleMemoryLockAcquire(&window_lock);
     window_stats.pages_in_use -= backed;
@@ -216,7 +219,6 @@ static void unback(const struct AROSAppleCodeWindowOps *ops,
 static int reserve_run(void *requested, uint32_t pages, uint32_t *first)
 {
     int found;
-    uint32_t index;
 
     if (requested != NULL) {
         *first = (uint32_t)(((uintptr_t)requested - AROS_APPLE_CODE_WINDOW_BASE) /
@@ -227,8 +229,7 @@ static int reserve_run(void *requested, uint32_t pages, uint32_t *first)
         found = page_bitmap_find_up(window_reserved, 0, WINDOW_PAGES - pages,
             pages, first);
     if (found)
-        for (index = 0; index < pages; ++index)
-            page_bitmap_set(window_reserved, *first + index, 1);
+        page_bitmap_fill(window_reserved, *first, *first + pages, 1);
     return found;
 }
 
@@ -273,8 +274,7 @@ void *AROSAppleCodeWindowAllocate(const struct AROSAppleCodeWindowOps *ops,
         ops->clear(ops->context, page_address(first + index));
     }
     saved = AROSAppleMemoryLockAcquire(&window_lock);
-    for (index = 0; index < pages; ++index)
-        page_bitmap_set(window_live, first + index, 1);
+    page_bitmap_fill(window_live, first, first + pages, 1);
     window_stats.pages_in_use += pages;
     ++window_stats.allocation_count;
     AROSAppleMemoryLockRelease(&window_lock, saved);
@@ -284,7 +284,7 @@ void *AROSAppleCodeWindowAllocate(const struct AROSAppleCodeWindowOps *ops,
 int AROSAppleCodeWindowFree(const struct AROSAppleCodeWindowOps *ops,
     void *address, uintptr_t length)
 {
-    uint32_t pages, first, index;
+    uint32_t pages, first;
     uint64_t saved;
     int owned;
 
@@ -302,13 +302,10 @@ int AROSAppleCodeWindowFree(const struct AROSAppleCodeWindowOps *ops,
     owned = page_bitmap_next(window_live, first, first + pages, 0) ==
         first + pages;
     if (owned) {
-        for (index = 0; index < pages; ++index) {
-            page_bitmap_set(window_live, first + index, 0);
-            if (page_bitmap_test(window_lazy, first + index)) {
-                page_bitmap_set(window_lazy, first + index, 0);
-                --window_stats.pages_reserved;
-            }
-        }
+        page_bitmap_fill(window_live, first, first + pages, 0);
+        window_stats.pages_reserved -=
+            page_bitmap_count(window_lazy, first, first + pages);
+        page_bitmap_fill(window_lazy, first, first + pages, 0);
         ++window_stats.free_count;
     }
     AROSAppleMemoryLockRelease(&window_lock, saved);
@@ -322,7 +319,7 @@ int AROSAppleCodeWindowFree(const struct AROSAppleCodeWindowOps *ops,
 void *AROSAppleCodeWindowReserve(const struct AROSAppleCodeWindowOps *ops,
     void *requested, uintptr_t length)
 {
-    uint32_t pages, first = 0, index;
+    uint32_t pages, first = 0;
     uint64_t saved;
     int found;
 
@@ -337,10 +334,8 @@ void *AROSAppleCodeWindowReserve(const struct AROSAppleCodeWindowOps *ops,
     saved = AROSAppleMemoryLockAcquire(&window_lock);
     found = reserve_run(requested, pages, &first);
     if (found) {
-        for (index = 0; index < pages; ++index) {
-            page_bitmap_set(window_live, first + index, 1);
-            page_bitmap_set(window_lazy, first + index, 1);
-        }
+        page_bitmap_fill(window_live, first, first + pages, 1);
+        page_bitmap_fill(window_lazy, first, first + pages, 1);
         window_stats.pages_reserved += pages;
         ++window_stats.allocation_count;
     }
@@ -446,8 +441,7 @@ void *AROSAppleCodeWindowMapForeign(const struct AROSAppleCodeWindowOps *ops,
     saved = AROSAppleMemoryLockAcquire(&window_lock);
     found = reserve_run(NULL, pages, &first);
     if (found) {
-        for (index = 0; index < pages; ++index)
-            page_bitmap_set(window_foreign, first + index, 1);
+        page_bitmap_fill(window_foreign, first, first + pages, 1);
         page_bitmap_set(window_foreign_end, first + pages - 1U, 1);
     }
     AROSAppleMemoryLockRelease(&window_lock, saved);
@@ -465,8 +459,7 @@ void *AROSAppleCodeWindowMapForeign(const struct AROSAppleCodeWindowOps *ops,
         (void)ops->unmap(ops->context, page_address(first + index), &executable);
     }
     saved = AROSAppleMemoryLockAcquire(&window_lock);
-    for (index = 0; index < pages; ++index)
-        page_bitmap_set(window_foreign, first + index, 0);
+    page_bitmap_fill(window_foreign, first, first + pages, 0);
     page_bitmap_set(window_foreign_end, first + pages - 1U, 0);
     AROSAppleMemoryLockRelease(&window_lock, saved);
     release(first, pages);
@@ -492,8 +485,7 @@ int AROSAppleCodeWindowUnmapForeign(const struct AROSAppleCodeWindowOps *ops,
         (first == 0 || !page_bitmap_test(window_foreign, first - 1U) ||
          page_bitmap_test(window_foreign_end, first - 1U));
     if (whole) {
-        for (index = 0; index < pages; ++index)
-            page_bitmap_set(window_foreign, first + index, 0);
+        page_bitmap_fill(window_foreign, first, first + pages, 0);
         page_bitmap_set(window_foreign_end, first + pages - 1U, 0);
     }
     AROSAppleMemoryLockRelease(&window_lock, saved);

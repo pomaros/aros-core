@@ -144,6 +144,42 @@ static uintptr_t unmap_one(void)
     return 1;
 }
 
+/* From window_operation.address to window_operation.physical: the first
+ * page with a leaf, or the end. A missing table is stepped over whole, and
+ * at most one leaf table is read, so that the lock is not held for long. */
+static uintptr_t next_backed_one(void)
+{
+    uintptr_t address = window_operation.address;
+    uintptr_t end = (uintptr_t)window_operation.physical;
+    uint32_t steps = 0;
+
+    while (address < end && steps++ < WINDOW_ENTRIES) {
+        uint64_t root, *table;
+        unsigned shift;
+
+        __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(root));
+        table = (uint64_t *)(uintptr_t)(root & WINDOW_ADDRESS_MASK);
+        for (shift = 39U; shift > 12U; shift -= 9U) {
+            uint64_t slot = table[(address >> shift) & 0x1ffU];
+
+            if ((slot & 3U) != WINDOW_TABLE)
+                break;
+            table = (uint64_t *)(uintptr_t)(slot & WINDOW_ADDRESS_MASK);
+        }
+        if (shift > 12U) {
+            address = ((address >> shift) + 1U) << shift;
+            continue;
+        }
+        do {
+            if (table[(address >> 12) & 0x1ffU] != 0)
+                return address;
+            address += AROS_APPLE_PAGE_SIZE;
+        } while (address < end && ((address >> 12) & 0x1ffU) != 0);
+        break;
+    }
+    return address < end ? address : end;
+}
+
 static uintptr_t translate_one(void)
 {
     int needs = 0;
@@ -314,6 +350,19 @@ static uint64_t unmap_page(void *context, uintptr_t address, int *executable)
     return physical;
 }
 
+static uintptr_t next_backed(void *context, uintptr_t address, uintptr_t end)
+{
+    uint64_t saved = AROSApplePageMapAcquire();
+    uintptr_t found;
+
+    (void)context;
+    window_operation.address = address;
+    window_operation.physical = end;
+    found = AROSAppleRuntimeSupervisor(next_backed_one);
+    AROSAppleMemoryLockRelease(&AROSApplePageMapLock, saved);
+    return found;
+}
+
 static void clear_page(void *context, uintptr_t address)
 {
     volatile uint64_t *word = (volatile uint64_t *)address;
@@ -332,7 +381,7 @@ static uint64_t physical_page(void *context, uintptr_t address)
 
 const struct AROSAppleCodeWindowOps AROSAppleCodeWindowKernelOps = {
     NULL, take_block, give_block, allocate_record, release_record,
-    map_page, unmap_page, clear_page, physical_page
+    map_page, unmap_page, next_backed, clear_page, physical_page
 };
 
 void AROSAppleCodeMemoryGetStats(struct AROSApplePageAllocatorStats *stats)

@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "code_window.h"
+#include "page_bitmap.h"
 
 uint64_t AROSAppleRuntimeIRQSave(void) { return 0; }
 void AROSAppleRuntimeIRQRestore(uint64_t mask) { (void)mask; }
@@ -76,14 +77,27 @@ static int map(void *c, uintptr_t va, uint64_t physical)
     if (maps >= map_fail_after) return 0;
     maps++; mapped[w] = physical; page_mapped[p] = 1; cleared[p] = 0; return 1;
 }
+static unsigned long unmap_calls;
 static uint64_t unmap(void *c, uintptr_t va, int *executable)
 {
     uint64_t w = (va - AROS_APPLE_CODE_WINDOW_BASE) / PG, p = mapped[w];
     (void)c;
+    unmap_calls++;
     *executable = p != 0 && executable_page[w];
     executable_page[w] = 0;
     if (p && p < FOREIGN_BASE) page_mapped[page_index(p)] = 0;
     mapped[w] = 0; return p;
+}
+/* As the kernel's: steps over a hole, may stop early at an unmapped page */
+static unsigned long next_calls;
+static uintptr_t next_backed(void *c, uintptr_t va, uintptr_t end)
+{
+    uintptr_t stop = (va | (BLOCK - 1)) + 1;
+    (void)c; next_calls++;
+    assert(va % PG == 0 && end % PG == 0 && va < end);
+    for (; va < end && va < stop; va += PG)
+        if (mapped[(va - AROS_APPLE_CODE_WINDOW_BASE) / PG]) return va;
+    return va < end ? va : end;
 }
 static void clear(void *c, uintptr_t va)
 {
@@ -97,7 +111,7 @@ static uint64_t physical(void *c, uintptr_t va)
     (void)c;
     return mapped[(va - AROS_APPLE_CODE_WINDOW_BASE) / PG];
 }
-static const struct AROSAppleCodeWindowOps ops = { NULL, take_block, give_block, allocate, release, map, unmap, clear, physical };
+static const struct AROSAppleCodeWindowOps ops = { NULL, take_block, give_block, allocate, release, map, unmap, next_backed, clear, physical };
 
 static unsigned long lent_count(void) { unsigned long i, n = 0; for (i = 0; i < PAGES; i++) n += page_mapped[i]; return n; }
 static uint64_t in_use(void) { struct AROSAppleCodeWindowStats s; AROSAppleCodeWindowGetStats(&s); return s.pages_in_use; }
@@ -106,6 +120,45 @@ static void backed(void *a, uintptr_t len)
 {
     uint64_t w = ((uintptr_t)a - AROS_APPLE_CODE_WINDOW_BASE) / PG, i, n = (len + PG - 1) / PG;
     for (i = 0; i < n; i++) { assert(mapped[w + i]); assert(cleared[page_index(mapped[w + i])]); }
+}
+
+/* The word-wise fill and count against one bit at a time */
+static void bitmap_ranges(void)
+{
+    enum { N = 256 };
+    uint64_t got[N / 64], want[N / 64];
+    uint32_t low, high, i, used, count;
+
+    for (low = 0; low <= N; low++)
+        for (high = low; high <= N; high++)
+            for (used = 0; used < 2; used++) {
+                for (i = 0; i < N / 64; i++) got[i] = want[i] = 0x9e3779b97f4a7c15UL * (i + 1);
+                for (count = 0, i = low; i < high; i++) count += page_bitmap_test(want, i);
+                assert(page_bitmap_count(got, low, high) == count);
+                for (i = low; i < high; i++) page_bitmap_set(want, i, used);
+                page_bitmap_fill(got, low, high, used);
+                assert(memcmp(got, want, sizeof(got)) == 0);
+            }
+}
+
+/* 8 GB reserved with three pages in it: freeing it gives them back, and
+   costs the holes a step each, not a page each */
+static void sparse_reservation(void)
+{
+    const uintptr_t size = 8UL << 30;
+    uint64_t use = in_use();
+    char *r = AROSAppleCodeWindowReserve(&ops, NULL, size);
+
+    assert(r && in_use() == use);
+    assert(AROSAppleCodeWindowCommit(&ops, r, PG) == 1);
+    assert(AROSAppleCodeWindowCommit(&ops, r + (size >> 1) + 5 * PG, PG) == 1);
+    assert(AROSAppleCodeWindowCommit(&ops, r + size - PG, PG) == 1);
+    assert(in_use() == use + 3);
+    unmap_calls = next_calls = 0;
+    assert(AROSAppleCodeWindowFree(&ops, r, size));
+    assert(in_use() == use && unmap_calls + next_calls <= 3 * (size / BLOCK));
+    assert(AROSAppleCodeWindowReserve(&ops, r, size) == r);
+    assert(AROSAppleCodeWindowFree(&ops, r, size));
 }
 
 int main(void)
@@ -303,6 +356,8 @@ int main(void)
         assert(AROSAppleCodeWindowUnmapForeign(&ops, f, 5));
         assert(lent_count() == base_lent && in_use() == base_use);
     }
+    bitmap_ranges();
+    sparse_reservation();
     printf("CODEWINDOW: PASS (%lu blocks taken from Exec, %lu given back, %lu kept)\n",
         blocks_taken, blocks_given, (unsigned long)blocks_held());
     return 0;

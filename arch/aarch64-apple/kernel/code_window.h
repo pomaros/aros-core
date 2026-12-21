@@ -40,6 +40,9 @@ struct AROSAppleCodeWindowOps {
     /* Remove the mapping and return its physical page (0 when none);
      * *executable tells whether the page could still be executed. */
     uint64_t (*unmap)(void *context, uintptr_t address, int *executable);
+    /* The first page of [address, end) that may have a mapping, end when
+     * none has. It may return early, at a page that has none. */
+    uintptr_t (*next_backed)(void *context, uintptr_t address, uintptr_t end);
     /* Clear a page through its window address. */
     void (*clear)(void *context, uintptr_t address);
     /* The physical page mapped at a window address, 0 when none. */
