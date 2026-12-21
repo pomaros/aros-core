@@ -18,6 +18,9 @@ static int resume_cpu(struct Task *);
 extern void AROSAppleReadTaskName(const char *, char *, uint32_t);
 #define CORE_SCHEDULER_READ_NAME AROSAppleReadTaskName
 #define CORE_SCHEDULER_RESUME_CPU(task) resume_cpu(task)
+static int wake_target(struct Task *);
+#define CORE_SCHEDULER_WAKE_TARGET(task) wake_target(task)
+#define CORE_SCHEDULER_KICK(cpu) krnIPIPost((unsigned)(cpu),IPI_SCHEDULE)
 #define CORE_SCHEDULER_TIME_US() AROSAppleSMPTimeUS()
 #define CORE_SCHEDULER_TRACE_CLOCK STALL_CLOCK_CNTVCT_US
 #define CORE_SCHEDULER_TIME_AVAILABLE() 1
@@ -42,6 +45,48 @@ static int resume_cpu(struct Task *task)
 {
     struct ExceptionContext *context=restricted_context(task);
     return context ? AROSAppleTaskResumeCPU(context) : -1;
+}
+/*
+ * Where a woken task goes. The ready list is shared; an IPI only tells a CPU
+ * to look at it. A CPU that is idle looks at it anyway on its way out of the
+ * interrupt that brought it here, and one that runs a task of lower priority
+ * than the woken one is preempted by Signal(). In any other case the task
+ * would wait until some CPU happens to look: its own CPU's next switch, or a
+ * tick. So the wake is offered to an idle CPU that may run it, the most
+ * capable first (on the M1 the Firestorm cores before the Icestorm ones),
+ * and among equals the CPU it last ran on, whose caches may still hold it.
+ *
+ * With no idle CPU the task waits its turn on the ready list, as before.
+ * Interrupting a busy CPU costs it a forced switch for nothing more than
+ * a tick would give.
+ */
+static int idle_cpu_for(struct Task *task,unsigned self)
+{
+    uint32_t online=AROSAppleSMPOnlineMask();
+    int last=GetIntETask(task) ? (int)GetIntETask(task)->iet_CpuNumber : -1;
+    unsigned cpu,best=AROS_APPLE_SMP_MAX_CPUS,best_capacity=0;
+    for (cpu=0;cpu<AROS_APPLE_SMP_MAX_CPUS;++cpu) {
+        unsigned capacity;
+        if (cpu==self || !(online&(1U<<cpu)) || !AROSCPUIdle(cpu) ||
+            !core_AffinityMatch(task,1U<<cpu)) continue;
+        capacity=AROSCPUCapacity(cpu);
+        if (capacity>best_capacity || (capacity==best_capacity && (int)cpu==last)) {
+            best=cpu;best_capacity=capacity;
+        }
+    }
+    return best<AROS_APPLE_SMP_MAX_CPUS ? (int)best : -1;
+}
+/* Called with the ready list locked, the task just queued there. */
+static int wake_target(struct Task *task)
+{
+    unsigned self=AROSCPUCurrentIndex();
+    struct Task *running;
+    if (self>=AROS_APPLE_SMP_MAX_CPUS || AROSCPUIdle(self)) return -1;
+    running=GET_THIS_TASK;
+    if (running && running->tc_State==TS_RUN &&
+        task->tc_Node.ln_Pri>running->tc_Node.ln_Pri && core_AffinityMatch(task,1U<<self))
+        return -1;
+    return idle_cpu_for(task,self);
 }
 /*
  * A restricted thread is kept from running by its park reasons: its own
@@ -131,7 +176,7 @@ static int restricted_park_control(struct Task *task,struct ExceptionContext *co
             KrnSpinLock(&PrivExecBase(base)->TaskReadySpinLock,NULL,SPINLOCK_MODE_WRITE);
             KrnSpinLock(&PrivExecBase(base)->TaskWaitSpinLock,NULL,SPINLOCK_MODE_WRITE);
             if (task->tc_State==TS_WAIT) {
-                unsigned cpu;
+                int idle;
                 Remove(&task->tc_Node);
                 task->tc_State=TS_READY;
                 /* It waited: before the ready tasks of its priority */
@@ -142,11 +187,8 @@ static int restricted_park_control(struct Task *task,struct ExceptionContext *co
                  * may run the thread. With every such CPU busy the thread
                  * waits its turn on the ready list; this CPU looks at the
                  * list on its way out. */
-                uint32_t online=AROSAppleSMPOnlineMask();
-                kick=self;
-                for (cpu=0;cpu<AROS_APPLE_SMP_MAX_CPUS;++cpu)
-                    if (cpu!=self && (online&(1U<<cpu)) && AROSCPUIdle(cpu) &&
-                        core_AffinityMatch(task,1U<<cpu)) { kick=cpu;break; }
+                idle=idle_cpu_for(task,self);
+                kick=idle>=0 ? (unsigned)idle : self;
                 if (kick!=self) core_Trace(STALL_OFFER,task,kick,0);
             } else if (task->tc_State==TS_FROZEN && GetIntETask(task) &&
                 GetIntETask(task)->iet_FrozenState==TS_WAIT) {

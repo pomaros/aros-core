@@ -15,6 +15,8 @@ const struct AROSCPUTopology *AROSCPUMonitorTopology(void);
 /* A hint: the CPU sits in the dispatcher's idle context. It may leave or
  * enter it at any moment; its tick bounds what a stale answer costs. */
 int AROSCPUIdle(unsigned cpu);
+/* Work per clock relative to the most capable CPU, out of 1024. */
+unsigned AROSCPUCapacity(unsigned cpu);
 int AROSCPUMonitorSample(unsigned cpu, struct AROSCPUSample *sample);
 int AROSCPUMonitorFirmwareValid(void);
 /* Opt-in isolated CPU execution probe; never advertises Exec SMP readiness. */

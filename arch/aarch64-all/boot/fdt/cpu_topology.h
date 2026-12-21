@@ -9,6 +9,8 @@ enum AROSCPUStartMethod { AROS_CPU_START_UNKNOWN, AROS_CPU_START_PSCI, AROS_CPU_
 struct AROSCPUDescription {
     uint64_t affinity, release_address;
     uint32_t enabled, method;
+    /* The tree's capacity-dmips-mhz (relative work per clock), 0 if absent */
+    uint32_t capacity;
 };
 struct AROSCPUTopology {
     uint32_t count, boot_cpu, psci_hvc, psci_available;

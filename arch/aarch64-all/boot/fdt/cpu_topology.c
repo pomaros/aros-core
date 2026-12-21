@@ -40,6 +40,10 @@ int AROSCPUDiscover(const struct AROSEarlyFDT *f, uint64_t boot, struct AROSCPUT
             (c->affinity&~AROS_CPU_AFFINITY_MASK)) return 0;
         for (unsigned i=0;i<out->count;i++) if (out->cpu[i].affinity==c->affinity) return 0;
         c->enabled=AROSEarlyFDTEnabled(f,node);c->method=AROS_CPU_START_UNKNOWN;c->release_address=0;
+        {
+            const fdt32_t *capacity=AROSEarlyFDTProperty(f,node,"capacity-dmips-mhz",&length);
+            c->capacity=(capacity && length==4) ? fdt32_ld(capacity) : 0;
+        }
         if (property_is(f,node,"enable-method","psci")) c->method=AROS_CPU_START_PSCI;
         if (property_is(f,node,"enable-method","spin-table")) {
             const fdt64_t *p=AROSEarlyFDTProperty(f,node,"cpu-release-addr",&length);

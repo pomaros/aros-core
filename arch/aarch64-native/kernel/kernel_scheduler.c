@@ -811,6 +811,10 @@ void core_ReschedTask(struct Task *task, ULONG newState)
     ULONG oldState;
     BOOL unspin = FALSE;
     unsigned int __if;
+#ifdef CORE_SCHEDULER_WAKE_TARGET
+    /* An idle CPU to tell about the woken task, or -1 */
+    int kick = -1;
+#endif
 
 #if defined(TS_THAW)
     if ((newState == TS_FROZEN) || (newState == TS_THAW))
@@ -939,7 +943,16 @@ void core_ReschedTask(struct Task *task, ULONG newState)
         task->tc_State = newState;
         /* A task that waited runs before the ready ones of its priority */
         if ((newState == TS_READY) && (oldState == TS_WAIT))
+        {
             core_EnqueueWoken(task);
+#ifdef CORE_SCHEDULER_WAKE_TARGET
+            /* Chosen under the lock: once the lock is dropped the task may
+             * run, and end, on another CPU. */
+            kick = CORE_SCHEDULER_WAKE_TARGET(task);
+            if (kick >= 0)
+                core_Trace(STALL_OFFER, task, kick, 0);
+#endif
+        }
         else
             Enqueue(toList, &task->tc_Node);
     }
@@ -955,6 +968,11 @@ void core_ReschedTask(struct Task *task, ULONG newState)
         KrnSpinUnLock(second);
     if (first)
         KrnSpinUnLock(first);
+
+#ifdef CORE_SCHEDULER_WAKE_TARGET
+    if (kick >= 0)
+        CORE_SCHEDULER_KICK(kick);
+#endif
 
     EXEC_IRQFIQ_RESTORE(__if);
 }

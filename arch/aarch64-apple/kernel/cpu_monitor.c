@@ -46,7 +46,7 @@ void AROSCPUInitMonitor(const void *blob, uint64_t bytes)
         /* Report the observed boot core, with unknown firmware inventory. */
         topology.count=1;topology.boot_cpu=0;topology.psci_available=0;
         topology.cpu[0].affinity=boot;topology.cpu[0].enabled=1;
-        topology.cpu[0].method=AROS_CPU_START_UNKNOWN;topology.cpu[0].release_address=0;
+        topology.cpu[0].method=AROS_CPU_START_UNKNOWN;topology.cpu[0].release_address=0;topology.cpu[0].capacity=0;
     }
     for (unsigned i=0;i<topology.count;i++) records[i].index=i;
     records[topology.boot_cpu].runtime=bootstrap_runtime;
@@ -118,6 +118,17 @@ int AROSCPUIdle(unsigned cpu)
         records[cpu].runtime.idle_active!=0;
 }
 int AROSCPUMonitorFirmwareValid(void) { return firmware_valid; }
+/* The CPU's work per clock relative to the most capable CPU, out of 1024
+ * (Linux's scale). A tree that gives no capacity makes every CPU equal. */
+unsigned AROSCPUCapacity(unsigned cpu)
+{
+    uint32_t top=0;
+    if (cpu>=topology.count) return 0;
+    for (unsigned i=0;i<topology.count;i++)
+        if (topology.cpu[i].capacity>top) top=topology.cpu[i].capacity;
+    if (!top || !topology.cpu[cpu].capacity) return 1024;
+    return (unsigned)(((uint64_t)topology.cpu[cpu].capacity*1024)/top);
+}
 int AROSCPUMonitorSample(unsigned cpu, struct AROSCPUSample *sample)
 {
     return cpu<topology.count && sample && AROSCPUSnapshot(&records[cpu].accounting,counter(),sample);
