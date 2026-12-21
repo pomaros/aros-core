@@ -321,6 +321,8 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
     if (IntETask(et)->iet_ChildAffinity &&
         ((IPTR)IntETask(et)->iet_ChildAffinity != TASKAFFINITY_ANY))
         KrnFreeCPUMask(IntETask(et)->iet_ChildAffinity);
+    if (IntETask(et)->iet_SpareAffinity)
+        KrnFreeCPUMask(IntETask(et)->iet_SpareAffinity);
 #endif
 
 #if defined(__AROSEXEC_SMP__)

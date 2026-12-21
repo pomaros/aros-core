@@ -39,7 +39,8 @@
     INPUTS
         task     - The task to modify, or NULL for the calling task.
         affinity - A KrnAllocCPUMask() mask, or TASKAFFINITY_ANY for
-                   every CPU. The mask is copied; the caller keeps it.
+                   every CPU, those that come online later included.
+                   The mask is copied; the caller keeps it.
 
     RESULT
         TRUE if the affinity was changed, FALSE otherwise.
@@ -96,8 +97,12 @@
     }
 
     /* The scheduler reads a task's mask without its lock, so an allocated
-     * mask is rewritten in place and only freed with the task. A task
-     * without one gets a fresh mask, allocated before taking the lock. */
+     * mask is rewritten in place and only freed with the task. TASKAFFINITY_ANY
+     * is published as such: rewritten in place it would name only the CPUs
+     * online now, and a handler that declares it at boot, before the other
+     * CPUs start, stayed on the boot CPU for good. The mask it replaces is
+     * kept as the spare, which the next mask reuses. A task without either
+     * gets a fresh mask, allocated before taking the lock. */
     cur = (APTR)iet->iet_CpuAffinity;
     if (!any && (!cur || (IPTR)cur == TASKAFFINITY_ANY))
     {
@@ -112,20 +117,43 @@
     EXEC_SPINLOCK_LOCK(&iet->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
 
     cur = (APTR)iet->iet_CpuAffinity;
-    if (cur && (IPTR)cur != TASKAFFINITY_ANY)
+    if (any)
+    {
+        if (cur && (IPTR)cur != TASKAFFINITY_ANY && !iet->iet_SpareAffinity)
+            iet->iet_SpareAffinity = cur;
+        iet->iet_CpuAffinity = cur = (APTR)TASKAFFINITY_ANY;
+    }
+    else if (cur && (IPTR)cur != TASKAFFINITY_ANY)
     {
         KrnClearCPUMask(cur);
         for (i = 0; i < count; i++)
-            if (any || KrnCPUInMask(i, affinity))
+            if (KrnCPUInMask(i, affinity))
                 KrnGetCPUMask(i, cur);
     }
-    else if (fresh)
-    {
-        iet->iet_CpuAffinity = cur = fresh;
-        fresh = NULL;
-    }
     else
-        iet->iet_CpuAffinity = cur = (APTR)TASKAFFINITY_ANY;
+    {
+        APTR spare = (APTR)iet->iet_SpareAffinity;
+
+        /* No reader can hold the spare long enough to mind its new bits. */
+        if (spare)
+        {
+            iet->iet_SpareAffinity = NULL;
+            KrnClearCPUMask(spare);
+            for (i = 0; i < count; i++)
+                if (KrnCPUInMask(i, affinity))
+                    KrnGetCPUMask(i, spare);
+            cur = spare;
+        }
+        else
+        {
+            cur = fresh;
+            fresh = NULL;
+        }
+        if (cur)
+            iet->iet_CpuAffinity = cur;
+        else
+            cur = (APTR)iet->iet_CpuAffinity;
+    }
 
     if ((IPTR)cur != TASKAFFINITY_ANY && task->tc_State == TS_RUN &&
         !KrnCPUInMask(iet->iet_CpuNumber, cur))
@@ -134,7 +162,7 @@
     EXEC_SPINLOCK_UNLOCK(&iet->iet_TaskLock);
     Enable();
 
-    /* Lost a race with another SetTaskAffinity(); never published */
+    /* The spare served, or another SetTaskAffinity() won: never published */
     if (fresh)
         KrnFreeCPUMask(fresh);
 
