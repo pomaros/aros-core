@@ -90,7 +90,7 @@ def parse_gui(path):
 
 GUI_STAGES = ("park", "wake", "input", "dispatch_begin", "dispatch_end", "frame_begin",
               "frame_end", "draw_begin", "draw_end", "acquired", "submitted", "gpu_done",
-              "present_begin", "present_end")
+              "present_begin", "present_end", "tick")
 
 
 def parse_gui_ring(path):
@@ -193,11 +193,17 @@ def gui_trace(task, marks):
             park = (us, arg)
         elif stage == "wake" and park:
             trace.append(dict(ph="X", ts=park[0], dur=us - park[0], pid=3, tid=task, name="parked",
-                              args=dict(timeout_ms=park[1], signals=f"0x{arg:08x}")))
+                              args=dict(timeout_ms=None if park[1] == 0xFFFFFFFF else park[1],
+                                        signals=f"0x{arg:08x}")))
             park = None
         elif stage == "input":
             trace.append(dict(ph="i", s="t", ts=us, pid=3, tid=task,
                               name=f"input {GUI_KINDS.get(arg, arg)}"))
+        elif stage == "tick":
+            # A refresh tick of the frame clock; arg = refreshes skipped
+            # before it because the frames ran late.
+            trace.append(dict(ph="i", s="t", ts=us, pid=3, tid=task, name="tick",
+                              args=dict(skipped=arg)))
         elif stage == "submitted":
             submitted[arg] = us
         elif stage == "gpu_done" and arg in submitted:

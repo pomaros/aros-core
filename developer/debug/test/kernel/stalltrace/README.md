@@ -149,7 +149,9 @@ capture is not atomic: events written while it is read may be torn.
 
 A GPUI program built with gpui_aros records its pipeline when started with
 `GPUI_AROS_TIMELINE=<file>`: input event (input.device time), park and wake
-of the run loop with the signals that woke it, dispatch, frame build, draw,
+of the run loop with the signals that woke it, the refresh ticks of its
+frame clock with the refreshes skipped before each, dispatch, frame build,
+draw,
 and for the GPU renderer surface acquisition, submission, completion and
 presentation. The file names the GUI task's ID and uses this trace's clock
 on AArch64, so the analyzer can merge it.
@@ -172,8 +174,10 @@ waits for the next frame drawn for another reason, so compare like kinds.
 After a freeze, the ring's address and size are on the debug console
 (`[GPUI] timeline ring=0x... bytes=...`); `--gui-ring` reads a raw dump of
 it, including the marks the writer thread had not saved.
-In Perfetto, process 3 holds the GUI task's stages on the track of its ID
-and the GPU frames from submission to completion. GPU completion is the
+In Perfetto, process 3 holds the GUI task's stages on the track of its ID,
+the refresh ticks as instants, and the GPU frames from submission to
+completion. A park with no timeout (the frame clock paused) has none in
+its arguments. GPU completion is the
 time wgpu saw it, at its next poll of the device. Several `--gui` files can
 be merged; `--gui` alone reports without a capture. Captures of versions 2
 and 3 are accepted.

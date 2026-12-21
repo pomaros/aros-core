@@ -226,15 +226,17 @@ with tempfile.TemporaryDirectory() as work:
     timeline = tmp / "gui.txt"
     timeline.write_text("gpui-timeline 1 clock=1 task=7 capacity=32768\nlost 0 2\n"
                         "5 park 33\n20 wake 16\n15 input 7\n21 dispatch_begin 7\n23 dispatch_end 7\n"
-                        "24 frame_begin 0\n30 draw_begin 0\n31 acquired 1\n40 submitted 1\n"
+                        "23 tick 2\n24 frame_begin 0\n30 draw_begin 0\n31 acquired 1\n40 submitted 1\n"
                         "41 present_begin 1\n42 draw_end 0\n43 frame_end 0\n60 gpu_done 1\n70 par")
     merged = tmp / "merged.json"
     report = subprocess.check_output([sys.executable, here / "analyze.py", capture, "--gui", timeline,
                                       "--perfetto", merged], text=True)
-    assert "GUI task 7: 13 marks, 2 lost" in report, report
+    assert "GUI task 7: 14 marks, 2 lost" in report, report
     assert "rawkey     n=1  p50=26  p90=26  p99=26  max=26" in report, report
     assert "       26  rawkey     at 15  5 6 9 15 25 26 45" in report, report
-    gui = [e for e in json.loads(merged.read_text())["traceEvents"] if e.get("pid") == 3 and e["ph"] == "X"]
+    events = json.loads(merged.read_text())["traceEvents"]
+    assert [e["args"] for e in events if e.get("name") == "tick"] == [dict(skipped=2)], events
+    gui = [e for e in events if e.get("pid") == 3 and e["ph"] == "X"]
     assert sorted((e["name"], e["tid"], e["ts"], e["dur"]) for e in gui) == [
         ("dispatch rawkey", 7, 21, 2), ("draw", 7, 30, 12), ("frame", 7, 24, 19),
         ("frame 1", 0, 40, 20), ("parked", 7, 5, 15)], gui
@@ -244,7 +246,7 @@ with tempfile.TemporaryDirectory() as work:
     # one torn mark (sequence not yet stored)
     stages = {n: i + 1 for i, n in enumerate(("park", "wake", "input", "dispatch_begin", "dispatch_end",
               "frame_begin", "frame_end", "draw_begin", "draw_end", "acquired", "submitted", "gpu_done",
-              "present_begin", "present_end"))}
+              "present_begin", "present_end", "tick"))}
     marks = [line.split() for line in timeline.read_text().splitlines()[2:-1]]
     ring = bytearray(b"GPUITL01" + struct.pack("<6IQ", 1, 1, 7, 16, 24, 0, len(marks) + 2) + bytes(16 * 24))
     for index, (us, stage, arg) in enumerate(marks + [["80", "park", "1"], ["90", "wake", "0"]]):
@@ -253,6 +255,6 @@ with tempfile.TemporaryDirectory() as work:
     (tmp / "ring.bin").write_bytes(ring)
     from_ring = subprocess.check_output([sys.executable, here / "analyze.py", "--gui-ring", tmp / "ring.bin"],
                                         text=True)
-    assert from_ring.startswith("GUI task 7: 14 marks, 1 lost\n"), from_ring
+    assert from_ring.startswith("GUI task 7: 15 marks, 1 lost\n"), from_ring
     assert "rawkey     n=1  p50=26" in from_ring, from_ring
 print("StallTrace host PASS")
