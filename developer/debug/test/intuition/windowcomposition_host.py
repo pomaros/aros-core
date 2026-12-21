@@ -143,7 +143,7 @@ int main(void) {
 '''
 with tempfile.TemporaryDirectory(prefix='aros-windowcompose-') as d:
  d=Path(d);(d/'exec').mkdir();(d/'exec/types.h').write_text('')
- for label,production in [('production',present),('missing-scale',present.replace('(x - transform.x) / transform.factor','(x - transform.x)')),('all-screen-layers',present.replace('LockLayerInfo(&window->WScreen->LayerInfo);','LockLayers(&window->WScreen->LayerInfo);').replace('UnlockLayerInfo(&window->WScreen->LayerInfo);','UnlockLayers(&window->WScreen->LayerInfo);')),('lost-hidden-damage',present.replace('mark_damage(state, damage.left, damage.top, damage.right, damage.bottom);','(void)damage;'))]:
+ for label,production in [('production',present),('missing-scale',present.replace('(left - transform.x) / transform.factor','(left - transform.x)').replace('(right - 1 - transform.x) / transform.factor','(right - 1 - transform.x)').replace('(left - transform.x) % transform.factor, transform.factor','0, 1')),('all-screen-layers',present.replace('LockLayerInfo(&window->WScreen->LayerInfo);','LockLayers(&window->WScreen->LayerInfo);').replace('UnlockLayerInfo(&window->WScreen->LayerInfo);','UnlockLayers(&window->WScreen->LayerInfo);')),('lost-hidden-damage',present.replace('mark_damage(state, damage.left, damage.top, damage.right, damage.bottom);','(void)damage;'))]:
   c=prefix+'\n#include "'+str(root/'rom/graphics/scalecompose.h')+'"\n'+struct+mark+production+main
   (d/'test.c').write_text(c)
   subprocess.run(['clang','-std=c99','-Wall','-Wextra','-Wno-unused-variable','-Wno-unused-function','-pthread','-fsanitize=address,undefined','-g','-I',str(d),str(d/'test.c'),'-o',str(d/'test')],check=True)

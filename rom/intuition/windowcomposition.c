@@ -822,7 +822,8 @@ BOOL WindowCompositionPresent(struct Window *window, struct IntuitionBase *Intui
     }
     for (clip = state->proxy->ClipRect; clip; clip = clip->Next)
     {
-        LONG left, top, right, bottom, x, y, cachedY = -1;
+        LONG left, top, right, bottom, y, cachedY = -1;
+        LONG column, from, to;
         if (clip->lobs) continue;
         left = physical.left > clip->bounds.MinX ? physical.left : clip->bounds.MinX;
         top = physical.top > clip->bounds.MinY ? physical.top : clip->bounds.MinY;
@@ -833,24 +834,28 @@ BOOL WindowCompositionPresent(struct Window *window, struct IntuitionBase *Intui
         if (right > (LONG)state->width) right = state->width;
         if (bottom > (LONG)state->height) bottom = state->height;
         if (left >= right || top >= bottom) continue;
+        /* The logical columns this clip shows. Only they are read, and those
+         * outside the canvas stay blank: offscreen logical pixels retain
+         * layers' usual refresh semantics. */
+        column = window->LeftEdge + (left - transform.x) / transform.factor;
+        from = column < 0 ? 0 : column;
+        to = window->LeftEdge + (right - 1 - transform.x) / transform.factor + 1;
+        if (to > (LONG)state->width) to = state->width;
         for (y = top; y < bottom; y++)
         {
             LONG sy = window->TopEdge + (y - transform.y) / transform.factor;
             if (sy < 0 || sy >= (LONG)state->height) continue;
             if (sy != cachedY)
             {
-                HIDD_BM_GetImage(HIDD_BM_OBJ(state->bitmap), (UBYTE *)state->sourceRow,
-                    state->width * sizeof(ULONG), 0, sy, state->width, 1,
-                    vHidd_StdPixFmt_Native32);
+                if (from < to)
+                    HIDD_BM_GetImage(HIDD_BM_OBJ(state->bitmap),
+                        (UBYTE *)(state->sourceRow + from),
+                        state->width * sizeof(ULONG), from, sy, to - from, 1,
+                        vHidd_StdPixFmt_Native32);
+                ScaleComposeRow32(state->sourceRow, from, to, column,
+                    (left - transform.x) % transform.factor, transform.factor,
+                    state->destRow, right - left);
                 cachedY = sy;
-            }
-            for (x = left; x < right; x++)
-            {
-                LONG sx = window->LeftEdge + (x - transform.x) / transform.factor;
-                /* Source rectangle is additionally clipped to the logical canvas.
-                 * Offscreen logical pixels retain layers' usual refresh semantics. */
-                state->destRow[x - left] = sx >= 0 && sx < (LONG)state->width
-                    ? state->sourceRow[sx] : 0;
             }
             HIDD_BM_PutImage(HIDD_BM_OBJ(window->WScreen->RastPort.BitMap), state->gc,
                 (UBYTE *)state->destRow, (right - left) * sizeof(ULONG),

@@ -117,4 +117,53 @@ static inline BOOL ScaleComposePixels32(const ULONG *source,
     }
     return TRUE;
 }
+/*
+ * Enlarge one row. `count` pixels go to `destination`; the first is the
+ * replica number `phase` (below `factor`) of source column `column`. Columns
+ * outside [from, to) come out as zero and are not read. Every output row
+ * of the same source row is this one, so the caller builds it once.
+ */
+static inline void ScaleComposeRow32(const ULONG *source, LONG from, LONG to,
+    LONG column, UWORD phase, UWORD factor, ULONG *destination, LONG count)
+{
+    LONG whole, i;
+    /* The rest of a column that starts before the row, and any left of it */
+    while (count > 0 && (phase || column < from))
+    {
+        *destination++ = column >= from && column < to ? source[column] : 0;
+        --count;
+        if (++phase >= factor) { phase = 0; ++column; }
+    }
+    whole = count / factor;
+    if (whole > to - column) whole = to - column;
+    if (whole > 0)
+    {
+        const ULONG *in = source + column;
+        switch (factor)
+        {
+        case 1:
+            for (i = 0; i < whole; ++i) destination[i] = in[i];
+            break;
+        case 2:
+            for (i = 0; i < whole; ++i)
+                destination[2 * i] = destination[2 * i + 1] = in[i];
+            break;
+        default:
+            for (i = 0; i < whole; ++i)
+            {
+                UWORD replica;
+                for (replica = 0; replica < factor; ++replica)
+                    destination[i * factor + replica] = in[i];
+            }
+        }
+        destination += whole * factor;
+        count -= whole * factor;
+        column += whole;
+    }
+    while (count-- > 0)
+    {
+        *destination++ = column < to ? source[column] : 0;
+        if (++phase >= factor) { phase = 0; ++column; }
+    }
+}
 #endif
