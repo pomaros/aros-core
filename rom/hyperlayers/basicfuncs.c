@@ -248,8 +248,8 @@ void _FreeLayer(struct Layer * l, struct LayersBase *LayersBase)
     _AccountSurface(l, 0, LayersBase);
     FreeBitMap(IL(l)->surface);
   }
-  if (IL(l)->occludeshape && IL(l)->occludeshape != l->visibleshape)
-    DisposeRegion(IL(l)->occludeshape);
+  if (IL(l)->translucentshape)
+    DisposeRegion(IL(l)->translucentshape);
   if (IL(l)->compshape)
     DisposeRegion(IL(l)->compshape);
   if (IL(l)->inputshape)
@@ -720,10 +720,11 @@ void _UncompositeLayer(struct Layer *l, struct LayersBase *LayersBase)
         _l = _l->back;
       }
     }
-    if (IL(l)->occludeshape && IL(l)->occludeshape != l->visibleshape)
-      DisposeRegion(IL(l)->occludeshape);
-    IL(l)->occludeshape = l->visibleshape;
+    /* opaque from here on: OCCLUDESHAPE() is visibleshape again */
     IL(l)->intflags &= ~INTFLAG_TRANSLUCENT;
+    if (IL(l)->translucentshape)
+      DisposeRegion(IL(l)->translucentshape);
+    IL(l)->translucentshape = NULL;
   }
 
   l->Flags &= ~LAYERCOMPOSITED;

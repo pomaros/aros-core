@@ -68,14 +68,18 @@ struct IntLayer
     WORD	    surfw, surfh;
 
     /*
-     * What this layer hides from the layers behind it (what they subtract
-     * from their VisibleRegion). Normally lay.visibleshape itself; for a
-     * translucent composited layer (opacity < 255 or alpha surface) a
-     * region of its own that stays empty, so the layers behind keep
-     * rendering as if it were not there and the display blends it on top.
+     * What a translucent composited layer (opacity < 255 or alpha surface)
+     * hides from the layers behind it: a region of its own that stays
+     * empty, so the layers behind keep rendering as if it were not there
+     * and the display blends it on top. NULL for every other layer, which
+     * hides its visibleshape. Read it through OCCLUDESHAPE(): an opaque
+     * layer's occlusion is never stored as a second pointer to
+     * visibleshape, because visibleshape is replaced (a geometry batch
+     * installs new regions and frees the old ones) and a copy of the
+     * pointer would be left naming a freed region.
      * The layer's hit test (WhichLayer) and what it paints stay visibleshape.
      */
-    struct Region  *occludeshape;
+    struct Region  *translucentshape;
 
     /* Composited layers: the layer's entry in its screen's surface list */
     struct HIDD_CompositeRequest request;
@@ -102,7 +106,7 @@ struct IntLayer
 
 #define IS_COMPOSITED(l)  (0 != ((l)->Flags & LAYERCOMPOSITED))
 #define IS_TRANSLUCENT(l) (0 != (IL(l)->intflags & INTFLAG_TRANSLUCENT))
-#define OCCLUDESHAPE(l)   (IL(l)->occludeshape)
+#define OCCLUDESHAPE(l)   (IS_TRANSLUCENT(l) ? IL(l)->translucentshape : (l)->visibleshape)
 
 /*
  * Policy: does an opaque composited layer occlude the layers behind it

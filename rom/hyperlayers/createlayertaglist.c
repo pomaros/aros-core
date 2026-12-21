@@ -330,11 +330,9 @@ struct Layer *CreateLayerTagList(struct Layer_Info *li, struct BitMap *bm, LONG 
     /* what the layer hides from those behind: its visible shape, or nothing when blended */
     if (IS_TRANSLUCENT(l))
     {
-      if (NULL == (IL(l)->occludeshape = NewRegion()))
+      if (NULL == (IL(l)->translucentshape = NewRegion()))
         goto failexit;
     }
-    else
-      IL(l)->occludeshape = l->visibleshape;
     
     l->visible = visible;
 
@@ -520,8 +518,8 @@ failexit:
       _AccountSurface(l, 0, LayersBase);
       FreeBitMap(IL(l)->surface);
     }
-    if (IL(l)->occludeshape && IL(l)->occludeshape != l->visibleshape)
-      DisposeRegion(IL(l)->occludeshape);
+    if (IL(l)->translucentshape)
+      DisposeRegion(IL(l)->translucentshape);
     if (l->VisibleRegion)
       DisposeRegion(l->VisibleRegion);
     if (l->DamageList)
