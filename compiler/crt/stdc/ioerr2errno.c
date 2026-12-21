@@ -43,6 +43,7 @@
         ERROR_DIR_NOT_FOUND            ENOTDIR
         ERROR_RENAME_ACROSS_DEVICES    EXDEV
         ERROR_PIPE_WOULD_BLOCK         EAGAIN
+        ERROR_PIPE_BROKEN              EPIPE
         ERROR_TTY_HANGUP               EIO
 
         Other values return MAX_ERRNO + ioerr.
@@ -106,6 +107,10 @@ int ioerr2errno (int ioerr)
         /* a non-blocking read of an empty pipe (dos/pipe.h) */
         case ERROR_PIPE_WOULD_BLOCK:
             return EAGAIN;
+
+        /* a write to a pipe whose reader is gone (dos/pipe.h) */
+        case ERROR_PIPE_BROKEN:
+            return EPIPE;
 
         /* a terminal whose other side is gone (dos/tty.h) */
         case ERROR_TTY_HANGUP:

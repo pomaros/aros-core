@@ -442,7 +442,7 @@ WAITINGDATA  *wd;
 
 
   pkt->dp_Res1= written ? written : -1;
-  pkt->dp_Res2= written ? 0 : ERROR_OBJECT_NOT_FOUND;
+  pkt->dp_Res2= written ? 0 : ERROR_PIPE_BROKEN;
 
   Delete (&pipe->writerlist, (PIPELISTNODE *)wd);
   QuickReplyPkt (pkt);
