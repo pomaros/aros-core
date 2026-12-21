@@ -338,7 +338,12 @@ int AROSAppleKernelTimerHandleFIQ(struct AROSAppleRuntimeFrame *frame)
             AROSAppleKernelDebugTouchSink();
             AROSPlatformTimerDeliveryReady(AROSAppleTimerArmed(&kernel_timer));
             AROSAppleRestrictedExpireWaits();
-            cpu_IdleInterrupted(frame);
+            /* The same exit as an expiry: what else this interrupt did (an
+             * IPI that moved the deadline) may ask for a switch. */
+            if (frame->vector == 10)
+                core_ExitInterrupt(frame);
+            else
+                cpu_IdleInterrupted(frame);
             return 1;
         }
         fiq_unhandled((uint32_t)status);
