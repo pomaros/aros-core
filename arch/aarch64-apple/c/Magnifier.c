@@ -452,6 +452,11 @@ int main(void)
     ULONG rest = 0;
     int rc = RETURN_FAIL;
 
+    /* A desktop accessory is background work: below the programs the user
+     * is working with, so a woken editor or the desktop takes the CPU from
+     * a zoom redraw at once instead of waiting it out (StallTrace showed its
+     * 3 ms redraws delaying priority 0 tasks on the same CPU). */
+    SetTaskPri(FindTask(NULL), -1);
     memset(&v, 0, sizeof(v));
     rda = ReadArgs(TEMPLATE, args, NULL);
     if (!rda) {
