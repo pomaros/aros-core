@@ -145,6 +145,33 @@ static void memory_release_parked(void)
    __atomic_store_n(&memory_park[cpu].state,MEMORY_PARKED,__ATOMIC_RELEASE);
  memory_claimed=0;
 }
+/*
+ * A CPU that computes with its interrupts masked holds up every other CPU as
+ * soon as one of them changes a mapping: the others have stopped and wait for
+ * it. A stop longer than this says so in the log, with the CPU that came last
+ * and where it took interrupts again, which is just after what it was doing.
+ */
+#define MEMORY_STOP_REPORT_US 2000U
+#define MEMORY_STOP_REPORTS 64U
+static struct { uint64_t us,pc; } memory_arrival[AROS_APPLE_SMP_MAX_CPUS];
+static uint64_t memory_stop_begin,memory_stop_arrived;
+static void *memory_stop_caller;
+static void memory_stop_report(uint32_t peers)
+{
+ static unsigned reports;
+ uint64_t now=AROSAppleSMPTimeUS();
+ unsigned last=AROS_APPLE_SMP_MAX_CPUS;
+ if(now-memory_stop_begin<MEMORY_STOP_REPORT_US || reports>=MEMORY_STOP_REPORTS) return;
+ ++reports;
+ for(unsigned cpu=0;cpu<AROS_APPLE_SMP_MAX_CPUS;++cpu)
+  if((peers&(UINT32_C(1)<<cpu)) &&
+     (last==AROS_APPLE_SMP_MAX_CPUS || memory_arrival[cpu].us>memory_arrival[last].us)) last=cpu;
+ bug("[SMP-MMU] CPUs stopped %u us by CPU %u for %p, %u us of it waiting for CPU %d, pc %p\n",
+  (unsigned)(now-memory_stop_begin),AROSCPUCurrentIndex(),memory_stop_caller,
+  (unsigned)(memory_stop_arrived-memory_stop_begin),
+  last==AROS_APPLE_SMP_MAX_CPUS ? -1 : (int)last,
+  last==AROS_APPLE_SMP_MAX_CPUS ? NULL : (void *)(uintptr_t)memory_arrival[last].pc);
+}
 static uintptr_t memory_participate(void)
 {
  unsigned cpu=AROSCPUCurrentIndex();
@@ -152,6 +179,8 @@ static uintptr_t memory_participate(void)
  while((token=AROSAppleMemoryRendezvousRequest(&memory_rendezvous,cpu))) {
   memory_dispatch_snapshot[cpu]=__atomic_load_n(&dispatch_transition[cpu],__ATOMIC_ACQUIRE);
   memory_task_snapshot[cpu]=(void *)TLS_GET(ThisTask);
+  memory_arrival[cpu].us=AROSAppleSMPTimeUS();
+  __asm__ volatile("mrs %0,elr_el1" : "=r"(memory_arrival[cpu].pc));
   __asm__ volatile("dsb ish" ::: "memory");
   if(!AROSAppleMemoryRendezvousEnter(&memory_rendezvous,cpu,token)) continue;
   while(AROSAppleMemoryRendezvousHeld(&memory_rendezvous,token))
@@ -192,6 +221,8 @@ uint64_t AROSApplePageMutationBegin(void)
  /* A masked lock spinner sleeps in wfe; the event wakes it to poll. */
  __asm__ volatile("dsb ish; sev" ::: "memory");
  uint64_t start=AROSAppleSMPTimeUS(),window=start;
+ memory_stop_begin=start;
+ memory_stop_caller=__builtin_return_address(0);
  unsigned resent=0;
  uint32_t last_missing=0;
  while(!AROSAppleMemoryRendezvousAll(memory_rendezvous.arrived,token)) {
@@ -215,6 +246,7 @@ uint64_t AROSApplePageMutationBegin(void)
   }
   __asm__ volatile("yield" ::: "memory");
  }
+ memory_stop_arrived=AROSAppleSMPTimeUS();
  if(resent) bug("[SMP-MMU] rendezvous arrived after %u resends\n",resent);
  return token;
 }
@@ -235,6 +267,7 @@ void AROSApplePageMutationEnd(uint64_t token)
   }
   __asm__ volatile("yield" ::: "memory");
  }
+ memory_stop_report((uint32_t)token);
  if(delayed) bug("[SMP-MMU] rendezvous departure acknowledged token=%llx\n",(unsigned long long)token);
  AROSAppleMemoryRendezvousEnd(&memory_rendezvous);
  memory_release_parked();
