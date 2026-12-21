@@ -1,5 +1,6 @@
 /*
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026 John KNIPPER <code@jkn.me>
 
     Desc: special main function for code which has to use special *nix features.
           This function gets called from a function with a similar name statically
@@ -29,7 +30,7 @@
 static BOOL clone_vars(struct MinList *old_vars);
 static void restore_vars(struct MinList *old_vars);
 static void free_vars(struct MinList *vars);
-static void update_PATH(void);
+static void update_PATH(struct PosixCIntBase *PosixCBase);
 
 /*****************************************************************************
     NAME
@@ -73,8 +74,11 @@ static void update_PATH(void);
         Local variables are cloned and restored around the callback unless
         the parent POSIXC base is marked as a vfork or exec parent. In that
         case the existing local-variable environment is used directly. If
-        PATH is absent, startup attempts to derive it from the CLI path list;
-        individual conversion or allocation failures can omit entries.
+        PATH is absent, startup attempts to derive it from the CLI path list,
+        in the form of the program's path convention (Unix names joined by
+        ':' here); individual conversion or allocation failures can omit
+        entries. The variable is inherited by the programs this one starts,
+        so the PATH search of exec*() and posix_spawnp() reads both forms.
 
         Cleanup runs after normal callback return or a runtime exit through
         the installed jump target. It is not guaranteed for other control
@@ -84,8 +88,8 @@ static void update_PATH(void);
         A failed path conversion is passed to strdup() without a NULL check.
         This path can invalidate startup or later exit processing.
 
-        PATH construction errors are not reported, and its temporary buffer
-        is not freed. An existing PATH, including an empty value, is retained.
+        PATH construction errors are not reported. An existing PATH,
+        including an empty value, is retained.
 
     SEE ALSO
         __stdc_get_errorptr(), __stdc_set_exitjmp(), exit()
@@ -143,7 +147,7 @@ int __posixc_nixmain(int (*main)(int argc, char *argv[]), int argc, char *argv[]
     /* If the PATH variable is not defined, then define it to be what CLI's path list
        points to.  */
     if (!getenv("PATH"))
-        update_PATH();
+        update_PATH(PosixCBase);
 
     /* Call the real main.  */
     jmp_buf exitjmp, dummyjmp;
@@ -288,8 +292,11 @@ static void free_vars(struct MinList *vars)
     }
 }
 
-/* setenv("PATH", current_cli_path, 1) */
-static void update_PATH(void)
+/* setenv("PATH", current_cli_path, 1), in the form the program's path
+   convention reads (PosixCBase->doupath): Unix names joined by ':' with
+   conversion on, AROS names joined by ';' with it off. AROS names cannot be
+   joined by ':', which ends their volume part. */
+static void update_PATH(struct PosixCIntBase *PosixCBase)
 {
     typedef struct
     {
@@ -305,6 +312,7 @@ static void update_PATH(void)
     size_t PATH_len = 0;
     PathEntry *cur;
     struct CommandLineInterface *cli = Cli();
+    BOOL unix_paths = PosixCBase->doupath;
 
     /* No cli, no luck.  */
     if (cli == NULL)
@@ -326,7 +334,7 @@ static void update_PATH(void)
 
         D(bug("aname = %s\n", aname));
 
-        uname = __path_a2u((const char *)aname);
+        uname = unix_paths ? __path_a2u((const char *)aname) : (const char *)aname;
         if (!uname)
             continue;
         uname_len = strlen(uname);
@@ -340,7 +348,7 @@ static void update_PATH(void)
 
         memcpy(PATH + PATH_len, uname, uname_len);
         PATH_len += uname_len;
-        PATH[PATH_len++] = ':';
+        PATH[PATH_len++] = unix_paths ? ':' : ';';
 
         D(bug("PATH_len = %d, PATH = %.*s\n", PATH_len, PATH_len, PATH));
     }
@@ -350,5 +358,6 @@ static void update_PATH(void)
         PATH[PATH_len ? (PATH_len - 1) : 0] = '\0';
 
         setenv("PATH", PATH, 1);
+        free(PATH);
     }
 }

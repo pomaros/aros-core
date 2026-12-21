@@ -1,5 +1,6 @@
 /*
     Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026 John KNIPPER <code@jkn.me>
 
     Desc: PosixC internal functions for Amiga<>UNIX filename conversion
 */
@@ -126,10 +127,6 @@ void __upath_free_others(struct PosixCIntBase *PosixCBase)
 
 ******************************************************************************/
 {
-    struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
-    const char *newpath;
-
     D(bug("Entering __path_u2a(\"%s\")\n", upath));
 
     /* Does the path really need to be converted?  */
@@ -139,6 +136,18 @@ void __upath_free_others(struct PosixCIntBase *PosixCBase)
 
         return upath;
     }
+
+    return __path_u2a_always(upath);
+}
+
+/* The conversion of __path_u2a(), done whatever the calling program's path
+   convention: for Unix paths a program without conversion receives, such as
+   the entries of a PATH built by __posixc_nixmain(). */
+const char *__path_u2a_always(const char *upath)
+{
+    struct PosixCIntBase *PosixCBase =
+        __cwd_runtime_base();
+    const char *newpath;
 
     /* Safety check.  */
     if (upath == NULL)

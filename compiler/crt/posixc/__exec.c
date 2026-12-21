@@ -1,6 +1,6 @@
 /*
     Copyright (C) 2008-2026, The AROS Development Team. All rights reserved.
-    Copyright (C) 2026 John KNIPPER
+    Copyright (C) 2026 John KNIPPER <code@jkn.me>
 
     Support functions for POSIX exec*() functions.
 */
@@ -209,16 +209,50 @@ static BOOL search_try(CONST_STRPTR dospath, struct FileInfoBlock *fib,
     return FALSE;
 }
 
+/* The form of a PATH value: TRUE for Unix paths joined by ':', FALSE for
+   AROS paths joined by ';'. PATH lives in the Process's local variables,
+   which children inherit, so a program can receive the form of the other
+   convention: the Shells that sshd starts inherit the Unix PATH that
+   __posixc_nixmain() builds for it. The value decides, not the caller.
+   A ';' only separates AROS entries. Without one, a value whose non-empty
+   ':' entries all start with '/' or '.' is Unix: an AROS PATH entry has no
+   use for a leading '/' (the parent of the current directory), and the
+   volume name an AROS ':' ends does not start with '/' or '.'. Any
+   other entry, a volume such as "SYS:C" or a plain relative name, makes the
+   value AROS; a relative name means the same in both forms. A value without
+   any entry ("", ":") keeps the caller's convention. */
+static BOOL path_list_unix(const char *path, BOOL unix_paths)
+{
+    const char *entry, *next;
+    BOOL any = FALSE;
+
+    if (strchr(path, ';'))
+        return FALSE;
+    for (entry = path; ; entry = next + 1)
+    {
+        next = strchr(entry, ':');
+        if (*entry != '\0' && *entry != ':')
+        {
+            if (*entry != '/' && *entry != '.')
+                return FALSE;
+            any = TRUE;
+        }
+        if (!next)
+            break;
+    }
+    return any ? TRUE : unix_paths;
+}
+
 /* Program search shared by execvp(), execlp() and posix_spawnp().
 
    A name with no '/' and no ':' is looked up, in this order:
-   1. each entry of PATH, if PATH is set. With Unix path conversion on
-      (programs started by __posixc_nixmain()) entries are Unix paths
-      separated by ':', a volume written /SYS/C, as POSIX and the PATH that
-      __posixc_nixmain() builds from the Shell path. Otherwise entries are
-      AROS paths separated by ';', so that a volume can be named: SYS:C;Work:bin.
-      An empty entry is the current directory; relative entries are
-      relative to the caller's current directory.
+   1. each entry of PATH, if PATH is set, in either form whatever the
+      caller's convention (path_list_unix()): Unix paths separated by ':',
+      a volume written /SYS/C, as POSIX and the PATH that __posixc_nixmain()
+      builds from the Shell path, or AROS paths separated by ';', so that a
+      volume can be named: SYS:C;Work:bin. An empty entry is the current
+      directory; relative entries are relative to the caller's current
+      directory.
    2. each directory of the program's Shell command path (C:Path): the
       calling Process's, or for a pthread the program Process's,
    3. C:,
@@ -236,6 +270,7 @@ int __exec_search(const char *name, char **result)
     char **env = environptr ? *environptr : NULL;
     const char *path = NULL;
     BOOL unix_paths = __cwd_runtime_conversion();
+    BOOL unix_list;
     struct CommandLineInterface *cli = NULL;
     struct FileInfoBlock *fib;
     BPTR found = BNULL;
@@ -268,7 +303,8 @@ int __exec_search(const char *name, char **result)
             goto done;
         }
         strcpy(copy, path);
-        for (rest = copy; !found && (entry = strsep(&rest, unix_paths ? ":" : ";")); )
+        unix_list = path_list_unix(copy, unix_paths);
+        for (rest = copy; !found && (entry = strsep(&rest, unix_list ? ":" : ";")); )
         {
             size_t need = strlen(entry) + namelen + 3;
             const char *dospath;
@@ -284,12 +320,12 @@ int __exec_search(const char *name, char **result)
                     goto done;
                 }
             }
-            if (unix_paths)
+            if (unix_list)
             {
                 strcpy(buf, *entry ? entry : ".");
                 strcat(buf, "/");
                 strcat(buf, name);
-                dospath = __path_u2a(buf);
+                dospath = __path_u2a_always(buf);
                 if (!dospath)
                     continue;
             }

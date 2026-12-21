@@ -29,11 +29,14 @@
 
         A name that contains '/' or ':' is used as it is. Any other name
         is searched for, in this order:
-          1. the entries of PATH, when PATH is set. With Unix path
-             conversion on (programs started through __posixc_nixmain()),
-             entries are Unix paths separated by ':', a volume written as
-             /SYS/C. Otherwise entries are AROS paths separated by ';', for
-             example "SYS:Tools;Work:bin". An empty entry is the current
+          1. the entries of PATH, when PATH is set. PATH is read in
+             either form, whatever the caller's path convention, as the
+             variable is inherited between programs of both kinds: AROS
+             paths separated by ';', for example "SYS:Tools;Work:bin", or
+             Unix paths separated by ':', a volume written as /SYS/C, the
+             form __posixc_nixmain() gives it. A value without ';' whose
+             entries all start with '/' or '.' is in Unix form; any other
+             value is in AROS form. An empty entry is the current
              directory; relative entries are relative to the caller's
              current directory.
           2. the program's Shell command path (C:Path): the calling
