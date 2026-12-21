@@ -43,6 +43,13 @@
                                                 x86 local APIC id, ARM
                                                 MPIDR affinity fields).
 
+          KATTR_CPUCapacity      [.G] (IPTR)  - Work per clock relative to
+                                                the most capable CPU, out of
+                                                1024; 1024 on every CPU when
+                                                the hardware does not say.
+                                                Programs pick their
+                                                performance cores with it.
+
     INPUTS
         id  - ID of the attribute to get
         cpu - CPU number, 0 .. KrnGetCPUCount() - 1

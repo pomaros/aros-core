@@ -153,6 +153,10 @@ typedef int (*KRN_PageProtect)(void *address, uint32_t length, uint32_t flags);
  * (AArch64: <aros/aarch64/hwcap.h>, the Linux AT_HWCAP layout). */
 #define KATTR_HWCap             (KATTR_Private + 3) /* [.G] (IPTR) */
 #define KATTR_HWCap2            (KATTR_Private + 4) /* [.G] (IPTR) */
+/* Work per clock of a CPU relative to the most capable one, out of 1024
+ * (the device tree's capacity-dmips-mhz scaled as Linux does); 1024 on
+ * every CPU when the hardware does not say. Per CPU via KrnGetCPUAttr(). */
+#define KATTR_CPUCapacity       (KATTR_Private + 5) /* [.G] (IPTR) */
 
 
 /* Tag IDs for KrnStatMemory() */
