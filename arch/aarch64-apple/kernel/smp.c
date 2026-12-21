@@ -189,14 +189,17 @@ uint64_t AROSApplePageMutationBegin(void)
  uint64_t token=AROSAppleMemoryRendezvousBegin(&memory_rendezvous,mask);
  if(!token) { memory_release_parked(); return 0; }
  if(mask) AROSAppleSMPSendIPI(AROS_APPLE_MEMORY_IPI,0,mask);
+ /* A masked lock spinner sleeps in wfe; the event wakes it to poll. */
+ __asm__ volatile("dsb ish; sev" ::: "memory");
  uint64_t start=AROSAppleSMPTimeUS(),window=start;
  unsigned resent=0;
+ uint32_t last_missing=0;
  while(!AROSAppleMemoryRendezvousAll(memory_rendezvous.arrived,token)) {
   uint64_t now=AROSAppleSMPTimeUS();
   if(now-start>=MEMORY_RENDEZVOUS_ARRIVAL_US) {
    AROSAppleMemoryRendezvousEnd(&memory_rendezvous);
    memory_release_parked();
-   bug("[SMP-MMU] rendezvous arrival timeout after %u resends; no mutation\n",resent);
+   bug("[SMP-MMU] rendezvous arrival timeout after %u resends, missing %08x; no mutation\n",resent,last_missing);
    return 0;
   }
   if(now-window>=MEMORY_RENDEZVOUS_TIMEOUT_US) {
@@ -206,6 +209,8 @@ uint64_t AROSApplePageMutationBegin(void)
        __atomic_load_n(&memory_rendezvous.arrived[peer],__ATOMIC_ACQUIRE)!=token)
      missing|=UINT32_C(1)<<peer;
    if(missing) AROSAppleSMPSendIPI(AROS_APPLE_MEMORY_IPI,0,missing);
+   __asm__ volatile("dsb ish; sev" ::: "memory");
+   last_missing=missing;
    window=now;++resent;
   }
   __asm__ volatile("yield" ::: "memory");

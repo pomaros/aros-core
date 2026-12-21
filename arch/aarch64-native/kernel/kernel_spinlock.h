@@ -111,6 +111,11 @@ static inline void krnSpinReleaseRead(spinlock_t *lock)
 
 static inline void krnSpinPause(void)
 {
+#if defined(KRN_SPIN_PAUSE_HOOK)
+    /* A platform whose CPUs can be asked to stop (page-table rendezvous)
+     * must let a spinner answer even while its interrupts are masked. */
+    KRN_SPIN_PAUSE_HOOK();
+#endif
     asm volatile("wfe" ::: "memory");
 }
 
