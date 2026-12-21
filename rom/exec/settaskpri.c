@@ -135,11 +135,19 @@
          * Read what the wake-up needs while the lock still holds the task
          * in place, and do not look at the task once it is released.
          */
-        if (IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuNumber == cpunum)
+        struct IntETask *iet = GetIntETask(task);
+
+        /*
+         * A task without an ETask is one that RemTask() is tearing down
+         * after CleanupETask(): it runs only on this CPU, as the caller
+         * (KrnSpinLock() lowers a spinner's priority to the lock owner's,
+         * and RemTask() frees memory after the ETask is gone).
+         */
+        if (iet ? (iet->iet_CpuNumber == cpunum) : (task == thisTask))
             doResched = (task->tc_Node.ln_Pri > thisTask->tc_Node.ln_Pri);
-        else if (state == TS_RUN)
+        else if (iet && state == TS_RUN)
         {
-            remoteCpuAffinity = IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuAffinity;
+            remoteCpuAffinity = iet->iet_CpuAffinity;
             doRemote = TRUE;
         }
 #else
