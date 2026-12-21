@@ -17,6 +17,7 @@
 
 #include "kernel_intern.h"
 #include "platform_debug.h"
+#include "cpu_monitor.h"
 
 struct KernelBase;
 
@@ -563,15 +564,62 @@ void AROSAppleKernelDebugTouchSink(void)
 static volatile char klog_ring[KLOG_CAPACITY];
 static volatile uint64_t klog_head;
 
-/* A plain increment, not an atomic one: this runs from the first stage-two
- * output on, before the MMU makes memory cacheable, where exclusive loads
- * may fault. Two cores writing at once may lose a character. */
-static void klog_put(int chr)
+/*
+ * The ring takes whole lines. Each CPU gathers its characters in a line of
+ * its own and copies the line into the ring at its newline, under a lock,
+ * so eight CPUs logging at once give eight readable lines instead of their
+ * characters mixed. The head moves only after the line is in the ring, with
+ * release order, so a reader never takes a slot that is not written yet.
+ *
+ * Before the runtime is up (MMU off, exclusive loads may fault, one CPU)
+ * characters go straight to the ring. The lock spins a bounded time: a CPU
+ * that stopped while holding it costs the others a mixed line, not a hang.
+ * A line cut short by a halt is not lost: the halt report that follows on
+ * the same CPU carries it out at its own newline.
+ */
+#define KLOG_LINE 256U
+#define KLOG_SPIN (1U << 20)
+
+static struct {
+    char text[KLOG_LINE];
+    uint32_t length;
+} klog_lines[AROS_CPU_MAX];
+static volatile uint32_t klog_lock;
+
+static void klog_store(const char *text, uint32_t length)
 {
     uint64_t at = klog_head;
+    uint32_t i;
 
-    klog_head = at + 1;
-    klog_ring[at % KLOG_CAPACITY] = (char)chr;
+    for (i = 0; i < length; i++)
+        klog_ring[(at + i) % KLOG_CAPACITY] = text[i];
+    __atomic_store_n(&klog_head, at + length, __ATOMIC_RELEASE);
+}
+
+static void klog_put(int chr)
+{
+    char c = (char)chr;
+    unsigned cpu;
+    uint64_t daif;
+
+    if (AROSAppleRuntimeLocal()->active == 0 || (cpu = AROSCPUCurrentIndex()) >= AROS_CPU_MAX) {
+        klog_store(&c, 1);
+        return;
+    }
+    __asm__ volatile("mrs %0, daif\n\tmsr daifset, #3" : "=r"(daif) :: "memory");
+    klog_lines[cpu].text[klog_lines[cpu].length++] = c;
+    if (c == '\n' || klog_lines[cpu].length == KLOG_LINE) {
+        uint32_t spins = 0;
+        int locked;
+
+        while (!(locked = !__atomic_exchange_n(&klog_lock, 1, __ATOMIC_ACQUIRE)) && ++spins < KLOG_SPIN)
+            __asm__ volatile("yield");
+        klog_store(klog_lines[cpu].text, klog_lines[cpu].length);
+        if (locked)
+            __atomic_store_n(&klog_lock, 0, __ATOMIC_RELEASE);
+        klog_lines[cpu].length = 0;
+    }
+    __asm__ volatile("msr daif, %0" :: "r"(daif) : "memory");
 }
 
 intptr_t AROSAppleKernelLogRecord(void)
