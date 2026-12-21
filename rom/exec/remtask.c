@@ -160,11 +160,29 @@
 
         /* Delete context */
         et = GetETask(task);
+#if defined(__AROSEXEC_SMP__)
+        if (suicide == task)
+        {
+            /*
+             * The task goes on running here until KrnDispatch() below, and
+             * its TLS anchor (TPIDRRO_EL0 on AArch64) and the frame the
+             * kernel traps into are in this context. Freed now, another CPU
+             * reuses the memory at once and the next SVC of this task reads
+             * garbage. The service task deletes it once the kernel has
+             * marked the task TS_INVALID. A removed task takes no more
+             * exceptions, so tc_ExceptData carries the context there.
+             */
+            task->tc_Flags &= ~TF_EXCEPT;
+            task->tc_ExceptCode = NULL;
+            task->tc_ExceptData = et != NULL ? et->et_RegFrame : NULL;
+        }
+#endif
         if (et != NULL)
         {
 #if defined(__AROSEXEC_SMP__)
             // We must cache the CPU number here for the Exec Service Task...
             task->tc_UserData = (APTR)IntETask(et)->iet_CpuNumber;
+            if (suicide != task)
 #endif
             KrnDeleteContext(et->et_RegFrame);
         }

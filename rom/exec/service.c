@@ -75,6 +75,15 @@ void ServiceTask(struct ExecBase *SysBase)
                  * on, which therefore dispatched away from it.
                  */
                 task->tc_State = TS_INVALID;
+#if defined(__AROSEXEC_SMP__)
+                /* RemTask() left the context of a self-removed task for
+                 * here: the task used it until it left its CPU. */
+                if (task->tc_ExceptData)
+                {
+                    KrnDeleteContext(task->tc_ExceptData);
+                    task->tc_ExceptData = NULL;
+                }
+#endif
 #if defined(EXEC_SELF_EXIT_HANDOFF)
                 if (SysBase->lb_TaskResBase &&
                     SysBase->lb_TaskResBase->lib_Version >= 2)

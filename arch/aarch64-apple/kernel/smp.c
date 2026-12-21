@@ -499,6 +499,16 @@ uintptr_t AROSAppleSMPStart(void)
  AROSAppleKernelDebugPutDirect('\n');
  return 1;
 }
+/* The halted CPU never answers a memory IPI again: left in the online
+ * mask it made every later page-table change wait 2 s and fail, which froze
+ * the whole machine after one CPU's crash. The boot CPU stays: nothing
+ * runs without it. A rendezvous already waiting times out once. */
+void AROSAppleSMPWithdrawSelf(void)
+{
+ unsigned cpu=AROSCPUCurrentIndex();
+ if(cpu>=AROS_APPLE_SMP_MAX_CPUS || cpu==AROSCPUMonitorTopology()->boot_cpu) return;
+ __atomic_fetch_and(&AROSSMPState.online_extra,~(1U<<cpu),__ATOMIC_RELEASE);
+}
 uintptr_t AROSAppleSMPStop(void)
 {
  uint32_t mask=AROSAppleSMPOnlineMask() & ~(1U<<AROSCPUMonitorTopology()->boot_cpu);

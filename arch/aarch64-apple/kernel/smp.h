@@ -18,6 +18,9 @@ uint64_t AROSAppleSMPTimeUS(void);
 /* Cooperate with mapping rendezvous while waiting with local IRQs masked. */
 void AROSAppleMemoryRendezvousPoll(void);
 void AROSAppleDispatchTransition(unsigned busy);
+/* A CPU that halts on an unrecoverable exception leaves the online mask,
+ * so that no rendezvous or IPI waits for it again (smp.c). */
+void AROSAppleSMPWithdrawSelf(void);
 /* A CPU with nothing to run stands aside from the memory rendezvous
  * (smp.c): Park when it turns idle, Unpark before it does anything else. */
 void AROSAppleMemoryPark(void);

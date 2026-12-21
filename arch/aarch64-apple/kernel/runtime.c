@@ -297,6 +297,9 @@ static const char *current_task_name(void)
  * two-line report of the proofs stays for the evidence channel readers.
  */
 void AROSAppleRuntimeHaltReport(const struct AROSAppleRuntimeFrame *frame);
+#if defined(__AROSEXEC_SMP__)
+void AROSAppleSMPWithdrawSelf(void);
+#endif
 __attribute__((noinline)) void AROSAppleRuntimeHaltReport(
     const struct AROSAppleRuntimeFrame *frame)
 {
@@ -308,6 +311,9 @@ __attribute__((noinline)) void AROSAppleRuntimeHaltReport(
     };
     unsigned index;
 
+#if defined(__AROSEXEC_SMP__)
+    AROSAppleSMPWithdrawSelf();
+#endif
     AROSAppleKernelScreenLogResume();
     runtime_exception_report(frame, "[KI] runtime halt");
     halt_puts("\n[KI] UNHANDLED EXCEPTION, this CPU halts\n");

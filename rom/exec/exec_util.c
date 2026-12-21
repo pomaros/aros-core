@@ -329,6 +329,16 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
 #if defined(__AROSEXEC_SMP__)
     EXEC_SPINLOCK_UNLOCK(&et->et_TaskMsgPort.mp_SpinLock);
 #endif
+#if defined(__AROSEXEC_SMP__)
+    /*
+     * From here the ETask goes to the parent, which may free it at once on
+     * another CPU, or is freed below. A self-removing task still runs and
+     * traps into the kernel until it has switched away; the kernel must
+     * find no ETask through it rather than freed memory.
+     */
+    __atomic_store_n(&task->tc_UnionETask.tc_ETask, NULL, __ATOMIC_RELEASE);
+    task->tc_Flags &= ~TF_ETASK;
+#endif
     /* If we have an ETask parent, tell it we have exited. */
     if(et->et_Parent != NULL)
     {
