@@ -465,6 +465,10 @@ struct Task *core_Dispatch(void)
 #endif
     struct Task *task = GET_THIS_TASK;
     BOOL fromReady = FALSE;
+#ifdef CORE_SCHEDULER_LEFT_TARGET
+    /* An idle CPU to tell about a task left on TaskReady, or -1 */
+    int kick = -1;
+#endif
     int cpunum = GetCPUNumber();
     uint32_t cpumask = (1U << cpunum);
     /* The run list locks are taken with interrupts off, everywhere.
@@ -530,8 +534,33 @@ struct Task *core_Dispatch(void)
         }
     }
 
+#ifdef CORE_SCHEDULER_LEFT_TARGET
+    /*
+     * Several tasks may have been woken for this CPU to take, and it takes
+     * one. The others were offered to nobody: without this they wait for it
+     * to end, or for an idle CPU's tick.
+     */
+    if (newtask != NULL)
+    {
+        struct Task *left;
+
+        for (left = (struct Task *)GetHead(&SysBase->TaskReady); left != NULL && kick < 0;
+             left = (struct Task *)GetSucc(left))
+        {
+            kick = CORE_SCHEDULER_LEFT_TARGET(left, cpunum);
+            if (kick >= 0)
+                core_Trace(STALL_OFFER, left, kick, 0);
+        }
+    }
+#endif
+
     KrnSpinUnLock(&PrivExecBase(SysBase)->TaskReadySpinLock);
     KrnSpinUnLock(&PrivExecBase(SysBase)->TaskRunningSpinLock);
+
+#ifdef CORE_SCHEDULER_LEFT_TARGET
+    if (kick >= 0)
+        CORE_SCHEDULER_KICK(kick);
+#endif
 
     /*
      * Nothing on TaskReady for this CPU: carry on with the outgoing task

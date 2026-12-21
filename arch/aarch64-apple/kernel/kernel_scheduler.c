@@ -20,6 +20,8 @@ extern void AROSAppleReadTaskName(const char *, char *, uint32_t);
 #define CORE_SCHEDULER_RESUME_CPU(task) resume_cpu(task)
 static int wake_target(struct Task *);
 #define CORE_SCHEDULER_WAKE_TARGET(task) wake_target(task)
+static int idle_cpu_for(struct Task *,unsigned);
+#define CORE_SCHEDULER_LEFT_TARGET(task,cpu) idle_cpu_for(task,(unsigned)(cpu))
 #define CORE_SCHEDULER_KICK(cpu) krnIPIPost((unsigned)(cpu),IPI_SCHEDULE)
 #define CORE_SCHEDULER_TIME_US() AROSAppleSMPTimeUS()
 #define CORE_SCHEDULER_TRACE_CLOCK STALL_CLOCK_CNTVCT_US
@@ -55,6 +57,10 @@ static int resume_cpu(struct Task *task)
  * tick. So the wake is offered to an idle CPU that may run it, the most
  * capable first (on the M1 the Firestorm cores before the Icestorm ones),
  * and among equals the CPU it last ran on, whose caches may still hold it.
+ *
+ * A CPU that takes one task and leaves others offers the first that an idle
+ * CPU may run (core_Dispatch()): a CPU woken by an interrupt that readied
+ * several tasks runs only one of them.
  *
  * With no idle CPU the task waits its turn on the ready list, as before.
  * Interrupting a busy CPU costs it a forced switch for nothing more than
