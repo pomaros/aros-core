@@ -953,8 +953,11 @@ static void __fill_statbuffer(
     switch (fib->fib_DirEntryType)
     {
         case ST_PIPEFILE:
-            /* don't use S_IFIFO, we don't have a mkfifo() call ! */
-            sb->st_mode |= S_IFCHR;
+            /* The PIPE: handler answers Examine with ST_PIPEFILE: a FIFO,
+               as pipe() makes. An object that could not be examined at all
+               (a console) got ST_PIPEFILE above as a guess: a character
+               device. */
+            sb->st_mode |= fallback_to_defaults ? S_IFCHR : S_IFIFO;
             break;
 
         case ST_ROOT:
@@ -1045,8 +1048,11 @@ static void __fill_stat64buffer(
     switch (fib->fib_DirEntryType)
     {
         case ST_PIPEFILE:
-            /* don't use S_IFIFO, we don't have a mkfifo() call ! */
-            sb->st_mode |= S_IFCHR;
+            /* The PIPE: handler answers Examine with ST_PIPEFILE: a FIFO,
+               as pipe() makes. An object that could not be examined at all
+               (a console) got ST_PIPEFILE above as a guess: a character
+               device. */
+            sb->st_mode |= fallback_to_defaults ? S_IFCHR : S_IFIFO;
             break;
 
         case ST_ROOT:
