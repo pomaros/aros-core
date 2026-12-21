@@ -111,7 +111,7 @@
 #define	EOVERFLOW	84		/* Value too large to be stored in data type */
 #define EOWNERDEAD      97              /* Previous owner died */
 #define	EPERM		1		/* Operation not permitted */
-#define	EPIPE		32		/* Broken pipe */
+/* EPIPE is in <aros/stdc/errno.h>: DOS errors convert to it */
 #define EPROTO		96		/* Protocol error */
 #define	EPROTONOSUPPORT	43		/* Protocol not supported */
 #define	EPROTOTYPE	41		/* Protocol wrong type for socket */
