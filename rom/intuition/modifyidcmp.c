@@ -6,20 +6,88 @@
 #include "intuition_intern.h"
 #include <proto/exec.h>
 
-/* Every change of a window's portowner. The counts let the end of a task that
- * no window signals, which is nearly every task, go by without
- * IntuitionBase's lock (TaskExitWindows()). A new owner is counted before the
- * window names it, the old one until it no longer does. */
+#if defined(__AROSEXEC_SMP__)
+#include <proto/kernel.h>
+#define KernelBase GetPrivIBase(IntuitionBase)->PortOwnerKernelBase
+#endif
+
+/* The windows whose port signals a task are on one list, so that the end of a
+ * task that no window signals, which is nearly every task, goes by without
+ * IntuitionBase's lock (TaskExitWindows()). The list is held for a few
+ * instructions: nothing may wait or take another lock meanwhile. */
+static void LockOwners(struct IntuitionBase *IntuitionBase)
+{
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    if (KernelBase)
+        KrnSpinLock(&GetPrivIBase(IntuitionBase)->PortOwnerLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+}
+
+static void UnlockOwners(struct IntuitionBase *IntuitionBase)
+{
+#if defined(__AROSEXEC_SMP__)
+    if (KernelBase)
+        KrnSpinUnLock(&GetPrivIBase(IntuitionBase)->PortOwnerLock);
+#endif
+    Enable();
+}
+
+static void ChangeOwner(struct IntWindow *window, struct Task *task, struct IntuitionBase *IntuitionBase)
+{
+    struct IntWindow **link = &GetPrivIBase(IntuitionBase)->OwnedWindows;
+
+    if (window->portowner && !task)
+    {
+        while (*link != window)
+            link = &(*link)->nextowned;
+        *link = window->nextowned;
+        window->nextowned = NULL;
+    }
+    else if (!window->portowner && task)
+    {
+        window->nextowned = *link;
+        *link = window;
+    }
+    window->portowner = task;
+}
+
+/* Every change of a window's portowner. */
 void SetPortOwner(struct Window *window, struct Task *task, struct IntuitionBase *IntuitionBase)
 {
-    ULONG *owners = GetPrivIBase(IntuitionBase)->PortOwners;
-    struct Task *old;
+    LockOwners(IntuitionBase);
+    ChangeOwner(IW(window), task, IntuitionBase);
+    UnlockOwners(IntuitionBase);
+}
 
-    if (task)
-        __atomic_fetch_add(&owners[PORTOWNER_HASH(task)], 1, __ATOMIC_ACQ_REL);
-    old = __atomic_exchange_n(&IW(window)->portowner, task, __ATOMIC_ACQ_REL);
-    if (old)
-        __atomic_fetch_sub(&owners[PORTOWNER_HASH(old)], 1, __ATOMIC_ACQ_REL);
+BOOL OwnsWindow(struct Task *task, struct IntuitionBase *IntuitionBase)
+{
+    struct IntWindow *window;
+
+    LockOwners(IntuitionBase);
+    window = GetPrivIBase(IntuitionBase)->OwnedWindows;
+    while (window && window->portowner != task)
+        window = window->nextowned;
+    UnlockOwners(IntuitionBase);
+    return window != NULL;
+}
+
+/* Take the port from a window that still signals this task. A window another
+ * task has taken over meanwhile keeps its port. */
+BOOL OrphanWindow(struct Window *window, struct Task *task, struct IntuitionBase *IntuitionBase)
+{
+    BOOL owned;
+
+    LockOwners(IntuitionBase);
+    owned = IW(window)->portowner == task;
+    if (owned)
+    {
+        window->UserPort = NULL;
+        ChangeOwner(IW(window), NULL, IntuitionBase);
+        IW(window)->specialflags |= SPFLAG_ORPHAN;
+    }
+    UnlockOwners(IntuitionBase);
+    return owned;
 }
 
 /* Called where the program's port is known to be valid, so that the end of

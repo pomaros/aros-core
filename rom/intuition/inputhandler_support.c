@@ -1932,12 +1932,13 @@ void CloseOrphanMenuWindows(struct IIHData *iihdata, struct IntuitionBase *Intui
  * calls exit() from a signal handler. Their UserPort then signals a task that
  * is gone, and the next click made input.device read freed memory and stop,
  * and with it mouse and keyboard. task.resource calls this hook before the
- * task goes. It takes the port away under Forbid(), as SendIntuiMessage()
- * tests and uses it, and leaves the closing to the input handler: a hook may
- * not wait for another task. Nor may the end of a task without a window wait
- * for whoever holds IntuitionBase's lock: that one may be waiting for the
- * task to end, and no program would start or end any more. The port and the messages on it are not read or
- * freed: the program may already have freed them.
+ * task goes. It takes the port away with task switches off, as
+ * SendIntuiMessage() tests and uses it, and leaves the closing to the input
+ * handler: a hook may not wait for another task. Nor may the end of a task
+ * without a window wait for whoever holds IntuitionBase's lock: that one may
+ * be waiting for the task to end, and no program would start or end any more.
+ * The port and the messages on it are not read or freed: the program may
+ * already have freed them.
  */
 AROS_UFH3S(void, TaskExitWindows,
     AROS_UFHA(struct Hook *, hook, A0),
@@ -1952,20 +1953,15 @@ AROS_UFH3S(void, TaskExitWindows,
     ULONG lock;
 
     if (msg->tnm_Action != TNA_REMOVED ||
-        !__atomic_load_n(&GetPrivIBase(IntuitionBase)->PortOwners[PORTOWNER_HASH(task)], __ATOMIC_ACQUIRE))
+        !OwnsWindow(task, IntuitionBase))
         return;
     lock = LockIBase(0);
     for (screen = IntuitionBase->FirstScreen; screen; screen = screen->NextScreen)
     {
         for (window = screen->FirstWindow; window; window = window->NextWindow)
         {
-            if (IW(window)->portowner != task)
+            if (!OrphanWindow(window, task, IntuitionBase))
                 continue;
-            Forbid();
-            window->UserPort = NULL;
-            SetPortOwner(window, NULL, IntuitionBase);
-            IW(window)->specialflags |= SPFLAG_ORPHAN;
-            Permit();
             __atomic_store_n(&GetPrivIBase(IntuitionBase)->OrphanWindows, 1, __ATOMIC_RELEASE);
         }
     }
@@ -1979,6 +1975,10 @@ void AddTaskExitHook(struct IntuitionBase *IntuitionBase)
     struct Hook *hook = &GetPrivIBase(IntuitionBase)->TaskExitHook;
     APTR TaskResBase = OpenResource("task.resource");
 
+#if defined(__AROSEXEC_SMP__)
+    /* no window is open yet: the owners' list is empty */
+    GetPrivIBase(IntuitionBase)->PortOwnerKernelBase = OpenResource("kernel.resource");
+#endif
     hook->h_Entry = (HOOKFUNC)TaskExitWindows;
     hook->h_Data = IntuitionBase;
     if (!TaskResBase || !AddTaskNotifyHook(hook))

@@ -18,6 +18,9 @@
 #ifndef AROS_ATOMIC_H
 #   include <aros/atomic.h>
 #endif
+#if defined(__AROSEXEC_SMP__)
+#   include <aros/types/spinlock_s.h>
+#endif
 #ifndef EXEC_EXECBASE_H
 #   include <exec/execbase.h>
 #endif
@@ -481,10 +484,6 @@ struct PropDragState
     LONG originX, originY;
 };
 
-/* Hash of the tasks windows signal (SetPortOwner()) */
-#define PORTOWNERS          256
-#define PORTOWNER_HASH(t)   ((((IPTR)(t) >> 4) ^ ((IPTR)(t) >> 12)) & (PORTOWNERS - 1))
-
 /* IntuitionBase */
 struct IntIntuitionBase
 {
@@ -699,7 +698,11 @@ struct IntIntuitionBase
 #endif
     struct Hook                  TaskExitHook; /* task.resource: windows of a task that ends */
     ULONG                        OrphanWindows; /* some window has SPFLAG_ORPHAN */
-    ULONG                        PortOwners[PORTOWNERS]; /* windows by the hash of their portowner */
+    struct IntWindow            *OwnedWindows;  /* the windows with a portowner (SetPortOwner()) */
+#if defined(__AROSEXEC_SMP__)
+    APTR                         PortOwnerKernelBase;
+    spinlock_t                   PortOwnerLock; /* OwnedWindows, and every portowner and nextowned */
+#endif
     struct SignalSemaphore      *GfxFontSem;    /* graphics.library/TextFonts, found on first use (misc.c, all builds) */
 };
 
@@ -1045,6 +1048,7 @@ struct IntWindow
 #endif
     ULONG                   specialflags;
     struct Task            *portowner; /* task UserPort signals; compared, never read. Set by SetPortOwner() */
+    struct IntWindow       *nextowned; /* next in OwnedWindows */
 
 #ifdef SKINS
     struct Region          *transpregion;
@@ -1226,6 +1230,8 @@ extern void SetScreenPointer(struct IntScreen *scr, struct Window *window, Objec
 extern void ActivateMonitor(Object *newmonitor, WORD x, WORD y, struct IntuitionBase *IntuitionBase);
 extern struct Screen *FindFirstScreen(Object *monitor, struct IntuitionBase *IntuitionBase);
 void SetPortOwner(struct Window *window, struct Task *task, struct IntuitionBase *IntuitionBase);
+BOOL OwnsWindow(struct Task *task, struct IntuitionBase *IntuitionBase);
+BOOL OrphanWindow(struct Window *window, struct Task *task, struct IntuitionBase *IntuitionBase);
 
 extern struct RastPort *MyCreateRastPort(struct IntuitionBase *IntuitionBase);
 extern struct RastPort *MyCloneRastPort(struct IntuitionBase *IntuitionBase, struct RastPort *rp);
