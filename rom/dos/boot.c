@@ -11,6 +11,7 @@
 #include <exec/libraries.h>
 #include <exec/devices.h>
 #include <exec/execbase.h>
+#include <exec/tasks.h>
 #include <aros/libcall.h>
 #include <aros/asmcall.h>
 #include <dos/dosextens.h>
@@ -361,6 +362,12 @@ void __dos_Boot(struct DosLibrary *DOSBase, ULONG BootFlags, UBYTE Flags)
 
             shellrc = SystemTags(NULL,
                        NP_Name, "Initial CLI",
+                       /* What the system starts before DOS stays on the boot
+                        * CPU unless it says otherwise, and a new task starts
+                        * with its creator's CPUs: without this the desktop,
+                        * the network and every service the startup script
+                        * runs would share that one CPU for good. */
+                       NP_Affinity, TASKAFFINITY_ANY,
                        NP_WindowPtr,
                            (BootFlags & BF_NO_BOOT_REQUESTERS)
                                ? (IPTR)-1 : (IPTR)0,

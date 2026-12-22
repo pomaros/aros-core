@@ -2693,6 +2693,8 @@ AROS_UFH3S(APTR, dos_takeover_observer,
             wanderer_launcher_process = CreateNewProcTags(
                 NP_Entry, (IPTR)wanderer_launcher_entry,
                 NP_Name, (IPTR)"Wanderer G4 launcher",
+                /* the desktop and what it starts, as the Initial CLI's */
+                NP_Affinity, TASKAFFINITY_ANY,
                 NP_Priority, -1,
                 NP_StackSize, AROS_STACKSIZE,
                 NP_Input, (IPTR)BNULL,
