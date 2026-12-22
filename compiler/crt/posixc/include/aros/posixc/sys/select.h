@@ -41,9 +41,11 @@ typedef struct fd_set {
     fd_mask fds_bits[howmany(FD_SETSIZE, NFDBITS)];
 } fd_set;
 
-#define FD_SET(n, p)    ((p)->fds_bits[(n)/NFDBITS] |=  (1 << ((n) % NFDBITS)))
-#define FD_CLR(n, p)    ((p)->fds_bits[(n)/NFDBITS] &= ~(1 << ((n) % NFDBITS)))
-#define FD_ISSET(n, p)  ((p)->fds_bits[(n)/NFDBITS] &   (1 << ((n) % NFDBITS)))
+/* Form bit 31 in an unsigned word before converting to the ABI mask. */
+#define __AROS_FD_BIT(n) ((fd_mask)((unsigned AROS_32BIT_TYPE)1 << ((n) % NFDBITS)))
+#define FD_SET(n, p)    ((p)->fds_bits[(n)/NFDBITS] |=  __AROS_FD_BIT(n))
+#define FD_CLR(n, p)    ((p)->fds_bits[(n)/NFDBITS] &= ~__AROS_FD_BIT(n))
+#define FD_ISSET(n, p)  ((p)->fds_bits[(n)/NFDBITS] &   __AROS_FD_BIT(n))
 #define	FD_COPY(f, t)   memcpy(t, f, sizeof(*(f)))
 #define	FD_ZERO(p)      memset(p, 0, sizeof(*(p)))
 
