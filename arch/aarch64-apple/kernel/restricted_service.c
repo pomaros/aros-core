@@ -41,6 +41,7 @@ size_t AROSRestrictedServiceIndexSlotsFor(size_t pages)
 }
 #if defined(__AROS__)
 #include "page_allocator.h"
+#include "rescue.h"
 static uintptr_t *index_storage(size_t *slots)
 {
     size_t n=AROSRestrictedServiceIndexSlotsFor(AROSApplePageArenaPages());
@@ -49,6 +50,7 @@ static uintptr_t *index_storage(size_t *slots)
 }
 #else
 #include <stdlib.h>
+#define AROSAppleKernelStopHere() abort()
 static uintptr_t *index_storage(size_t *slots)
 {
     *slots=AROS_RESTRICTED_INDEX_SLOTS;
@@ -462,7 +464,7 @@ int AROSRestrictedRegionCommit(struct AROSRestrictedRegion *r,size_t page,uintpt
             index_insert(pa);return 1;
         }
         if (!KrnMappingDecommitPage(&r->mapping,page,&r->space->mapops,&released) || released!=pa)
-            for (;;) __asm__ volatile("wfe"); /* a fresh leaf cannot refuse */
+            AROSAppleKernelStopHere(); /* a fresh leaf cannot refuse */
     }
     *backing=0;return 0;
 }
@@ -488,12 +490,12 @@ int AROSRestrictedRegionPrivatize(struct AROSRestrictedRegion *r,uintptr_t pa)
     uintptr_t old=*backing,released=0;
     memcpy((void *)pa,(const void *)old,PAGE);
     if (!KrnMappingDecommitPage(&r->mapping,0,&r->space->mapops,&released)) return 0;
-    if (released!=old) for (;;) __asm__ volatile("wfe");
+    if (released!=old) AROSAppleKernelStopHere();
     *backing=pa;
     if (!KrnMappingCommitResidentPage(&r->mapping,0,pa,KMAP_READ|KMAP_WRITE,&r->space->mapops)) {
         *backing=old;
         if (!KrnMappingCommitResidentPage(&r->mapping,0,old,KMAP_READ,&r->space->mapops))
-            for (;;) __asm__ volatile("wfe");
+            AROSAppleKernelStopHere();
         return 0;
     }
     *peer=r->shared_next;--b->views;

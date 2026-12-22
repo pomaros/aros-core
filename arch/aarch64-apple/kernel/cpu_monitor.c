@@ -112,6 +112,15 @@ void AROSCPUCurrentState(uint32_t state)
     if (record) AROSCPUAccount(&record->accounting,state,counter());
 }
 const struct AROSCPUTopology *AROSCPUMonitorTopology(void) { return &topology; }
+void *AROSCPUTask(unsigned cpu)
+{
+    return cpu < topology.count ? (void *)records[cpu].exec.ThisTask : 0;
+}
+void AROSCPUMasks(unsigned cpu, uint32_t *exclusions, uint32_t *interrupts)
+{
+    *exclusions = cpu < topology.count ? records[cpu].runtime.irq_mask_depth : 0;
+    *interrupts = cpu < topology.count ? records[cpu].runtime.interrupt_depth : 0;
+}
 int AROSCPUIdle(unsigned cpu)
 {
     return __atomic_load_n(&initialized,__ATOMIC_ACQUIRE) && cpu<topology.count &&

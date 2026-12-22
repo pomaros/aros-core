@@ -15,6 +15,10 @@ const struct AROSCPUTopology *AROSCPUMonitorTopology(void);
 /* A hint: the CPU sits in the dispatcher's idle context. It may leave or
  * enter it at any moment; its tick bounds what a stale answer costs. */
 int AROSCPUIdle(unsigned cpu);
+/* The task that CPU last dispatched, or NULL. A hint like the one above. */
+void *AROSCPUTask(unsigned cpu);
+/* What masks that CPU's interrupts: exclusions, then interrupts in progress. */
+void AROSCPUMasks(unsigned cpu, uint32_t *exclusions, uint32_t *interrupts);
 /* Work per clock relative to the most capable CPU, out of 1024. */
 unsigned AROSCPUCapacity(unsigned cpu);
 int AROSCPUMonitorSample(unsigned cpu, struct AROSCPUSample *sample);

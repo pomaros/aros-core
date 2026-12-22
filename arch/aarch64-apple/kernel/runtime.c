@@ -20,6 +20,7 @@
 #include "kernel_interrupts.h"
 #include <aros/aarch64/cpucontext.h>
 #include "kernel_intern.h"
+#include "rescue.h"
 #include "cpu_monitor.h"
 #include "kernel_intr.h"
 #include "kernel_syscall.h"
@@ -158,7 +159,7 @@ uint64_t AROSAppleRuntimeIRQSave(void)
     __asm__ volatile("mrs %0, daif\n\tmsr DAIFSet, #3" : "=r"(saved) :: "memory");
     local = AROSAppleRuntimeLocal();
     if (local->irq_mask_depth == UINT32_MAX)
-        for (;;) __asm__ volatile("wfe");
+        AROSAppleKernelStopHere();
     ++local->irq_mask_depth;
     ++local->irq_mask_entries;
     return saved & SPSR_INTERRUPT_MASK;
@@ -632,6 +633,9 @@ unhandled:
     /* The halt that follows is silent; say what led to it first. */
     if (frame != NULL)
         AROSAppleRuntimeHaltReport(frame);
+    /* The report is in the log ring; the task that sends it may never run
+     * again. Comes back only when nobody lent the kernel a way out. */
+    AROSAppleKernelRescueHalt();
     return 0;
 }
 

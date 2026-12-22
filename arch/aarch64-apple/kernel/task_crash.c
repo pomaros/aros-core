@@ -189,6 +189,11 @@ static int crash_object(const void *address, uint64_t size)
     return 1;
 }
 
+int AROSAppleKernelMapped(const void *address, uint32_t size)
+{
+    return crash_object(address, size);
+}
+
 void AROSAppleReadTaskName(const char *name, char *out, uint32_t capacity)
 {
     uint64_t address = (uint64_t)(uintptr_t)name;

@@ -19,6 +19,7 @@
 #include "kernel_cpu.h"
 #include "restricted.h"
 #include "kernel_intern.h"
+#include "rescue.h"
 #include "platform_timer_kernel.h"
 #include "vm_irq.h"
 #include "platform_irq.h"
@@ -28,6 +29,13 @@
 #endif
 
 #define CNTKCTL_EL0VCTEN UINT64_C(1U << 1)
+/* An event each time bit 15 of the counter rises: every 2.7 ms at 24 MHz.
+ * WFE is only used where a CPU waits for a lock, and there an event that
+ * never comes must not keep it from looking at the time (rescue.c). */
+#define CNTKCTL_EVNTEN (UINT64_C(1) << 2)
+#define CNTKCTL_EVNTDIR (UINT64_C(1) << 3)
+#define CNTKCTL_EVNTI_MASK (UINT64_C(15) << 4)
+#define CNTKCTL_EVNTI (UINT64_C(15) << 4)
 
 struct KrnPlatformTimer AROSApplePlatformTimer;
 static struct AROSAppleTimerState kernel_timer;
@@ -358,6 +366,7 @@ int AROSAppleKernelTimerHandleFIQ(struct AROSAppleRuntimeFrame *frame)
     }
     AROSPlatformTimerDeliveryReady(AROSAppleTimerArmed(&kernel_timer));
     AROSAppleKernelDebugDrain();
+    AROSAppleKernelRescueTick();
     /* A task (lower-EL vector) takes the ordinary scheduler exit; the idle
      * context (current-EL vector) dispatches directly, see kernel_cpu.c. */
     AROSAppleRestrictedExpireWaits();
@@ -381,9 +390,11 @@ static int platform_timer_Init(struct KernelBase *KernelBase)
     if (frequency == 0 || frequency > UINT32_MAX)
         return FALSE;
 
-    /* AROS tasks read EClock at EL0; permit only the virtual count register. */
+    /* AROS tasks read EClock at EL0; permit only the virtual count register.
+     * The other CPUs copy this register when they start (smp.c). */
     __asm__ volatile("mrs %0, cntkctl_el1" : "=r"(control));
-    control |= CNTKCTL_EL0VCTEN;
+    control &= ~(CNTKCTL_EVNTI_MASK | CNTKCTL_EVNTDIR);
+    control |= CNTKCTL_EL0VCTEN | CNTKCTL_EVNTEN | CNTKCTL_EVNTI;
     __asm__ volatile("msr cntkctl_el1, %0; isb" :: "r"(control) : "memory");
     __asm__ volatile("mrs %0, cntkctl_el1" : "=r"(control));
     if ((control & CNTKCTL_EL0VCTEN) == 0)

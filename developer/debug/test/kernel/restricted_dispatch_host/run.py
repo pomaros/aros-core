@@ -18,8 +18,8 @@ def main():
  text=source.read_text();c=cpu.read_text();c=c[c.index('void cpu_Dispatch('):]
  actual=''.join(function(text,name) for name in ['static void r_clear_deadline(', 'static void r_clear_wait(', 'static void r_deliver_wait(', 'static void r_finish(', 'void AROSAppleRestrictedCheckStack('])
  # Replace the unreachable target corruption halt, not any tested policy.
- assert actual.count('for (;;) __asm__ volatile("wfe");')==1
- actual=actual.replace('for (;;) __asm__ volatile("wfe");','abort();')
+ assert actual.count('AROSAppleKernelStopHere();')==1
+ actual=actual.replace('AROSAppleKernelStopHere();','abort();')
  start=c.index('    for (index = 0; index < 29; ++index)');end=c.index('#if !defined(__AROSEXEC_SMP__)',start)
  actual+='static void restore(struct AROSAppleRuntimeFrame *regs,struct Task *task,struct ExceptionContext *context) { unsigned index;\n'+c[start:end]
  start=c.index('    AROSAppleTaskTLSRestore(context);',end);end=c.index('#if defined(__AROSEXEC_SMP__)',start)

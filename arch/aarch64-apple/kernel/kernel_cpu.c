@@ -32,6 +32,7 @@
 #include "task_tls.h"
 int AROSAppleRestrictedExecutionCheck(struct Task *, struct AROSAppleTaskExecution *);
 #include "restricted.h"
+#include "rescue.h"
 
 extern int AROSAppleKernelDebugPutDirect(int chr);
 
@@ -89,13 +90,6 @@ uint64_t cpu_RequiredCurrentTaskMasks(void)
         SysBase->IDNestCnt : -1;
 #endif
     return AROSAppleRequiredIRQMasks(AROSAppleRuntimeLocal(), nesting);
-}
-
-static _Noreturn void dispatch_contract_halt(void)
-{
-    for (;;) {
-        __asm__ volatile("wfe");
-    }
 }
 
 static struct ExceptionContext *task_context(struct Task *task)
@@ -176,7 +170,7 @@ void cpu_Switch(regs_t *regs)
 #endif
 
     if (!cpu_SaveContext(regs, task))
-        dispatch_contract_halt();
+        AROSAppleKernelStopHere();
 #if !defined(__AROSEXEC_SMP__)
     AppleTaskSwitch(GetIntETask(task),AppleTaskCounter(),AppleTaskFrequency());
 #endif
@@ -645,7 +639,7 @@ void cpu_Dispatch(regs_t *regs)
 #endif
 
     if (regs == NULL)
-        dispatch_contract_halt();
+        AROSAppleKernelStopHere();
 #if defined(IDLE_POLLING_AVAILABLE)
 dispatch_again:
 #endif
@@ -680,7 +674,7 @@ dispatch_again:
     context = task_context(task);
     if (context == NULL || context->sp == 0 || context->pc == 0 ||
         (context->Flags & ECF_FPU) == 0 || context->fpuContext == NULL)
-        dispatch_contract_halt();
+        AROSAppleKernelStopHere();
     for (index = 0; index < 29; ++index)
         regs->x[index] = context->x[index];
     regs->x[29] = context->fp;

@@ -25,6 +25,7 @@
 #if defined(__AROSEXEC_SMP__)
 #include "smp.h"
 #include "cpu_monitor.h"
+#include "rescue.h"
 #endif
 #include "../../aarch64-all/kernel/mapping.h"
 #include "../../aarch64-all/kernel/release_store.h"
@@ -132,7 +133,7 @@ static void r_dma_drop(struct RestrictedDMA *dma)
     *link=dma->next;
     AROSAppleMemoryLockRelease(&restricted_dma_lock,lock);
     if (!AROSApplePageFree(dma->allocation,dma->allocation_bytes))
-        for (;;) __asm__ volatile("wfe");
+        AROSAppleKernelStopHere();
     FreeVec(dma);
 }
 
@@ -1186,7 +1187,7 @@ static void r_sync(void *opaque, uint64_t va, size_t bytes)
     /* Clean owned native backing, never the inactive user VA. Dynamic pages
      * arrive with native aliases already RO/NX and remote CPUs quiesced. */
     const void *alias=r_execution_alias(opaque,va,bytes);
-    if (!alias) for (;;) __asm__ volatile("wfe");
+    if (!alias) AROSAppleKernelStopHere();
     r_clean(opaque,alias,bytes);
     __asm__ volatile("ic ialluis; dsb ish; isb":::"memory");
 }
@@ -1675,7 +1676,7 @@ void AROSAppleRestrictedCheckStack(struct AROSAppleRuntimeFrame *frame,
     if (!execution->root) return;
     struct Restricted *r = execution->domain;
     if (!r || r->cookie != R_COOKIE || r->owner != task)
-        for (;;) __asm__ volatile("wfe");
+        AROSAppleKernelStopHere();
     /* Restricted tasks cannot hold native Wait locks here. The coordinator
      * serializes a controller's close with preemption of CPU-bound payloads. */
     r_coordinate();
@@ -1699,7 +1700,7 @@ static int r_trap_locked(struct AROSAppleRuntimeFrame *frame)
         /* Identity comes from this task's kernel context, never x0 or TLS. */
         if (!r || r->cookie != R_COOKIE || r->owner != task ||
             r->domain->root != execution->root || frame->entry_ttbr0 != r->domain->root)
-            for (;;) __asm__ volatile("wfe"); /* Fail closed on kernel corruption. */
+            AROSAppleKernelStopHere(); /* Fail closed on kernel corruption. */
         if (r->domain->closing) { r_finish(r,execution,frame,-5);return 1; }
 #if defined(__AROSEXEC_SMP__)
         unsigned cpu=AROSCPUCurrentIndex();
@@ -2409,17 +2410,17 @@ static void r_free_allocation(struct RestrictedAllocation *a)
             while (pages<64 && pages<a->count-i &&
                     r_backing(a,i+pages)==first+pages*R_PAGE) ++pages;
             if (!AROSApplePageFree((void *)first,pages*R_PAGE))
-                for (;;) __asm__ volatile("wfe");
+                AROSAppleKernelStopHere();
         }
         i+=pages;
     }
     struct RestrictedAllocation *root=a->storage;
-    if (a!=root && !AROSApplePageFree(a,a->storage_bytes)) for (;;) __asm__ volatile("wfe");
+    if (a!=root && !AROSApplePageFree(a,a->storage_bytes)) AROSAppleKernelStopHere();
     if (__atomic_sub_fetch(&root->storage_refs,1,__ATOMIC_ACQ_REL)) return;
     for (size_t c=0;c<root->chunk_count;++c)
         if (root->pages[c] && !AROSApplePageFree(root->pages[c],root->chunk_bytes))
-            for (;;) __asm__ volatile("wfe");
-    if (!AROSApplePageFree(root,root->storage_bytes)) for (;;) __asm__ volatile("wfe");
+            AROSAppleKernelStopHere();
+    if (!AROSApplePageFree(root,root->storage_bytes)) AROSAppleKernelStopHere();
 }
 static void r_free_domain_backing(struct RestrictedDomain *d)
 {
@@ -2429,12 +2430,12 @@ static void r_free_domain_backing(struct RestrictedDomain *d)
     }
     if ((d->code && !AROSApplePageFree(d->code,r_code_storage(d->code_bytes))) ||
         (d->data && !AROSApplePageFree(d->data,R_PAGE)))
-        for (;;) __asm__ volatile("wfe");
+        AROSAppleKernelStopHere();
     struct RestrictedTableChunk *c=d->tables;
     while (c) {
         struct RestrictedTableChunk *next=c->next;
         if (!AROSApplePageFreeRaw(c->pages,c->count*R_PAGE) || !AROSApplePageFree(c,R_PAGE))
-            for (;;) __asm__ volatile("wfe");
+            AROSAppleKernelStopHere();
         c=next;
     }
 }
@@ -2444,7 +2445,7 @@ static void r_release_domain(struct RestrictedDomain *d)
     r_free_domain_backing(d);
     register uintptr_t argument __asm__("x0")=(uintptr_t)d;
     __asm__ volatile("svc #0xa564":"+r"(argument)::"x1","memory","cc");
-    if (!argument || !AROSApplePageFree(d,storage)) for (;;) __asm__ volatile("wfe");
+    if (!argument || !AROSApplePageFree(d,storage)) AROSAppleKernelStopHere();
 }
 static void r_release(struct Restricted *r)
 {
@@ -2454,14 +2455,14 @@ static void r_release(struct Restricted *r)
     if ((r->stack && !AROSApplePageFree(r->stack,r->stack_bytes)) ||
         (r->fault_stack && !AROSApplePageFree(r->fault_stack,r->fault_bytes)) ||
         (r->tls && !AROSApplePageFree(r->tls,R_PAGE)))
-        for (;;) __asm__ volatile("wfe");
+        AROSAppleKernelStopHere();
     struct RestrictedDomain *domain=r->domain->managed ? NULL : r->domain;
     size_t domain_storage=domain ? domain->storage_bytes : 0;
     if (domain) r_free_domain_backing(domain);
     register uintptr_t released __asm__("x0")=(uintptr_t)r;
     __asm__ volatile("svc #0xa53a":"+r"(released)::"memory","cc");
     if (!released || (domain && !AROSApplePageFree(domain,domain_storage)) ||
-        !AROSApplePageFree(r,thread_storage)) for (;;) __asm__ volatile("wfe");
+        !AROSApplePageFree(r,thread_storage)) AROSAppleKernelStopHere();
 }
 static uintptr_t r_shared_call(struct RestrictedSharedOperation *p)
 {
@@ -2474,20 +2475,20 @@ static void r_release_shared(struct RestrictedShared *b)
     if (!b->dma)
         for (size_t i=0;i<b->count;++i)
             if (b->pages[i] && !AROSApplePageFree((void *)b->pages[i],R_PAGE))
-                for (;;) __asm__ volatile("wfe");
+                AROSAppleKernelStopHere();
     struct RestrictedSharedOperation op={.operation=3,.handle=b->handle};
-    if (!r_shared_call(&op)) for (;;) __asm__ volatile("wfe");
+    if (!r_shared_call(&op)) AROSAppleKernelStopHere();
     if (b->dma) r_dma_drop(b->dma);
-    if (!AROSApplePageFree(b,b->storage_bytes)) for (;;) __asm__ volatile("wfe");
+    if (!AROSApplePageFree(b,b->storage_bytes)) AROSAppleKernelStopHere();
 }
 /* With a view ended (pending), unmap it and let the object go on */
 static void r_unmap_view(struct RestrictedSharedOperation *ended)
 {
     struct RestrictedShared *b=ended->record;
     if (!AROSAppleCodeWindowUnmapForeign(&AROSAppleCodeWindowKernelOps,
-            (void *)ended->address,(uint32_t)b->count)) for (;;) __asm__ volatile("wfe");
+            (void *)ended->address,(uint32_t)b->count)) AROSAppleKernelStopHere();
     struct RestrictedSharedOperation done={.operation=9,.handle=ended->handle};
-    if (!r_shared_call(&done)) for (;;) __asm__ volatile("wfe");
+    if (!r_shared_call(&done)) AROSAppleKernelStopHere();
 }
 static void r_reap(void)
 {
@@ -2529,7 +2530,7 @@ static void r_lifetime(struct AROSRestrictedLifetime *state)
     r_reap();Forbid();
     register uintptr_t argument __asm__("x0")=(uintptr_t)state;
     __asm__ volatile("svc #0xa53b":"+r"(argument)::"memory","cc");
-    if (!argument) for (;;) __asm__ volatile("wfe");
+    if (!argument) AROSAppleKernelStopHere();
     Permit();
 }
 static struct RestrictedDomain *r_new_domain(void)
@@ -2546,14 +2547,14 @@ static int r_supply_tables(uint64_t handle,struct RestrictedDomain *d,struct Res
     if (!c) return 0;
     c->pages=AROSApplePageTableAllocate(count*R_PAGE);c->count=count;
     if (!c->pages) {
-        if (!AROSApplePageFree(c,R_PAGE)) for (;;) __asm__ volatile("wfe");
+        if (!AROSApplePageFree(c,R_PAGE)) AROSAppleKernelStopHere();
         return 0;
     }
     struct RestrictedTableTransfer p={handle,d,r,c};
     register uintptr_t argument __asm__("x0")=(uintptr_t)&p;
     __asm__ volatile("svc #0xa569":"+r"(argument)::"memory","cc");
     if (!argument && (!AROSApplePageFreeRaw(c->pages,count*R_PAGE) || !AROSApplePageFree(c,R_PAGE)))
-        for (;;) __asm__ volatile("wfe");
+        AROSAppleKernelStopHere();
     return argument!=0;
 }
 static uintptr_t r_prepare_native(struct RestrictedDomain *d,struct Restricted *r)
@@ -2590,7 +2591,7 @@ static int r_run_internal(uint64_t handle,const void *code, size_t bytes, uint64
     struct Restricted *prepared_thread=AROSApplePageAllocate(NULL,thread_storage,MEMF_CLEAR);
     if (!prepared_thread) {
         if (prepared_domain && !AROSApplePageFree(prepared_domain,prepared_domain->storage_bytes))
-            for (;;) __asm__ volatile("wfe");
+            AROSAppleKernelStopHere();
         Permit();return 0;
     }
     prepared_thread->storage_bytes=thread_storage;
@@ -2601,9 +2602,9 @@ static int r_run_internal(uint64_t handle,const void *code, size_t bytes, uint64
     __asm__ volatile("svc #0xa538":"+r"(claim),"+r"(candidate),"+r"(thread)::"memory","cc");
     struct Restricted *r=(void *)claim;
     if (!r) {
-        if (!AROSApplePageFree(prepared_thread,thread_storage)) for (;;) __asm__ volatile("wfe");
+        if (!AROSApplePageFree(prepared_thread,thread_storage)) AROSAppleKernelStopHere();
         if (prepared_domain && !AROSApplePageFree(prepared_domain,prepared_domain->storage_bytes))
-            for (;;) __asm__ volatile("wfe");
+            AROSAppleKernelStopHere();
         Permit();return 0;
     }
     int ok = 0;
@@ -2617,7 +2618,7 @@ static int r_run_internal(uint64_t handle,const void *code, size_t bytes, uint64
     publication.tls = AROSApplePageAllocate(NULL,R_PAGE,MEMF_CLEAR);
     register uintptr_t published __asm__("x0")=(uintptr_t)&publication;
     __asm__ volatile("svc #0xa539":"+r"(published)::"memory","cc");
-    if (!published) for (;;) __asm__ volatile("wfe");
+    if (!published) AROSAppleKernelStopHere();
     if (!r->domain->code || !r->domain->data || !r->stack || !r->fault_stack || !r->tls) goto prepared;
     if (!handle) {
         memcpy(r->domain->code,code,bytes);
@@ -2714,7 +2715,7 @@ static uint64_t r_create_domain(const void *code,size_t bytes,uint64_t seed)
     register uintptr_t claim __asm__("x0")=(uintptr_t)d;
     __asm__ volatile("svc #0xa560":"+r"(claim)::"x1","memory","cc");
     if (!claim) {
-        if (!AROSApplePageFree(d,d->storage_bytes)) for (;;) __asm__ volatile("wfe");
+        if (!AROSApplePageFree(d,d->storage_bytes)) AROSAppleKernelStopHere();
         Permit();return 0;
     }
     struct RestrictedDomainPublication publication={.domain=d,.code_bytes=bytes};
@@ -2722,7 +2723,7 @@ static uint64_t r_create_domain(const void *code,size_t bytes,uint64_t seed)
     publication.data=AROSApplePageAllocate(NULL,R_PAGE,MEMF_CLEAR);
     register uintptr_t argument __asm__("x0")=(uintptr_t)&publication;
     __asm__ volatile("svc #0xa561":"+r"(argument)::"x1","memory","cc");
-    if (!argument) for (;;) __asm__ volatile("wfe");
+    if (!argument) AROSAppleKernelStopHere();
     uint64_t handle=0;
     if (d->code && d->data) {
         memcpy(d->code,code,bytes);*(uint64_t *)d->data=seed;
@@ -2733,7 +2734,7 @@ static uint64_t r_create_domain(const void *code,size_t bytes,uint64_t seed)
     if (!handle) {
         argument=(uintptr_t)d;
         __asm__ volatile("svc #0xa566":"+r"(argument)::"x1","memory","cc");
-        if (!argument) for (;;) __asm__ volatile("wfe");
+        if (!argument) AROSAppleKernelStopHere();
         r_release_domain(d);
     }
     Permit();return handle;
@@ -2765,7 +2766,7 @@ static int r_memory_call(struct RestrictedMemoryOperation *p)
         if (!r_supply_tables(p->handle,NULL,NULL,missing)) { ok=0;break; }
     }
     /* Storage the handler did not take. */
-    if (p->chunk && !AROSApplePageFree(p->chunk,p->chunk_bytes)) for (;;) __asm__ volatile("wfe");
+    if (p->chunk && !AROSApplePageFree(p->chunk,p->chunk_bytes)) AROSAppleKernelStopHere();
     p->chunk=NULL;return ok;
 }
 static size_t r_record_size(size_t header,size_t count,size_t element)
@@ -2791,7 +2792,7 @@ static int r_reserve_memory(uint64_t handle,uintptr_t address,size_t length)
     a->count=count;a->storage_bytes=storage;a->chunk_pages=chunk_pages;a->chunk_count=chunk_count;
     a->chunk_bytes=chunk_bytes;a->pages=(void *)(a+1);a->backing=(void *)(a->pages+chunk_count);
     struct RestrictedMemoryOperation op={.handle=handle,.address=address,.allocation=a};
-    int ok=r_memory_call(&op);if (!ok && !AROSApplePageFree(a,storage)) for (;;) __asm__ volatile("wfe");
+    int ok=r_memory_call(&op);if (!ok && !AROSApplePageFree(a,storage)) AROSAppleKernelStopHere();
     Permit();return ok;
 }
 /* API 34: read+write+execute (7) asks for the D-135 JIT class, admitted only
@@ -2815,7 +2816,7 @@ static int r_cut_memory(uint64_t handle,uintptr_t address,size_t length)
     struct RestrictedMemoryOperation op={.handle=handle,.address=address,
         .operation=7,.slice=right,.length=length};
     int ok=r_memory_call(&op);
-    if (op.slice && !AROSApplePageFree(op.slice,storage)) for (;;) __asm__ volatile("wfe");
+    if (op.slice && !AROSApplePageFree(op.slice,storage)) AROSAppleKernelStopHere();
     if (ok && op.allocation) r_free_allocation(op.allocation);
     Permit();return ok;
 }
@@ -2829,7 +2830,7 @@ static int r_commit_memory(uint64_t handle,uintptr_t address,unsigned protection
     struct RestrictedMemoryOperation op={.handle=handle,.address=address,
         .operation=1,.physical=(uintptr_t)page,.protection=protection};
     int ok=r_memory_call(&op);
-    if (!ok && !AROSApplePageFree(page,R_PAGE)) for (;;) __asm__ volatile("wfe");
+    if (!ok && !AROSApplePageFree(page,R_PAGE)) AROSAppleKernelStopHere();
     Permit();return ok;
 }
 static int r_decommit_memory(uint64_t handle,uintptr_t address)
@@ -2837,7 +2838,7 @@ static int r_decommit_memory(uint64_t handle,uintptr_t address)
     Forbid();struct RestrictedMemoryOperation op={.handle=handle,.address=address,.operation=2};
     int ok=r_memory_call(&op);
     if (ok && op.physical && !AROSApplePageFree((void *)op.physical,R_PAGE))
-        for (;;) __asm__ volatile("wfe");
+        AROSAppleKernelStopHere();
     Permit();return ok;
 }
 static int r_protect_memory(uint64_t handle,uintptr_t address,unsigned protection)
@@ -2908,8 +2909,8 @@ static uint64_t r_create_shared(size_t length)
     uint64_t handle=i==count ? r_shared_call(&op) : 0;
     if (!handle) {
         for (size_t j=0;j<i;++j)
-            if (!AROSApplePageFree((void *)b->pages[j],R_PAGE)) for (;;) __asm__ volatile("wfe");
-        if (!AROSApplePageFree(b,b->storage_bytes)) for (;;) __asm__ volatile("wfe");
+            if (!AROSApplePageFree((void *)b->pages[j],R_PAGE)) AROSAppleKernelStopHere();
+        if (!AROSApplePageFree(b,b->storage_bytes)) AROSAppleKernelStopHere();
     }
     Permit();return handle;
 }
@@ -2940,7 +2941,7 @@ static uint64_t r_import_dma(void *base,size_t length,int writable)
     uint64_t handle=r_shared_call(&op);
     if (!handle) {
         r_dma_drop(dma);
-        if (!AROSApplePageFree(b,storage)) for (;;) __asm__ volatile("wfe");
+        if (!AROSApplePageFree(b,storage)) AROSAppleKernelStopHere();
     }
     Permit();return handle;
 }
@@ -2978,7 +2979,7 @@ static void *r_map_shared(uint64_t handle)
         struct RestrictedShared *b=op.record;
         address=AROSAppleCodeWindowMapForeign(&AROSAppleCodeWindowKernelOps,b->pages,(uint32_t)b->count);
         struct RestrictedSharedOperation done={.operation=address?8:9,.handle=handle,.address=(uintptr_t)address};
-        if (!r_shared_call(&done)) for (;;) __asm__ volatile("wfe");
+        if (!r_shared_call(&done)) AROSAppleKernelStopHere();
     }
     Permit();return address;
 }
@@ -3005,7 +3006,7 @@ void AROSAppleRestrictedContextRetired(void *context)
     if (!context || !AROSAppleRuntimeLocal()->active || !r_current()) return;
     register uintptr_t argument __asm__("x0")=(uintptr_t)context;
     __asm__ volatile("svc #0xa536":"+r"(argument)::"memory","cc");
-    if (!argument) for (;;) __asm__ volatile("wfe");
+    if (!argument) AROSAppleKernelStopHere();
     r_reap();
 }
 static int r_take(struct AROSRestrictedWork *work)
@@ -3101,7 +3102,7 @@ static int r_privatize_memory(uint64_t handle,uintptr_t address)
     struct RestrictedMemoryOperation op={.handle=handle,.address=address,
         .operation=6,.physical=(uintptr_t)page};
     int ok=r_memory_call(&op);
-    if (!ok && !AROSApplePageFree(page,R_PAGE)) for (;;) __asm__ volatile("wfe");
+    if (!ok && !AROSApplePageFree(page,R_PAGE)) AROSAppleKernelStopHere();
     Permit();return ok;
 }
 const struct AROSRestrictedAPI AROSRestrictedAPI = {41,sizeof(struct AROSRestrictedAPI),r_run,r_take,r_complete,r_state,r_lifetime,r_create_domain,r_run_domain,r_close_domain,r_reserve_memory,r_commit_memory,r_decommit_memory,r_protect_memory,r_release_memory,r_create_shared,r_attach_shared,r_commit_shared,r_close_shared,r_run_domain_stacks,r_wake_thread,r_thread_state,r_suspend_thread,r_resume_thread,r_read_shared,r_write_shared,r_take_domain,r_map_shared,r_unmap_shared,r_read_domain,r_write_domain,r_attach_shared_at,r_protect_range,r_privatize_memory,r_run_served,r_cut_memory,r_debug_domain,r_debug_context,r_debug_step,r_debug_breakpoints,r_alloc_dma,r_free_dma,r_import_dma};

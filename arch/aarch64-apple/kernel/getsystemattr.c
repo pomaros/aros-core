@@ -32,6 +32,8 @@ extern struct KrnPlatformTimer AROSApplePlatformTimer;
 #include "smp.h"
 #include <aros/apple/idle.h>
 #include <aros/apple/klog.h>
+#include <aros/apple/rescue.h>
+#include "rescue.h"
 #include <aros/apple/crashlog.h>
 extern intptr_t AROSAppleKernelLogRecord(void);
 extern intptr_t AROSAppleKernelCrashLogRecord(void);
@@ -84,6 +86,8 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
     }
     case AROS_APPLE_KATTR_KLOG:
         return AROSAppleKernelLogRecord();
+    case AROS_APPLE_KATTR_RESCUE:
+        return (intptr_t)&AROSAppleKernelRescueControl;
     case AROS_APPLE_KATTR_CRASH_LOG:
         return AROSAppleKernelCrashLogRecord();
     case AROS_APPLE_KATTR_IDLE_CONTROL:

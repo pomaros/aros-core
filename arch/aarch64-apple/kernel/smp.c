@@ -18,6 +18,7 @@
 #include "../exec/smp_api.h"
 #include <proto/kernel.h>
 #include "wake_route.h"
+#include "rescue.h"
 static void api_spin_init(spinlock_t *lock) { Kernel_49_KrnSpinInit(lock,NULL); }
 static spinlock_t *api_spin_lock(spinlock_t *lock,struct Hook *hook,ULONG mode)
 { return Kernel_52_KrnSpinLock(lock,hook,mode,NULL); }
@@ -201,10 +202,15 @@ void AROSAppleMemoryRendezvousPoll(void)
 uint64_t AROSApplePageMapAcquire(void)
 {
  uint64_t saved=AROSAppleRuntimeIRQSave();
+ uint32_t turns=0;
  for(;;) {
   AROSAppleMemoryRendezvousPoll();
-  if(!__atomic_exchange_n(&AROSApplePageMapLock.held,1,__ATOMIC_ACQUIRE))
+  if(!__atomic_exchange_n(&AROSApplePageMapLock.held,1,__ATOMIC_ACQUIRE)) {
+   if(turns>0xffffU) AROSAppleKernelLockWait(0,0);
    return saved;
+  }
+  if((++turns&0xffffU)==0)
+   AROSAppleKernelLockWait(&AROSApplePageMapLock,__builtin_return_address(0));
   __asm__ volatile("yield" ::: "memory");
  }
 }
@@ -264,8 +270,10 @@ void AROSApplePageMutationEnd(uint64_t token)
     * synchronized. A descheduled peer can acknowledge after the warning;
     * permanently latching a timeout would strand even a completed operation. */
    bug("[SMP-MMU] waiting for rendezvous departure token=%llx\n",(unsigned long long)token);
-   start=now;warning_after=MEMORY_RENDEZVOUS_ARRIVAL_US;delayed=1;
+   start=now;warning_after=MEMORY_RENDEZVOUS_ARRIVAL_US;++delayed;
   }
+  /* Every other CPU has stopped for this one: nobody else can say it. */
+  if(delayed>1) AROSAppleKernelRescueStuck();
   __asm__ volatile("yield" ::: "memory");
  }
  memory_stop_report((uint32_t)token);

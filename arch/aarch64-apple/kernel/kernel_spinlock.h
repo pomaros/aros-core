@@ -11,6 +11,15 @@
  * and the mapping change fails. The spinner joins the rendezvous instead. */
 void AROSAppleMemoryRendezvousPoll(void);
 #define KRN_SPIN_PAUSE_HOOK() AROSAppleMemoryRendezvousPoll()
+/* A lock nobody releases: say which, and get the log out (rescue.c). The
+ * pause also ends without a release: platform_timer.c turns the counter's
+ * event stream on. */
+#include "rescue.h"
+#define krnSpinWaitDecl int waited = 0;
+#define krnSpinWaitBegin(lock) \
+    (waited = 1, AROSAppleKernelLockWait((lock), __builtin_return_address(0)))
+#define krnSpinWaitEnd() \
+    do { if (waited) AROSAppleKernelLockWait(NULL, NULL); } while (0)
 #endif
 #include "../../aarch64-native/kernel/kernel_spinlock.h"
 #endif
