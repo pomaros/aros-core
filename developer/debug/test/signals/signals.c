@@ -22,7 +22,8 @@
     survives it and dies of SIGKILL; sigpending()), raise() and
     kill(getpid()), SIGKILL that cannot be caught, SIGCHLD ignored by
     default, a break sent to the child's task (a Shell CTRL-C) that ends it
-    as SIGINT, in a posixc wait and in those retry loops, a multi-threaded child that leaves no task behind, a plain
+    as SIGINT, in a posixc wait and in those retry loops, a multi-threaded
+    child that leaves no task behind and always reports the signal, a plain
     AmigaDOS command that gets the break, kill() on an exited child not yet
     reaped, a pidfd that becomes readable, and 200 spawn/kill rounds that
     leave descriptors and memory flat.
@@ -71,6 +72,7 @@
 #undef select
 
 #define DEADLINE_MS 100
+#define THREAD_KILLS 300 /* one in a hundred went wrong */
 
 struct Library *SocketBase;
 static char *self;
@@ -825,6 +827,42 @@ static void case_threads(int sig)
     finish(&c);
 }
 
+/* Whichever thread takes the signal, the program's own task, which it woke
+   too, must not return from its wait and end the process by itself. */
+static void case_threads_race(void)
+{
+    const char *name = "SIGKILL taken by any thread is the status";
+    struct child c;
+    int status, i, normal = 0, last = 0;
+
+    for (i = 0; i < THREAD_KILLS; i++)
+    {
+        status = 0;
+        if (spawn_mode(&c, "threads") || !await_ready(&c))
+        {
+            FAIL(name, "child %d did not start", i);
+            return;
+        }
+        kill(c.pid, SIGKILL);
+        if (!reap_within(c.pid, &status, DEADLINE_MS))
+        {
+            FAIL(name, "child %d still running %d ms after the signal", i, DEADLINE_MS);
+            dispose(&c);
+            return;
+        }
+        if (!(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL))
+        {
+            normal++;
+            last = status;
+        }
+        finish(&c);
+    }
+    if (normal)
+        FAIL(name, "%d of %d children ended otherwise, status 0x%x", normal, THREAD_KILLS, last);
+    else
+        PASS("%s, %d times", name, THREAD_KILLS);
+}
+
 /* A Shell CTRL-C: a break sent straight to the program's task. */
 static void case_break(const char *name, const char *mode)
 {
@@ -1194,6 +1232,7 @@ int main(int argc, char **argv)
     case_allmasked();
     case_threads(SIGTERM);
     case_threads(SIGKILL);
+    case_threads_race();
     case_break("a break no kill() sent is SIGINT", "read");
     case_break("a break during an EINTR retry loop of another library is SIGINT",
                "foreign-retry");

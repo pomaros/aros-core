@@ -591,25 +591,27 @@ int __posixc_sig_deliver(void)
             proc->actions[sig - 1].info = NULL;
             proc->actions[sig - 1].flags = 0;
         }
-        ReleaseSemaphore(&proc->lock);
-
-        if (act.handler == SIG_IGN || (act.handler == SIG_DFL && default_ignored(sig)))
-            continue;
-
-        if (act.handler == SIG_DFL)
+        if (act.handler == SIG_DFL && !default_ignored(sig))
         {
             /* A launcher that has no program yet keeps it for the program
                it is about to run (an exec keeps pending signals). */
             if (thr->task == proc->main && !__stdc_get_errorptr())
             {
-                ObtainSemaphore(&proc->lock);
                 proc->pending |= bit;
                 ReleaseSemaphore(&proc->lock);
                 return result;
             }
+            /* Under the lock the signal was taken in: another thread it woke
+               finds the signal or the end it brings, never neither. The
+               program's task would return from its wait and exit by itself. */
             ending(proc, DYING_SIGNAL, sig, 0, RETURN_FAIL);
+            ReleaseSemaphore(&proc->lock);
             leave(proc, thr);
         }
+        ReleaseSemaphore(&proc->lock);
+
+        if (act.handler == SIG_IGN || (act.handler == SIG_DFL && default_ignored(sig)))
+            continue;
 
         {
             sigset_t saved = base->sigmask;
