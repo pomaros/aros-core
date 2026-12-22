@@ -421,6 +421,114 @@ static LONG refusing_close(APTR data, LONG fd, LONG *error)
     *error = EIO;
     return -1;
 }
+/* Someone else closes the number between the moment the end of the program
+   found it and its close. */
+struct raced { int retired; };
+static LONG raced_retire(APTR data, APTR cookie)
+{
+    (void)cookie;
+    ((struct raced *)data)->retired++;
+    return 0;
+}
+static int raced_by_other;
+static LONG raced_close(APTR data, LONG fd, LONG *error)
+{
+    LONG late;
+
+    /* being closed: it cannot be kept by another program any more */
+    CHECK(FD_Adopt(fd) == EBADF);
+    if (raced_by_other)
+    {
+        CHECK(FD_RetireOwner(fd, 4, data, raced_retire, NULL, &late) == 0);
+        CHECK(FD_GetOwner(fd) == FD_OWNER_NONE);
+    }
+    /* what this close was given still exists */
+    CHECK(((struct raced *)data)->retired == 0);
+    *error = FD_RetireOwner(fd, 4, data, raced_retire, NULL, &late);
+    return *error ? -1 : 0;
+}
+static LONG shared_fd;
+static atomic_int shared_start;
+/* two threads leave together */
+static void meet(void)
+{
+    atomic_fetch_add(&shared_start, 1);
+    while (atomic_load(&shared_start) < 2)
+        ;
+}
+static void *other_closer(void *arg)
+{
+    struct fd_lease lease = {0};
+    LONG error;
+
+    (void)arg;
+    meet();
+    if (FD_Acquire(shared_fd, &lease) == 0)
+    {
+        lease.hooks->fdh_close(lease.data, shared_fd, &error);
+        FD_Release(&lease);
+    }
+    return NULL;
+}
+static void case_program_end_raced(void)
+{
+    static const struct fd_hooks racing = { .fdh_Version = FD_HOOKS_VERSION,
+        .fdh_close = raced_close, .fdh_Flags = FDHF_PROGRAM };
+    int before = atomic_load(&allocations), i;
+    ULONG program = FD_NewProgram(), next = FD_NewProgram();
+    struct raced object;
+    pthread_t thread;
+    LONG fd, kept;
+
+    CHECK(FD_SetOwnerHooks(4, &racing) == 0);
+    for (raced_by_other = 0; raced_by_other < 2; raced_by_other++)
+    {
+        object.retired = 0;
+        CHECK(FD_EnterProgram(program, NULL));
+        CHECK(FD_Alloc(3, 4, &object, &fd) == 0);
+        CHECK(FD_EnterProgram(0, NULL));
+        CHECK(FD_EndProgram(program) == (raced_by_other ? 0 : 1));
+        CHECK(object.retired == 1 && FD_GetOwner(fd) == FD_OWNER_NONE);
+    }
+    CHECK(FD_SetOwnerHooks(4, NULL) == 0);
+
+    /* no memory to close it safely: left for the next program that ends,
+       unless one takes it */
+    CHECK(FD_EnterProgram(program, NULL));
+    fd = event(0, 0);
+    kept = event(0, 0);
+    CHECK(FD_EnterProgram(0, NULL));
+    atomic_store(&fail_alloc_at, 1);
+    CHECK(FD_EndProgram(program) == 1);
+    atomic_store(&fail_alloc_at, 0);
+    CHECK(FD_GetOwner(fd) == FD_OWNER_EVENT && FD_GetOwner(kept) == FD_OWNER_NONE);
+    CHECK(FD_EndProgram(next) == 1 && FD_GetOwner(fd) == FD_OWNER_NONE);
+    CHECK(FD_EnterProgram(program, NULL));
+    kept = event(0, 0);
+    atomic_store(&fail_alloc_at, 1);
+    CHECK(FD_EndProgram(program) == 0);
+    atomic_store(&fail_alloc_at, 0);
+    CHECK(FD_EnterProgram(0, NULL));
+    CHECK(FD_Adopt(kept) == 0);
+    CHECK(FD_EndProgram(next) == 0 && FD_GetOwner(kept) == FD_OWNER_EVENT);
+    ev_close(kept);
+
+    /* and for real, on two threads */
+    for (i = 0; i < 3000; i++)
+    {
+        CHECK(FD_EnterProgram(program, NULL));
+        shared_fd = event(0, 0);
+        CHECK(FD_EnterProgram(0, NULL));
+        atomic_store(&shared_start, 0);
+        CHECK(!pthread_create(&thread, NULL, other_closer, NULL));
+        meet();
+        FD_EndProgram(program);
+        pthread_join(thread, NULL);
+        CHECK(FD_GetOwner(shared_fd) == FD_OWNER_NONE);
+    }
+    CHECK(atomic_load(&allocations) == before);
+    printf("case program-end-raced done\n");
+}
 static void case_program_end(void)
 {
     static const struct fd_hooks refusing = { .fdh_Version = FD_HOOKS_VERSION,
@@ -515,6 +623,7 @@ int main(void)
     case_many_and_failures();
     case_all_disarmed();
     case_program_end();
+    case_program_end_raced();
     CHECK(atomic_load(&library_opens) == 0);
     printf("READINESS_HOST result=%s failures=%d\n", failures ? "FAIL" : "PASS", failures);
     return failures != 0;

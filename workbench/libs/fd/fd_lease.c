@@ -25,12 +25,8 @@ struct fd_retention
     APTR cookie;
 };
 
-AROS_LH2(LONG, FD_Acquire,
-    AROS_LHA(LONG, fd, D0),
-    AROS_LHA(struct fd_lease *, lease, A0),
-    struct fd_base *, FDBase, 15, FD)
+LONG fd_acquire(struct fd_base *base, LONG fd, struct fd_lease *lease)
 {
-    AROS_LIBFUNC_INIT
     LONG error = 0;
     fd_entry *entry;
     struct fd_retention *record;
@@ -41,20 +37,20 @@ AROS_LH2(LONG, FD_Acquire,
     lease->hooks = NULL;
     lease->data = NULL;
 
-    ObtainSemaphore(&FDBase->fd_Lock);
-    if (fd < 0 || (ULONG)fd >= FDBase->fd_Slots) {
+    ObtainSemaphore(&base->fd_Lock);
+    if (fd < 0 || (ULONG)fd >= base->fd_Slots) {
         error = EBADF;
         goto done;
     }
-    entry = &FDBase->fd_Table[fd];
+    entry = &base->fd_Table[fd];
     if (entry->owner == FD_OWNER_NONE || entry->owner >= FD_OWNER_MAX ||
-        !entry->data || !FDBase->fd_OwnerHooks[entry->owner]) {
+        !entry->data || !base->fd_OwnerHooks[entry->owner]) {
         error = EBADF;
         goto done;
     }
     record = entry->retention;
     if (!record) {
-        if (FDBase->fd_OwnerUsers[entry->owner] == (ULONG)~0U) {
+        if (base->fd_OwnerUsers[entry->owner] == (ULONG)~0U) {
             error = EOVERFLOW;
             goto done;
         }
@@ -66,9 +62,9 @@ AROS_LH2(LONG, FD_Acquire,
         record->fd = fd;
         record->owner = entry->owner;
         record->data = entry->data;
-        record->hooks = FDBase->fd_OwnerHooks[entry->owner];
+        record->hooks = base->fd_OwnerHooks[entry->owner];
         entry->retention = record;
-        FDBase->fd_OwnerUsers[record->owner]++;
+        base->fd_OwnerUsers[record->owner]++;
     }
     if (record->users == (ULONG)~0U) {
         error = EOVERFLOW;
@@ -80,23 +76,29 @@ AROS_LH2(LONG, FD_Acquire,
     lease->data = record->data;
     lease->private_record = record;
 done:
-    ReleaseSemaphore(&FDBase->fd_Lock);
+    ReleaseSemaphore(&base->fd_Lock);
     return error;
+}
+
+AROS_LH2(LONG, FD_Acquire,
+    AROS_LHA(LONG, fd, D0),
+    AROS_LHA(struct fd_lease *, lease, A0),
+    struct fd_base *, FDBase, 15, FD)
+{
+    AROS_LIBFUNC_INIT
+    return fd_acquire(FDBase, fd, lease);
     AROS_LIBFUNC_EXIT
 }
 
-AROS_LH1(LONG, FD_Release,
-    AROS_LHA(struct fd_lease *, lease, A0),
-    struct fd_base *, FDBase, 16, FD)
+LONG fd_release(struct fd_base *base, struct fd_lease *lease)
 {
-    AROS_LIBFUNC_INIT
     struct fd_retention *record;
     BOOL last;
     LONG result = 0;
 
     if (!lease || !lease->private_record)
         return 0;
-    ObtainSemaphore(&FDBase->fd_Lock);
+    ObtainSemaphore(&base->fd_Lock);
     record = lease->private_record;
     lease->private_record = NULL;
     lease->owner = FD_OWNER_NONE;
@@ -104,20 +106,28 @@ AROS_LH1(LONG, FD_Release,
     lease->data = NULL;
     last = --record->users == 0;
     if (last && !record->retired)
-        FDBase->fd_Table[record->fd].retention = NULL;
-    ReleaseSemaphore(&FDBase->fd_Lock);
+        base->fd_Table[record->fd].retention = NULL;
+    ReleaseSemaphore(&base->fd_Lock);
 
     if (last) {
         /* Keep provider admission pinned through arbitrary callback code.
            No provider callback may run with the registry lock held. */
         if (record->retired)
             result = record->retire(record->data, record->cookie);
-        ObtainSemaphore(&FDBase->fd_Lock);
-        FDBase->fd_OwnerUsers[record->owner]--;
-        ReleaseSemaphore(&FDBase->fd_Lock);
+        ObtainSemaphore(&base->fd_Lock);
+        base->fd_OwnerUsers[record->owner]--;
+        ReleaseSemaphore(&base->fd_Lock);
         FreeVec(record);
     }
     return result;
+}
+
+AROS_LH1(LONG, FD_Release,
+    AROS_LHA(struct fd_lease *, lease, A0),
+    struct fd_base *, FDBase, 16, FD)
+{
+    AROS_LIBFUNC_INIT
+    return fd_release(FDBase, lease);
     AROS_LIBFUNC_EXIT
 }
 

@@ -53,6 +53,12 @@ AROS_LH2(BOOL, FD_EnterProgram,
     AROS_LIBFUNC_EXIT
 }
 
+/*
+    A number of the program may be closed at the same time by whoever else
+    has it. So its data is leased under the lock it was found under, and the
+    lease goes back after the owner's close: a close that loses the race
+    finds that the number no longer leads to that data, which still exists.
+*/
 AROS_LH1(ULONG, FD_EndProgram,
     AROS_LHA(ULONG, program, D0),
     struct fd_base *, FDBase, 27, FD)
@@ -69,25 +75,40 @@ AROS_LH1(ULONG, FD_EndProgram,
         fd_entry *entry = &FDBase->fd_Table[fd];
         fd_owner_t owner = entry->owner;
         const struct fd_hooks *hooks;
-        APTR data = entry->data;
-        LONG error = 0;
+        struct fd_lease lease = { 0 };
+        LONG error = 0, failed;
+        APTR data;
 
-        if (owner == FD_OWNER_NONE || entry->program != program)
+        if (owner == FD_OWNER_NONE || (entry->state & FD_ENTRY_CLOSING) ||
+            (entry->program != program && !(entry->state & FD_ENTRY_LEFT)))
             continue;
         hooks = FDBase->fd_OwnerHooks[owner];
         if (!hooks || hooks->fdh_Version < 3 || !(hooks->fdh_Flags & FDHF_PROGRAM) ||
-            !hooks->fdh_close || FDBase->fd_OwnerUsers[owner] == (ULONG)~0U)
+            !hooks->fdh_close)
             continue;
+        if (fd_acquire(FDBase, fd, &lease))
+        {
+            entry->state |= FD_ENTRY_LEFT;
+            continue;
+        }
         /* One try each: a close that fails must not be found again. */
+        data = entry->data;
         entry->program = 0;
-        /* The provider stays through its close, which takes this lock and
-           checks that the number still leads to data. */
-        FDBase->fd_OwnerUsers[owner]++;
+        entry->state = FD_ENTRY_CLOSING;
         ReleaseSemaphore(&FDBase->fd_Lock);
-        if (hooks->fdh_close(data, fd, &error) == 0)
+        failed = lease.hooks->fdh_close(lease.data, fd, &error);
+        ObtainSemaphore(&FDBase->fd_Lock);
+        /* Refused: the number stays, open to all again. The lease keeps the
+           data's address from being used for another. */
+        entry = &FDBase->fd_Table[fd];
+        if (failed && entry->owner == owner && entry->data == data)
+            entry->state &= ~FD_ENTRY_CLOSING;
+        ReleaseSemaphore(&FDBase->fd_Lock);
+        if (fd_release(FDBase, &lease))
+            failed = -1;
+        if (!failed)
             closed++;
         ObtainSemaphore(&FDBase->fd_Lock);
-        FDBase->fd_OwnerUsers[owner]--;
     }
     ReleaseSemaphore(&FDBase->fd_Lock);
     return closed;
@@ -104,9 +125,11 @@ AROS_LH1(LONG, FD_Adopt,
 
     ObtainSemaphore(&FDBase->fd_Lock);
     if (fd >= 0 && (ULONG)fd < FDBase->fd_Slots &&
-        FDBase->fd_Table[fd].owner != FD_OWNER_NONE)
+        FDBase->fd_Table[fd].owner != FD_OWNER_NONE &&
+        !(FDBase->fd_Table[fd].state & FD_ENTRY_CLOSING))
     {
         FDBase->fd_Table[fd].program = program;
+        FDBase->fd_Table[fd].state = 0;
         error = 0;
     }
     ReleaseSemaphore(&FDBase->fd_Lock);
