@@ -6,14 +6,30 @@
 #include "intuition_intern.h"
 #include <proto/exec.h>
 
+/* Every change of a window's portowner. The counts let the end of a task that
+ * no window signals, which is nearly every task, go by without
+ * IntuitionBase's lock (TaskExitWindows()). A new owner is counted before the
+ * window names it, the old one until it no longer does. */
+void SetPortOwner(struct Window *window, struct Task *task, struct IntuitionBase *IntuitionBase)
+{
+    ULONG *owners = GetPrivIBase(IntuitionBase)->PortOwners;
+    struct Task *old;
+
+    if (task)
+        __atomic_fetch_add(&owners[PORTOWNER_HASH(task)], 1, __ATOMIC_ACQ_REL);
+    old = __atomic_exchange_n(&IW(window)->portowner, task, __ATOMIC_ACQ_REL);
+    if (old)
+        __atomic_fetch_sub(&owners[PORTOWNER_HASH(old)], 1, __ATOMIC_ACQ_REL);
+}
+
 /* Called where the program's port is known to be valid, so that the end of
  * its task can be handled without reading the port. */
-static void RecordPortOwner(struct Window *window)
+static void RecordPortOwner(struct Window *window, struct IntuitionBase *IntuitionBase)
 {
     struct MsgPort *port = window->UserPort;
 
-    IW(window)->portowner = port && (port->mp_Flags & PF_ACTION) == PA_SIGNAL ?
-        (struct Task *)port->mp_SigTask : NULL;
+    SetPortOwner(window, port && (port->mp_Flags & PF_ACTION) == PA_SIGNAL ?
+        (struct Task *)port->mp_SigTask : NULL, IntuitionBase);
 }
 
 /*****************************************************************************
@@ -112,12 +128,12 @@ static void RecordPortOwner(struct Window *window)
     if (((struct IntWindow *)window)->specialflags & SPFLAG_USERPORT)
     {
         window->IDCMPFlags = flags;
-        RecordPortOwner(window);
+        RecordPortOwner(window, IntuitionBase);
         if (!flags)
         {
             Forbid();
             window->UserPort = NULL;
-            RecordPortOwner(window);
+            RecordPortOwner(window, IntuitionBase);
             Permit();
         }
         return TRUE;
@@ -147,7 +163,7 @@ static void RecordPortOwner(struct Window *window)
             window->UserPort = NULL;
         }
     }
-    RecordPortOwner(window);
+    RecordPortOwner(window, IntuitionBase);
 
     Permit();
 

@@ -441,6 +441,9 @@ VOID int_closewindow(struct CloseWindowActionMsg *msg,
     FreeWindowScaleShapes(msg->window, IntuitionBase);
     if (((struct IntWindow *)msg->window)->OutlineShape) DisposeRegion(((struct IntWindow *)msg->window)->OutlineShape);
 
+    /* its task may end without looking for this window */
+    SetPortOwner(msg->window, NULL, IntuitionBase);
+
     /* Free memory for the msg->window */
     FreeMem (msg->window, sizeof(struct IntWindow));
 

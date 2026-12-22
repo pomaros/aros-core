@@ -1934,7 +1934,9 @@ void CloseOrphanMenuWindows(struct IIHData *iihdata, struct IntuitionBase *Intui
  * and with it mouse and keyboard. task.resource calls this hook before the
  * task goes. It takes the port away under Forbid(), as SendIntuiMessage()
  * tests and uses it, and leaves the closing to the input handler: a hook may
- * not wait for another task. The port and the messages on it are not read or
+ * not wait for another task. Nor may the end of a task without a window wait
+ * for whoever holds IntuitionBase's lock: that one may be waiting for the
+ * task to end, and no program would start or end any more. The port and the messages on it are not read or
  * freed: the program may already have freed them.
  */
 AROS_UFH3S(void, TaskExitWindows,
@@ -1949,7 +1951,8 @@ AROS_UFH3S(void, TaskExitWindows,
     struct Window *window;
     ULONG lock;
 
-    if (msg->tnm_Action != TNA_REMOVED)
+    if (msg->tnm_Action != TNA_REMOVED ||
+        !__atomic_load_n(&GetPrivIBase(IntuitionBase)->PortOwners[PORTOWNER_HASH(task)], __ATOMIC_ACQUIRE))
         return;
     lock = LockIBase(0);
     for (screen = IntuitionBase->FirstScreen; screen; screen = screen->NextScreen)
@@ -1960,7 +1963,7 @@ AROS_UFH3S(void, TaskExitWindows,
                 continue;
             Forbid();
             window->UserPort = NULL;
-            IW(window)->portowner = NULL;
+            SetPortOwner(window, NULL, IntuitionBase);
             IW(window)->specialflags |= SPFLAG_ORPHAN;
             Permit();
             __atomic_store_n(&GetPrivIBase(IntuitionBase)->OrphanWindows, 1, __ATOMIC_RELEASE);

@@ -481,6 +481,10 @@ struct PropDragState
     LONG originX, originY;
 };
 
+/* Hash of the tasks windows signal (SetPortOwner()) */
+#define PORTOWNERS          256
+#define PORTOWNER_HASH(t)   ((((IPTR)(t) >> 4) ^ ((IPTR)(t) >> 12)) & (PORTOWNERS - 1))
+
 /* IntuitionBase */
 struct IntIntuitionBase
 {
@@ -695,6 +699,7 @@ struct IntIntuitionBase
 #endif
     struct Hook                  TaskExitHook; /* task.resource: windows of a task that ends */
     ULONG                        OrphanWindows; /* some window has SPFLAG_ORPHAN */
+    ULONG                        PortOwners[PORTOWNERS]; /* windows by the hash of their portowner */
     struct SignalSemaphore      *GfxFontSem;    /* graphics.library/TextFonts, found on first use (misc.c, all builds) */
 };
 
@@ -1039,7 +1044,7 @@ struct IntWindow
     ULONG                   reserved1;
 #endif
     ULONG                   specialflags;
-    struct Task            *portowner; /* task UserPort signals; compared, never read */
+    struct Task            *portowner; /* task UserPort signals; compared, never read. Set by SetPortOwner() */
 
 #ifdef SKINS
     struct Region          *transpregion;
@@ -1220,6 +1225,8 @@ extern void SetScreenPointer(struct IntScreen *scr, struct Window *window, Objec
                              struct IntuitionBase *IntuitionBase);
 extern void ActivateMonitor(Object *newmonitor, WORD x, WORD y, struct IntuitionBase *IntuitionBase);
 extern struct Screen *FindFirstScreen(Object *monitor, struct IntuitionBase *IntuitionBase);
+void SetPortOwner(struct Window *window, struct Task *task, struct IntuitionBase *IntuitionBase);
+
 extern struct RastPort *MyCreateRastPort(struct IntuitionBase *IntuitionBase);
 extern struct RastPort *MyCloneRastPort(struct IntuitionBase *IntuitionBase, struct RastPort *rp);
 extern void MyFreeRastPort(struct IntuitionBase *IntuitionBase, struct RastPort *rp);
