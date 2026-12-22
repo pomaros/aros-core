@@ -71,23 +71,38 @@ expected = {'skip-pending-exception': 'queued == 1 && task.tc_SigRecvd == mask &
             'skip-armed': 'queued == 1 && !disables',
             'ask-halted': 'queued == 1 && queued_cpu == 2',
             'skip-exception': 'queued == 1 && task.tc_SigRecvd == mask && !(task.tc_Flags & TF_EXCEPT)'}
+apple = here.parents[4] / 'arch/aarch64-apple'
+route = (apple / 'kernel/wake_route.h').read_text()
+routes = {}
+for name, old, new, check in [
+    ('move-observer', 'mode==AROS_ROUTE_IDLE && idle', 'mode==AROS_ROUTE_OBSERVE && idle', 'queued_cpu==4 && r->busy_to_idle==1'),
+    ('forget-locality', '(unsigned)last<32 &&', '0 && (unsigned)last<32 &&', 'queued_cpu==6 && r->chosen[6]==1'),
+    ('no-rotation', '__atomic_fetch_add(&tickets[allowed&255],1,__ATOMIC_RELAXED)', '0U', 'hits[i]==100'),
+    ('ignore-stopped', ' & AROSAppleSMPOnlineMask()', ' | (AROSAppleSMPOnlineMask() & 0)', 'queued_cpu==5 && r->chosen[2]==0 && r->chosen[4]==2')]:
+    assert route.count(old) == 1
+    routes[name] = route.replace(old, new)
+    variants[name], callbacks[name], expected[name] = body, callback, check
+variants['generic'], callbacks['generic'] = body, callback
 rows = []
 for name, tested in variants.items():
     file = args.output / (name + '.c')
-    file.write_text(template.replace('@CALLBACK@', callbacks[name]).replace('@SIGNAL@', tested))
+    file.write_text(template.replace('@CALLBACK@', callbacks[name]).replace('@SIGNAL@', tested)
+                    .replace('@ROUTE@', routes.get(name, route)))
     binary = file.with_suffix('')
     subprocess.run(['clang', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                     '-Wno-unused-parameter', '-Wno-unused-variable',
+                    '-I'+str(apple / 'include'), *(['-DGENERIC_HOST'] if name == 'generic' else []),
                     '-fsanitize=address,undefined', '-g', str(file), '-o', str(binary)],
                    check=True, timeout=30)
     result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
     file.with_suffix('.log').write_text(result.stdout + result.stderr)
     rows.append({'variant': name, 'exit': result.returncode})
-    if name == 'production':
+    if name in ('production', 'generic'):
         assert result.returncode == 0, result.stdout + result.stderr
     else:
         assert result.returncode != 0 and expected[name] in result.stderr, (name, result.stderr)
 record = {'result': 'PASS', 'checks': rows,
+          'routing_sha256': hashlib.sha256(route.encode()).hexdigest(),
           'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
           'scope': 'Actual Signal, signal_Forward and signal_hook, deterministic delayed IPI queue and Exec mocks; ASan/UBSan, no real inter-CPU/IRQ/guest scheduling proof'}
 (args.output / 'result.json').write_text(json.dumps(record, indent=2) + '\n')

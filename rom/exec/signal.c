@@ -150,10 +150,21 @@ static BOOL signal_Forward(struct Task *task, ULONG state, int cpunum, struct Ex
     }
     else
     {
-        /* Task is not running now, find first cpu suitable to run this task. Use CPU balancing some day... */
         targetcpu = signal_AffinityCPU(iet, SysBase);
         if (targetcpu < 0)
             return FALSE;
+#ifdef EXEC_WAKE_ROUTE
+        /* Only the remote check for an ordinary waiter can move. A running
+         * task belongs to its owner, and exceptions keep their usual path. */
+        if (state == TS_WAIT && !(task->tc_SigRecvd & task->tc_SigExcept) &&
+            (task->tc_SigRecvd & task->tc_SigWait))
+        {
+            int cpu = EXEC_WAKE_ROUTE(targetcpu, iet);
+            if (cpu != targetcpu && cpu >= 0 && cpu < KrnGetCPUCount() &&
+                EXEC_CPU_ONLINE(cpu) && KrnCPUInMask(cpu, iet->iet_CpuAffinity))
+                targetcpu = cpu;
+        }
+#endif
     }
 
     if (targetcpu == cpunum)

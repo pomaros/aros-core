@@ -56,9 +56,9 @@ static struct Task caller = { .tc_State = TS_RUN, .tc_Node = { 10 } };
 static void Disable(void) { ++disables; }
 static void Enable(void) { assert(disables); --disables; }
 static int KrnGetCPUNumber(void) { return this_cpu; }
-static int KrnGetCPUCount(void) { return 3; }
+static int KrnGetCPUCount(void) { return 8; }
 #define EXEC_CPU_ONLINE(cpu) (!(stopped & (1U << (cpu))))
-static int KrnCPUInMask(int cpu, void *mask) { return !!((uintptr_t)mask & (1UL << cpu)); }
+static int KrnCPUInMask(int cpu, void *mask) { return !!(*(uint32_t *)mask & (1U << cpu)); }
 static void KrnGetCPUMask(int cpu, void *mask) { ((ULONG *)mask)[0] = 1UL << cpu; }
 static void Reschedule(void) { ++rescheduled; }
 /* Signal's own request to preempt for a higher priority (signal.c, above the
@@ -77,16 +77,27 @@ static int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async, int narg
 {
     (void)kb;
     assert(async == 1 && nargs == 3 && !queued && disables);
-    assert(((ULONG *)cpu_mask)[0] == 2UL || ((ULONG *)cpu_mask)[0] == 4UL);
+    unsigned long target=((ULONG *)cpu_mask)[0];
+    assert(target && target<256 && !(target & (target-1)));
     queued_hook = *hook;
     memcpy(queued_args.ih_Args, args, sizeof(queued_args.ih_Args));
-    queued_cpu = ((ULONG *)cpu_mask)[0] == 2UL ? 1 : 2;
+    queued_cpu = __builtin_ctzl(target);
     ++queued;
     return 1;
 }
 
 void Exec_Signal(struct Task *task, ULONG signalSet, struct ExecBase *SysBase);
 #define Signal(task, set) Exec_Signal((task), (set), SysBase)
+
+#ifndef GENERIC_HOST
+#define TASKAFFINITY_ANY ((uintptr_t)-1)
+#define TASKAFFINITY_ALL_BUT_SELF ((uintptr_t)-2)
+static uint32_t idle;
+static uint32_t AROSAppleSMPOnlineMask(void) { return 0xffU & ~stopped; }
+static int AROSCPUIdle(unsigned cpu) { return !!(idle & (1U<<cpu)); }
+@ROUTE@
+#define EXEC_WAKE_ROUTE(first,iet) api_wake_route(first,(iet)->iet_CpuAffinity,(iet)->iet_CpuNumber)
+#endif
 
 @CALLBACK@
 @SIGNAL@
@@ -121,7 +132,8 @@ int main(void)
 {
     struct ExecBase sys = { EXECF_CPUAffinity };
     /* The target runs, or may run, on CPU 1 only; the sender is on CPU 0. */
-    struct IntETask et = { 1, (void *)2, 0 };
+    uint32_t affinity=2;
+    struct IntETask et = { 1, &affinity, 0 };
     struct Task task = { .tc_UnionETask.tc_ETask = &et, .tc_Node = { 0 } };
     const ULONG mask = 1UL << 7, other = 1UL << 9;
 
@@ -209,12 +221,84 @@ int main(void)
 
     /* The first CPU that may run the task has halted: the next one is asked. */
     stopped = 1U << 1;
-    et.iet_CpuAffinity = (void *)6;
+    affinity=6;
     reset(&task, TS_WAIT, 0, mask, 0);
     Exec_Signal(&task, mask, &sys);
     assert(queued == 1 && queued_cpu == 2 && !disables);
     drain();
     assert(task.tc_State == TS_READY && resched_task == 1);
+
+#ifdef EXEC_WAKE_ROUTE
+    /* Repeated off-affinity signals from E0 to an ordinary waiter on P4..7. */
+    struct AROSAppleWakeRoute *r=&AROSAppleWakeRouteControl;
+    stopped=0;
+    affinity=0xf0;
+    idle=0xe0;
+    et.iet_CpuNumber=6;
+    for (unsigned mode=0;mode<4;mode++) {
+        r->policy=mode;
+        reset(&task, TS_WAIT, 0, mask, 0);
+        Exec_Signal(&task,mask,&sys);
+        assert(queued==1 && !disables);
+        if (mode==AROS_ROUTE_OFF) assert(queued_cpu==4 && !r->first[4]);
+        if (mode==AROS_ROUTE_OBSERVE) assert(queued_cpu==4 && r->busy_to_idle==1);
+        if (mode==AROS_ROUTE_IDLE) assert(queued_cpu==6 && r->chosen[6]==1);
+        if (mode==AROS_ROUTE_SPREAD) assert(queued_cpu>=5 && queued_cpu<=7);
+        drain();
+        assert(task.tc_State==TS_READY && resched_task==1 && task.tc_SigRecvd==mask);
+    }
+
+    /* When every P core is busy, idle mode preserves the baseline. */
+    idle=0;
+    r->policy=AROS_ROUTE_IDLE;
+    reset(&task, TS_WAIT, 0, mask, 0);
+    Exec_Signal(&task,mask,&sys);
+    assert(queued_cpu==4 && r->no_idle==1);
+    drain();
+
+    /* The previous CPU is outside affinity, and another core halted. */
+    idle=0xff; stopped=0x10; et.iet_CpuNumber=2;
+    reset(&task, TS_WAIT, 0, mask, 0);
+    Exec_Signal(&task,mask,&sys);
+    assert(queued_cpu==5 && r->chosen[2]==0 && r->chosen[4]==2);
+    drain();
+    /* A sole eligible core is never bypassed. */
+    affinity=0x80;
+    reset(&task, TS_WAIT, 0, mask, 0);
+    Exec_Signal(&task,mask,&sys);
+    assert(queued_cpu==7 && r->single==1);
+    drain();
+
+    /* Four hundred independent waits with all P cores busy. */
+    stopped=0;idle=0;affinity=0xf0;
+    r->policy=AROS_ROUTE_SPREAD;
+    unsigned hits[8]={0};
+    uint32_t unrelated=0x06;
+    for (int i=0;i<400;++i) {
+        reset(&task, TS_WAIT, 0, mask, 0);
+        Exec_Signal(&task,mask,&sys);
+        assert(queued==1 && queued_cpu>=4 && queued_cpu<8);
+        hits[queued_cpu]++;
+        (void)api_wake_route(1,&unrelated,1);
+        drain();
+        assert(task.tc_State==TS_READY && resched_task==1);
+    }
+    for (int i=4;i<8;i++) assert(hits[i]==100);
+    uint64_t before=r->first[4];
+    /* A remote exception on a waiter still uses the original path. */
+    idle=0x80;
+    reset(&task, TS_WAIT, 0, mask, mask);
+    Exec_Signal(&task,mask,&sys);
+    assert(queued_cpu==4 && r->first[4]==before);
+    drain();
+    /* A running task in the Wait handshake still belongs to CPU 6. */
+    et.iet_CpuNumber=6;
+    reset(&task, TS_RUN, 0, mask, 0);
+    et.iet_WaitArmed=1;
+    Exec_Signal(&task,mask,&sys);
+    assert(queued==1 && queued_cpu==6 && r->first[4]==before);
+    drain();
+#endif
 
     puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, pending ordinary bits coalesced, pending exceptions forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks, a halted CPU passed over");
     return 0;

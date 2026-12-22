@@ -17,6 +17,7 @@
 #include <exec_platform.h>
 #include "../exec/smp_api.h"
 #include <proto/kernel.h>
+#include "wake_route.h"
 static void api_spin_init(spinlock_t *lock) { Kernel_49_KrnSpinInit(lock,NULL); }
 static spinlock_t *api_spin_lock(spinlock_t *lock,struct Hook *hook,ULONG mode)
 { return Kernel_52_KrnSpinLock(lock,hook,mode,NULL); }
@@ -33,7 +34,7 @@ const struct AROSAppleExecSMPAPI AROSAppleExecSMPAPI = {
  core_SysCallReschedTask,core_SysCallRemSwitch,
  core_DoCallIPI,core_CancelCallIPIs,
  core_TryClaimCallIPI,core_CommitCallIPI,core_AbortCallIPI,
- api_external_exit_fence,AROSAppleSMPOnlineMask
+ api_external_exit_fence,AROSAppleSMPOnlineMask,api_wake_route
 };
 struct AROSSMPSharedState AROSSMPState;
 uint64_t AROSAppleSMPBootTicks(void)
