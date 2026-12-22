@@ -247,7 +247,11 @@ static void StarterFunc(void)
     ObtainSemaphore(&thread_sem);
     waiter = inf->waiter;
     if (!inf->detached)
+    {
+        // finished, no longer held: a join collects the record itself
+        inf->held = 0;
         inf->finished = TRUE;
+    }
     else
         ClearThreadInfo(inf);
     ReleaseSemaphore(&thread_sem);

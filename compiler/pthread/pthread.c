@@ -2805,8 +2805,10 @@ ULONG ReapThreadLives(void)
     {
         if (life->leaked)
             continue;
-        // the semaphore is free only once task.resource has released it
-        if (AttemptSemaphore(&life->sem))
+        // the semaphore is free only once task.resource has released it.
+        // A worker that creates threads finds its own life here, and would
+        // get the semaphore it holds already.
+        if (life->sem.ss_Owner != GET_THIS_TASK && AttemptSemaphore(&life->sem))
         {
             REMOVE(&life->node);
             FreeVec(life);
@@ -2830,7 +2832,8 @@ BOOL TrackThreadLife(struct PThreadLife *life)
     };
 
     ObtainSemaphore(&life->sem);
-    if (TaskResBase && TaskResBase->lib_NegSize >= 22 * LIB_VECTSIZE &&
+    // the version, not lib_NegSize: a resource's base leaves that at 0
+    if (TaskResBase && TaskResBase->lib_Version >= 2 &&
         TaskResourceControl(&request))
         return TRUE;
     ReleaseSemaphore(&life->sem);
@@ -2868,8 +2871,12 @@ static void __attribute__((noreturn)) ExitHold(ThreadInfo *inf)
 
     while (!__pthread_exiting && waited++ < EXIT_START_TICKS)
         Delay(1);
-    while (__pthread_exiting && !__atomic_load_n(&threads_release, __ATOMIC_ACQUIRE))
-        Wait(SIGBREAKF_CTRL_C);
+    if (__pthread_exiting)
+        while (!__atomic_load_n(&threads_release, __ATOMIC_ACQUIRE))
+            Wait(SIGBREAKF_CTRL_C);
+    else
+        // nothing holds it any more: an exit that starts now waits for its end
+        __atomic_store_n(&inf->held, 0, __ATOMIC_RELEASE);
 
     longjmp(inf->jmp, 1);
 }
@@ -2972,6 +2979,32 @@ AROS_UFH3S(ULONG, ParkHandler,
     AROS_USERFUNC_EXIT
 }
 
+// Freeze a worker where it is. Call with thread_sem held.
+static void ParkWorker(ThreadInfo *inf)
+{
+    struct Task *task = inf->task;
+
+    /*
+     * The worker may be running on another CPU, where Disable() here
+     * excludes nothing. Its handler is stored first; the bit that makes
+     * Signal() raise the exception is set after it, in one step, and the
+     * exception is taken on the worker's CPU.
+     */
+    inf->parked = 0;
+    inf->parking = TRUE;
+    task->tc_ExceptCode = &AROS_ASMSYMNAME(ParkHandler);
+    task->tc_ExceptData = &inf->parked;
+    __atomic_fetch_or(&task->tc_SigExcept, SIGBREAKF_CTRL_C, __ATOMIC_SEQ_CST);
+    Signal(task, SIGBREAKF_CTRL_C);
+#ifdef __AROS__
+    // its life is never released: do not wait for it
+    if (inf->life)
+        inf->life->leaked = TRUE;
+#endif
+    // the parked task still points at this record
+    inf->task = NULL;
+}
+
 // How long program exit waits for cancelled workers to finish, in ticks
 // (TICKS_PER_SECOND = 50): long enough for a worker at a cancellation
 // point to unwind, short enough that a parked one does not hang the exit.
@@ -2981,12 +3014,34 @@ AROS_UFH3S(ULONG, ParkHandler,
 // How long it waits for finished workers' processes to be removed
 #define LIFE_WAIT_SECONDS 2
 
+// Wait for every parked task to take its exception before the segment goes:
+// a worker that was running on another core keeps executing until it is
+// dispatched again or waits. FALSE if one was not seen parked in time.
+static BOOL WaitParked(void)
+{
+    ULONG waited;
+    pthread_t i;
+
+    for (waited = 0; waited < PARK_WAIT_TICKS; waited++)
+    {
+        for (i = 1; i < threads_used; i++)
+            if (threads[i]->parking &&
+                !__atomic_load_n(&threads[i]->parked, __ATOMIC_ACQUIRE))
+                break;
+        if (i >= threads_used)
+            return TRUE;
+        Delay(1);
+    }
+
+    return FALSE;
+}
+
 void __pthread_Exit_Func(void)
 {
     pthread_t i;
     ThreadInfo *inf;
     ULONG waited = 0;
-    BOOL parked = FALSE, all_parked;
+    BOOL parked = FALSE;
 
     DB2(bug("%s()\n", __FUNCTION__));
 
@@ -3041,29 +3096,9 @@ void __pthread_Exit_Func(void)
         if (inf->task && !inf->finished
             && !__atomic_load_n(&inf->held, __ATOMIC_ACQUIRE))
         {
-            struct Task *task = inf->task;
-
-            /*
-             * The worker may be running on another CPU, where Disable()
-             * here excludes nothing. Its handler is stored first; the bit
-             * that makes Signal() raise the exception is set after it, in
-             * one step, and the exception is taken on the worker's CPU.
-             */
-            inf->parked = 0;
-            inf->parking = TRUE;
-            task->tc_ExceptCode = &AROS_ASMSYMNAME(ParkHandler);
-            task->tc_ExceptData = &inf->parked;
-            __atomic_fetch_or(&task->tc_SigExcept, SIGBREAKF_CTRL_C, __ATOMIC_SEQ_CST);
-            Signal(task, SIGBREAKF_CTRL_C);
             bug("[pthread] exit: worker %u (%s) never reached a cancellation point; parked\n",
-                (unsigned)i, task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "");
-#ifdef __AROS__
-            // its life is never released: do not wait for it
-            if (inf->life)
-                inf->life->leaked = TRUE;
-#endif
-            // the parked task still points at this record
-            inf->task = NULL;
+                (unsigned)i, inf->task->tc_Node.ln_Name ? inf->task->tc_Node.ln_Name : "");
+            ParkWorker(inf);
             parked = TRUE;
         }
         ReleaseSemaphore(&thread_sem);
@@ -3071,19 +3106,19 @@ void __pthread_Exit_Func(void)
 
     if (parked)
     {
-        // wait for every parked task to take its exception before the
-        // segment goes: a worker that was running on another core keeps
-        // executing until it is dispatched again or waits
-        for (waited = 0; waited < PARK_WAIT_TICKS; waited++)
+        if (!WaitParked())
         {
-            all_parked = TRUE;
+            // one may still run and read the stacks of the held ones: they
+            // stay, parked too
             for (i = 1; i < threads_used; i++)
-                if (threads[i]->parking &&
-                    !__atomic_load_n(&threads[i]->parked, __ATOMIC_ACQUIRE))
-                    all_parked = FALSE;
-            if (all_parked)
-                break;
-            Delay(1);
+            {
+                inf = threads[i];
+                ObtainSemaphore(&thread_sem);
+                if (inf->task && !inf->finished)
+                    ParkWorker(inf);
+                ReleaseSemaphore(&thread_sem);
+            }
+            WaitParked();
         }
 
         // A parked worker never leaves its C runtimes: as POSIX exit() ends
@@ -3115,9 +3150,22 @@ void __pthread_Exit_Func(void)
     {
         inf = threads[i];
         ObtainSemaphore(&thread_sem);
-        if (inf->task && inf->held)
+        // one that saw the release before this may have finished, and its
+        // task may be gone
+        if (inf->task && inf->held && !inf->finished)
             Signal(inf->task, SIGBREAKF_CTRL_C);
         ReleaseSemaphore(&thread_sem);
+    }
+    // they run program code to their end; one whose life is not tracked is
+    // seen here only
+    for (waited = 0, i = 1; i < threads_used; i++)
+    {
+        inf = threads[i];
+        while (inf->task && !inf->finished && waited < EXIT_WAIT_TICKS)
+        {
+            Delay(1);
+            waited++;
+        }
     }
 
 #ifdef __AROS__

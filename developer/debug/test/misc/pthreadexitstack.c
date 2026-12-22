@@ -17,6 +17,11 @@
     mutex; the program must still end without the two-second grace.
     Argument "exit": a thread calls exit(7) while main() joins the owner; the
     shell must see 7.
+    Argument "busy": the helpers compute for a minute; the program parks them
+    and ends after about two seconds.
+
+    A thread that outlives the program faults after main() is gone: check
+    C:CrashLog as well as the output and the return code.
 */
 #include <exec/memory.h>
 #include <proto/dos.h>
@@ -43,6 +48,7 @@ struct scope
 
 static BPTR out;
 static volatile int started, failed;
+static int busy_ms = BUSY_MS;
 static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t shared_cond = PTHREAD_COND_INITIALIZER;
 
@@ -62,7 +68,7 @@ static void *helper(void *arg)
     unsigned long long end;
 
     __atomic_add_fetch(&started, 1, __ATOMIC_SEQ_CST);
-    end = now_ms() + BUSY_MS;
+    end = now_ms() + busy_ms;
     do
     {
         APTR churn = AllocMem(STACK, MEMF_ANY);
@@ -147,6 +153,8 @@ int main(int argc, char **argv)
             pthread_create(&t, NULL, waiter, NULL);
         want += 8;
     }
+    if (argc > 1 && !strcmp(argv[1], "busy"))
+        busy_ms = 60000;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, STACK);
     if (pthread_create(&t, &attr, owner, join))
