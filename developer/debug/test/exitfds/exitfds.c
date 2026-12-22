@@ -32,12 +32,20 @@
       task (egl.library) and stays loaded. The next process started
       must still get the lock.
 
+    - thread-*: two workers wait on a condition, where the program's exit
+      can end them, and the program has loaded a shared library linked
+      with a pthread of its own (mesa, egl.library), whose initialisation
+      set how the threads of the process end. No task of the child may
+      remain. In thread-end main() returns, in thread-exit a worker calls
+      exit().
+
     Each case prints "[XFD] PASS name" or "[XFD] FAIL name: why"; the last
     line is "[XFD] result=PASS|FAIL pass=N fail=N". The PTY cases need
     L:pty-handler and DEVS:DOSDrivers/PTY mounted, the others PIPE:.
 */
 
 #include <proto/exec.h>
+#include <libraries/stdc.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -280,6 +288,60 @@ static int child(const char *kind, const char *how, const char *tag)
     return 0;
 }
 
+/* --- thread-* --- */
+
+static pthread_mutex_t idle_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t idle_cond = PTHREAD_COND_INITIALIZER;
+static volatile int idle_workers, idle_exit;
+
+static void *idler(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&idle_lock);
+    idle_workers++;
+    while (!idle_exit)
+        pthread_cond_wait(&idle_cond, &idle_lock);
+    idle_exit = 0;
+    pthread_mutex_unlock(&idle_lock);
+    exit(0);
+}
+
+/* The library's function knows none of the program's threads. */
+static void not_mine(int returncode)
+{
+    (void)returncode;
+}
+
+/* idle <how> <name>: end with two idle workers called name */
+static int idle(const char *how, const char *name)
+{
+    pthread_t t[2];
+    int i;
+
+    for (i = 0; i < 2; i++)
+    {
+        if (pthread_create(&t[i], NULL, idler, NULL))
+        {
+            printf("[XFD] idle: pthread_create failed\n");
+            return 1;
+        }
+        pthread_setname_np(t[i], name);
+    }
+    while (idle_workers < 2)
+        sleep_ms(10);
+    __stdc_set_taskexit(not_mine);
+    sleep_ms(200);
+    if (strcmp(how, "exit"))
+        return 0;
+    pthread_mutex_lock(&idle_lock);
+    idle_exit = 1;
+    pthread_cond_signal(&idle_cond);
+    pthread_mutex_unlock(&idle_lock);
+    sleep_ms(5000);
+    printf("[XFD] idle: exit() in a worker did not end the program\n");
+    return 1;
+}
+
 /* take <file>: the next process; exits 0 if it gets the record lock on
    bytes 0-9 of file, 3 if another process holds it */
 static int take(const char *file)
@@ -327,6 +389,8 @@ static int observer(const char *file)
     char buf[8], text[64];
     ssize_t n;
 
+    /* the write must fail, not end this program */
+    signal(SIGPIPE, SIG_IGN);
     n = read(0, buf, 1);
     if (n != 1 || buf[0] != 'x')
     {
@@ -470,6 +534,27 @@ static void case_pty(const char *how)
         PASS(name);
 }
 
+static void case_thread(const char *how)
+{
+    char name[32], task[32];
+    char *argv[] = { self, "idle", (char *)how, task, NULL };
+    int code = 0, err;
+    struct Task *left;
+
+    snprintf(name, sizeof(name), "thread-%s", how);
+    snprintf(task, sizeof(task), "xfd%d-%s", (int)getpid(), how);
+    if ((err = run_argv(argv, &code)) || code)
+    {
+        FAIL(name, "child: %s (exit %d)", err ? strerror(err) : "failed", code);
+        return;
+    }
+    left = FindTask((CONST_STRPTR)task);
+    if (left)
+        FAIL(name, "a worker of the ended program remains: task %p", left);
+    else
+        PASS(name);
+}
+
 int main(int argc, char **argv)
 {
     self = argv[0];
@@ -484,6 +569,8 @@ int main(int argc, char **argv)
         return observer(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "take"))
         return take(argv[2]);
+    if (argc == 4 && !strcmp(argv[1], "idle"))
+        return idle(argv[2], argv[3]);
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     case_pipe("read");
@@ -496,6 +583,8 @@ int main(int argc, char **argv)
     case_lock("held");
     case_pty("read");
     case_pty("fread");
+    case_thread("end");
+    case_thread("exit");
     printf("[XFD] result=%s pass=%d fail=%d\n", failed ? "FAIL" : "PASS", passed, failed);
     return failed ? 5 : 0;
 }

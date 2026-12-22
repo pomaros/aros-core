@@ -320,9 +320,14 @@
         APTR process = __stdc_sigprocess(&provider);
 
         if (process)
+        {
             /* The process ends through the program's task, which runs the
-               exit functions (normal) on its own stack. */
+               exit functions (normal) on its own stack. This thread ends
+               as every other one of the process does. */
             provider->sp_Exit(process, normal, retcode);
+            if (provider->sp_Version >= 2)
+                provider->sp_Deliver(process);
+        }
         else
         {
             struct Task *me = FindTask(NULL);
@@ -363,8 +368,9 @@
         program, such as a thread.
 
     INPUTS
-        taskexit - Called with the exit code in such a task; it must not
-                   return. NULL leaves such a task waiting forever.
+        taskexit - Called with the exit code in such a task; it ends the
+                   task. NULL, or a function that returns, leaves such a
+                   task waiting forever.
 
     RESULT
         -
@@ -372,6 +378,13 @@
     NOTES
         This function is private and meant for threading libraries; the
         pthread link library sets a function that calls pthread_exit().
+
+        In a program that uses posixc.library, a thread that calls this
+        sets how it ends itself, and nothing else. A threading library
+        calls it in each thread it starts: a shared library linked with a
+        threading library of its own then changes nothing for the
+        program's threads, nor the program for those of the library. The
+        program's task sets it for the threads that did not.
 
         exit() cannot run the program's exit code in such a task: that code
         has to run on the stack of the program's task. Before taskexit is
@@ -391,14 +404,13 @@
     struct StdCIntBase *StdCBase =
         (struct StdCIntBase *)__aros_getbase_StdCBase();
 
-    StdCBase->taskexit = taskexit;
+    const struct CRTSignalProvider *provider;
+    APTR process = __stdc_sigprocess(&provider);
 
     /* The process's threads end the same way when a signal ends it. */
-    {
-        const struct CRTSignalProvider *provider;
-        APTR process = __stdc_sigprocess(&provider);
-
-        if (process)
-            provider->sp_SetThreadExit(process, taskexit);
-    }
+    if (process)
+        provider->sp_SetThreadExit(process, taskexit);
+    /* the base is shared: with a process, a thread leaves it alone */
+    if (!process || !StdCBase->startup_task || FindTask(NULL) == StdCBase->startup_task)
+        StdCBase->taskexit = taskexit;
 }

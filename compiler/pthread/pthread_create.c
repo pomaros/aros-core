@@ -34,6 +34,7 @@
 
 #if defined(__AROS__)
 #include <aros/config.h>
+#include <libraries/stdc.h>
 #else
 #define _pthread_free_affinity(mask)
 #endif
@@ -111,6 +112,9 @@ static void StarterFunc(void)
             ReleaseSemaphore(&thread_sem);
             return;
         }
+        // the program's end, or exit() called here, ends this thread
+        // through this copy of the library
+        __stdc_set_taskexit(__pthread_TaskExit);
     }
 
 #endif

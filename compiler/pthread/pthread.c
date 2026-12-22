@@ -97,6 +97,10 @@ TLSKey tlskeys[PTHREAD_KEYS_MAX];
 struct SignalSemaphore tls_sem;
 // set once the program exits: remaining threads end without TLS destructors
 volatile BOOL __pthread_exiting;
+#ifdef __AROS__
+// Set when the program's exit parks the workers it could not end
+static BOOL threads_stopped;
+#endif
 
 #if defined(__AROS__)
 // Tasks that are not pthreads keep their thread-specific values in a task
@@ -2832,12 +2836,18 @@ BOOL TrackThreadLife(struct PThreadLife *life)
 
 // exit(), abort() or an unhandled signal in a thread: the program's exit code
 // has to run in the program's task (stdc.library asks it to break), so only
-// this thread ends
-static void __pthread_TaskExit(int returncode)
+// this thread ends. Each thread sets it for itself (StarterFunc): a shared
+// library linked with pthread has its own copy of all this, which knows
+// nothing of the program's threads. It returns once the program's exit parks
+// the survivors: no thread is to run program code any more.
+void __pthread_TaskExit(int returncode)
 {
-    pthread_t thread = GetThreadId(GET_THIS_TASK);
+    pthread_t thread;
 
     (void)returncode;
+    if (__atomic_load_n(&threads_stopped, __ATOMIC_ACQUIRE))
+        return;
+    thread = GetThreadId(GET_THIS_TASK);
     if (thread != 0 && thread < PTHREAD_THREADS_MAX)
         pthread_exit(PTHREAD_CANCELED);
 }
@@ -2851,6 +2861,7 @@ int __pthread_Init_Func(void)
     InitSemaphore(&tls_sem);
 #ifdef __AROS__
     NEWLIST((struct List *)&thread_lives);
+    threads_stopped = FALSE;
     if (!tlstaskres)
         tlstaskres = OpenResource("task.resource");
 #endif
@@ -2877,9 +2888,6 @@ int __pthread_Init_Func(void)
     inf->task = GET_THIS_TASK;
 
     NEWLIST((struct List *)&inf->cleanup);
-#ifdef __AROS__
-    __stdc_set_taskexit(__pthread_TaskExit);
-#endif
     return TRUE;
 }
 
@@ -2962,7 +2970,7 @@ void __pthread_Exit_Func(void)
     // Until here a worker that the end of the program stops at a delivery
     // point of the C library (__stdc_program_end() told its process) ends
     // through pthread_exit(); from here no thread is to run program code.
-    __stdc_set_taskexit(NULL);
+    __atomic_store_n(&threads_stopped, TRUE, __ATOMIC_RELEASE);
 #endif
 
     // park the survivors: their tasks, stacks and records are leaked on purpose

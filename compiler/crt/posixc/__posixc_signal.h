@@ -38,6 +38,7 @@ struct __posixc_sigthread
     UQUAD pending;                  /* signals sent to this thread (raise()) */
     ULONG seen;                     /* the process's post count last taken */
     BOOL foreign;                   /* took a break that is no POSIX signal */
+    void (*threadexit)(int);        /* how this thread ends, if it said so */
 };
 
 /* Open and close hooks of a posixc base (after its descriptor namespace). */

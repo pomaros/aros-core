@@ -184,6 +184,10 @@ extern struct SignalSemaphore thread_sem;
 extern TLSKey tlskeys[PTHREAD_KEYS_MAX];
 extern struct SignalSemaphore tls_sem;
 extern volatile BOOL __pthread_exiting;
+#ifdef __AROS__
+// how a worker ends outside its start function (__stdc_set_taskexit())
+void __pthread_TaskExit(int returncode);
+#endif
 
 /* .c */
 extern int SemaphoreIsInvalid(struct SignalSemaphore *sem);

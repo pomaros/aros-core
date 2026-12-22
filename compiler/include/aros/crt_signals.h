@@ -80,8 +80,11 @@ struct CRTSignalProvider
        the task that started it. Returns; the caller then ends its task. */
     void (*sp_Exit)(APTR process, int normal, int code);
 
-    /* How a thread that is not the one that started the program ends:
-       the threading library's function, which does not return, or NULL. */
+    /* How a thread that is not the one that started the program ends: the
+       threading library's function, which ends the calling thread and
+       returns only when it cannot, or NULL. Called by such a thread it is
+       about that thread alone, and comes before what the program's task
+       set for the threads that set none. */
     void (*sp_SetThreadExit)(APTR process, void (*threadexit)(int code));
 
     /* The task that started the program has run its exit functions: the

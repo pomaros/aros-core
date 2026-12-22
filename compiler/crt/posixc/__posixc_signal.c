@@ -419,9 +419,13 @@ static void leave(struct __posixc_sigproc *proc, struct __posixc_sigthread *thr)
         }
         __stdc_jmp2exit(proc->exitnormal, proc->exitcode);
     }
-    /* Another thread: the threading library ends it, which closes its
-       runtime. A task without one stops here, in library code. */
-    threadexit = proc->threadexit;
+    /* Another thread: the threading library that started it ends it, which
+       closes its runtime. Each copy of that library knows only its own
+       threads, and a shared library the program loads (OpenGL) may bring
+       one: the thread's own function comes before the process's. A task
+       without one, or whose function returns, stops here, in library
+       code. */
+    threadexit = thr->threadexit ? thr->threadexit : proc->threadexit;
     if (threadexit)
         threadexit(RETURN_FAIL);
     for (;;)
@@ -894,6 +898,12 @@ static void provider_threadexit(APTR process, void (*threadexit)(int))
 {
     struct __posixc_sigthread *thr = process;
 
+    /* Said by a thread, it is about that thread only. */
+    if (thr->task != thr->proc->main)
+    {
+        thr->threadexit = threadexit;
+        return;
+    }
     ObtainSemaphore(&thr->proc->lock);
     thr->proc->threadexit = threadexit;
     ReleaseSemaphore(&thr->proc->lock);
