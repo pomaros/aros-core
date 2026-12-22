@@ -27,7 +27,10 @@
 #include "../exec/tls.h"
 #include "smp.h"
 struct AROSAppleRXBatch AROSAppleRXBatchControl = {
-    .version = AROS_RX_BATCH_VERSION, .size = sizeof(struct AROSAppleRXBatch)
+    .version = AROS_RX_BATCH_VERSION, .size = sizeof(struct AROSAppleRXBatch),
+    /* Groups of sixteen pages, leaf invalidation, a pause between groups:
+     * loading a large program no longer stops the other CPUs page by page. */
+    .policy = AROS_RX_GROUP | AROS_RX_LEAF | AROS_RX_GAP
 };
 #endif
 

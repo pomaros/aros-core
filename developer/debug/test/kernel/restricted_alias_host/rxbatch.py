@@ -112,7 +112,7 @@ static void reset(unsigned mode) {
     control.ranges=control.pages=control.rendezvous=control.failures=control.elapsed_us=0;
 }
 int main(void) {
-    assert(!control.policy);
+    assert(control.policy==AROS_RX_MASK);
     for(unsigned mode=0;mode<8;++mode) {
         if(mode==4 || mode==6)continue;
         reset(mode);
