@@ -38,7 +38,8 @@ struct reclock_file;
 struct MinNode { struct MinNode *succ, *pred; };
 struct SignalSemaphore { pthread_mutex_t lock; };
 struct Library { int unused; };
-struct PosixCIntBase { int unused; };
+typedef unsigned long ULONG;
+struct PosixCIntBase { struct _fcb *fcb_holds[8]; ULONG fcb_holds_count; };
 struct __fd_namespace { struct Library *registry; };
 static struct __fd_namespace namespace_boundary;
 static struct __fd_namespace *__fd_space(struct PosixCIntBase *base) {
@@ -72,7 +73,7 @@ static fdesc *table[SLOTS];
 #define FD_SLOTS(b) SLOTS
 static struct SignalSemaphore table_guard, reclock_sem;
 static _Thread_local int table_depth;
-static struct PosixCIntBase base;
+static _Thread_local struct PosixCIntBase base;
 static struct PosixCIntBase *__cwd_runtime_base(void) { return &base; }
 #define FD_LOCK(b) do { (void)(b); __fdesc_lock(); } while (0)
 #define FD_UNLOCK(b) do { (void)(b); __fdesc_unlock(); } while (0)
@@ -125,6 +126,17 @@ fcb *__holdfcb(int fd,int *error);
 void __releasefcb(fcb *file);
 /* HOLD_FILE */
 static void __flock_release(fcb *file) { assert(!file->flock_file); }
+static void record_hold(struct PosixCIntBase *b, fcb *file) {
+    assert(b->fcb_holds_count<8);b->fcb_holds[b->fcb_holds_count++]=file;
+}
+static int AttemptSemaphore(struct SignalSemaphore *s) {
+    if(pthread_mutex_trylock(&s->lock))return 0;
+    if(metadata_original && s==&metadata_original->io_lock)metadata_file_depth++;
+    return 1;
+}
+static void end_open(BPTR h) { (void)h;abort(); }
+#define __posixc_sig_raise(sig) abort()
+#define __posixc_dir_release(dir) assert(dir)
 /* RELEASE_FILE */
 static atomic_int foreign_calls;
 static SIPTR __fdhook(int fd,int operation,IPTR a,IPTR b,IPTR c,LONG *error) {

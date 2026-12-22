@@ -51,7 +51,10 @@ struct Task { struct Node tc_Node; ULONG id; };
 struct Process { struct Task task; BPTR pr_CLI; };
 struct Library { int alive; };
 struct __fd_namespace;
+typedef int64_t QUAD;
 struct PosixCIntBase {
+    void *fcb_holds,*upathbuf;
+    unsigned fcb_holds_count,fcb_holds_size,upath_size;
     int flags;
     struct PosixCIntBase *fd_owner;
     struct __fd_namespace *fd_namespace;
@@ -134,6 +137,9 @@ static void __releasefcb(fcb *file) {
 }
 /* DISPOSE */
 /* CAPTURE_SPACE */
+void __posixc_mman_release_namespace(struct __fd_namespace *s) { assert(s); }
+static void __posixc_children_release_namespace(struct __fd_namespace *s) { assert(s); }
+static void __posixc_sig_release_namespace(struct __fd_namespace *s) { assert(s); }
 /* DROP_SPACE */
 /* Model the admission token boundary with an owned namespace, never a base. */
 static struct __fd_namespace *__cwd_admission_namespace(BOOL *pending) {

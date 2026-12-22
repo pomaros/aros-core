@@ -16,7 +16,7 @@ typedef struct { int fdflags; fcb *fcb; } fdesc;
 #define O_RDONLY 1
 #define O_WRONLY 2
 #define POSIXC_PIPE_NAME_SIZE 64
-static int allocations, handles, reservations, alloc_calls, open_calls, slot_calls;
+static int locked, allocations, handles, reservations, alloc_calls, open_calls, slot_calls;
 static int fail_alloc, fail_open, fail_slot, dos_error;
 static fdesc *published[2];
 static void *AllocVec(size_t size, int flags)
@@ -53,8 +53,16 @@ static void __setfdesc(int fd, fdesc *p)
 {
     assert(fd >= 0 && fd < 2);
     if (!p) { assert(reservations); reservations--; errno = EIO; }
-    else { assert(!published[fd]); published[fd] = p; }
+    else { assert(locked && !published[fd]); published[fd] = p; }
 }
+#define O_CLOEXEC 4
+#define O_NONBLOCK 8
+#define FD_CLOEXEC 1
+#define TRUE 1
+
+static void __fdesc_lock(void) { assert(!locked); locked = 1; }
+static void __fdesc_unlock(void) { assert(locked && published[0] && published[1]); locked = 0; }
+static int __fcb_set_pipe_nonblock(fcb *f, int on) { return f->handle && on; }
 #include "pipe-production.c"
 static void reset(void)
 {

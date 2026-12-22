@@ -100,6 +100,22 @@ static QUAD __dos64_write(fcb *f, const void *buffer, QUAD count)
     __fcb_unlock(f);
     return result;
 }
+/* The ordinary fixture models a handler without position packets. Also
+ * exercise successful and failed direct transfers without touching the
+ * shared seek position. */
+typedef void *APTR;
+#define FALSE 0
+#define TRUE 1
+static int packets;
+static QUAD __dos64_transfer_at(fcb *f, APTR buffer, QUAD count, QUAD pos, int writing)
+{
+    if (!packets) return -2;
+    assert(f == &file && pos == 8 && count == 8);
+    if (packets < 0) { ioerror = EIO; return -1; }
+    if (writing) memcpy(storage+pos, buffer, count);
+    else memcpy(buffer, storage+pos, count);
+    return count;
+}
 #include "production-pread.c"
 #include "production-pwrite.c"
 static void reset(void)
@@ -154,6 +170,16 @@ int main(void)
     assert(!pthread_mutex_init(&file.lock, &attr));
     pthread_mutexattr_destroy(&attr);
     unsigned char bytes[8];
+    reset(); packets = 1;
+    memset(bytes, 77, sizeof(bytes));
+    assert(aros_test_pwrite64(7, bytes, 8, 8) == 8);
+    memset(bytes, 0, sizeof(bytes));
+    assert(aros_test_pread64(8, bytes, 8, 8) == 8 && bytes[0] == 77 && bytes[7] == 77);
+    packets = -1;
+    assert(aros_test_pread64(7, bytes, 8, 8) == -1 && errno == EIO);
+    assert(aros_test_pwrite64(7, bytes, 8, 8) == -1 && errno == EIO);
+    assert(!seeks && file.position == original);
+    packets = 0;
     reset(); assert(aros_test_pread64(-1, bytes, 8, 0) == -1 && errno == EBADF);
     assert(aros_test_pread64(7, bytes, 8, -1) == -1 && errno == EINVAL);
     assert(aros_test_pread64(7, NULL, 8, 0) == -1 && errno == EFAULT);

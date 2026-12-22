@@ -60,7 +60,7 @@ parts = {
     'FCB_UNLOCK': block(header, 'static inline void __fcb_unlock('),
     'FCB_RETAIN': block(header, 'static inline BOOL __fcb_retain('),
     'HOLD_FILE': block(source, 'fcb *__holdfcb('),
-    'RELEASE_FILE': block(source, 'void __releasefcb('),
+    'RELEASE_FILE': block(source, 'void __releasefcb(') + block(source, 'fcb *__fcb_hold(') + block(source, 'void __fcb_put('),
     'RELEASE_RECORD': block(reclock, 'void __posixc_reclock_release_file('),
     'READ': syscall('read', 'static ssize_t ar_read(int fd,void *buf,size_t count)'),
     'WRITE': syscall('write', 'static ssize_t ar_write(int fd,const void *buf,size_t count)'),
@@ -99,7 +99,7 @@ controls = {
 }
 controls.update({
     'metadata-unretained': (parts['FSTAT'], parts['FSTAT'].replace(
-        '__holdfcb(fd, &admission_error)',
+        '__fcb_hold(fd, &admission_error)',
         '(admission_error=0,__getfdesc(fd)?__getfdesc(fd)->fcb:NULL)'),
         'metadata operation owns the admitted file'),
     'metadata-error-overwritten': ('    errno = saved_errno;', '    (void)saved_errno;',
@@ -108,7 +108,7 @@ controls.update({
         '    __fcb_unlock(file);', '    /* retained metadata lock */'),
         'Assertion failed: (isfile && !metadata_file_depth)'),
     'seek-unretained': (parts['LSEEK'], parts['LSEEK'].replace(
-        '__holdfcb(fd, &admission_error)',
+        '__fcb_hold(fd, &admission_error)',
         '(admission_error=0,__getfdesc(fd)?__getfdesc(fd)->fcb:NULL)'),
         'metadata operation owns the admitted file'),
     'seek-position-unlocked': (parts['LSEEK'], parts['LSEEK'].replace(
@@ -121,7 +121,7 @@ controls.update({
     'fdatasync-error-lost': ('return ar_fsync(fd);', '(void)ar_fsync(fd); return 0;',
                              'fdatasync reports flush failure'),
     'sync-release-lost': (parts['FSYNC'], parts['FSYNC'].replace(
-        '    __releasefcb(file);', '    /* lost sync reference */'),
+        '    __fcb_put(file);', '    /* lost sync reference */'),
         'Assertion failed: (atomic_load(&handle_closes[11])==1 && atomic_load(&block_frees)==1)'),
 })
 controls.update({
@@ -129,7 +129,7 @@ controls.update({
         '!(file->flags & (O_WRONLY | O_RDWR))',
         'read-only resize refused before native I/O'),
     'resize-unretained': (parts['RESIZE'], parts['RESIZE'].replace(
-        '__holdfcb(fd, &admission_error)',
+        '__fcb_hold(fd, &admission_error)',
         '(admission_error=0,__getfdesc(fd)?__getfdesc(fd)->fcb:NULL)'),
         'metadata operation owns the admitted file'),
     'resize-zero-write-ignored': ('written = FWrite(file->handle, zeros, 1, count);',
