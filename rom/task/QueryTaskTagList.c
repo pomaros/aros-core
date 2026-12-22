@@ -145,7 +145,8 @@
         case(TaskTag_CPUNumber):
             {
 #if defined(__AROSEXEC_SMP__)
-            *((IPTR *)Tag->ti_Data) = task_et->iet_CpuNumber;
+            /* A task that is being created or removed may have no ETask */
+            *((IPTR *)Tag->ti_Data) = task_et ? task_et->iet_CpuNumber : 0;
 #else
             *((IPTR *)Tag->ti_Data) = 0;
 #endif
@@ -155,7 +156,7 @@
             {
 #if defined(__AROSEXEC_SMP__)
                 int i, count = KrnGetCPUCount();
-                for (i = 0; i < count; i ++)
+                for (i = 0; task_et && i < count; i ++)
                 {
                     if (KrnCPUInMask(i, task_et->iet_CpuAffinity))
                         KrnGetCPUMask(i, (void *)Tag->ti_Data);
@@ -261,7 +262,7 @@
         case(TaskTag_REG_SP):
             {
                 IPTR *storeval = (IPTR *)Tag->ti_Data;
-                if (storeval)
+                if (storeval && GetETask(task))
                 {
                     struct ExceptionContext *regs = (struct ExceptionContext *)GetETask(task)->et_RegFrame;
 #if defined(__mc68000__) 
