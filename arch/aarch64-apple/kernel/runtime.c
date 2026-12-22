@@ -280,13 +280,15 @@ extern int AROSAppleKernelTaskCrash(struct AROSAppleRuntimeFrame *frame);
 extern void AROSAppleKernelCrashHaltDetails(
     const struct AROSAppleRuntimeFrame *frame);
 
-static const char *current_task_name(void)
+extern void AROSAppleReadTaskName(const char *name, char *out, uint32_t capacity);
+
+/* An idle CPU's last task may have ended and its memory be in use again, so
+ * the name is read only where it is mapped. */
+static void current_task_name(char *out, uint32_t capacity)
 {
     struct Task *task = SysBase != NULL ? GET_THIS_TASK : NULL;
 
-    if (task == NULL || task->tc_Node.ln_Name == NULL)
-        return "-";
-    return task->tc_Node.ln_Name;
+    AROSAppleReadTaskName(task != NULL ? task->tc_Node.ln_Name : NULL, out, capacity);
 }
 
 /*
@@ -295,7 +297,13 @@ static const char *current_task_name(void)
  * desktop drew, so a crash that nothing can recover from is read as a
  * crash and not as a frozen screen. Every general register is listed; the
  * two-line report of the proofs stays for the evidence channel readers.
+ *
+ * A fault in the report itself comes back here. It gets the two lines and
+ * nothing else, so that it ends there: reported in full it faults again,
+ * without end, and the first exception, the one that matters, scrolls off
+ * the panel.
  */
+#define RUNTIME_REPORT_CPUS 32
 void AROSAppleRuntimeHaltReport(const struct AROSAppleRuntimeFrame *frame);
 #if defined(__AROSEXEC_SMP__)
 void AROSAppleSMPWithdrawSelf(void);
@@ -309,8 +317,18 @@ __attribute__((noinline)) void AROSAppleRuntimeHaltReport(
         "sync EL0", "IRQ EL0", "FIQ EL0", "SError EL0",
         "sync EL0/32", "IRQ EL0/32", "FIQ EL0/32", "SError EL0/32"
     };
-    unsigned index;
+    static volatile unsigned char reporting[RUNTIME_REPORT_CPUS];
+    unsigned index, cpu = 0;
+    char name[64];
 
+#if defined(__AROSEXEC_SMP__)
+    cpu = AROSCPUCurrentIndex() % RUNTIME_REPORT_CPUS;
+#endif
+    if (reporting[cpu]) {
+        runtime_exception_report(frame, "[KI] fault in the halt report");
+        return;
+    }
+    reporting[cpu] = 1;
 #if defined(__AROSEXEC_SMP__)
     AROSAppleSMPWithdrawSelf();
 #endif
@@ -318,7 +336,8 @@ __attribute__((noinline)) void AROSAppleRuntimeHaltReport(
     runtime_exception_report(frame, "[KI] runtime halt");
     halt_puts("\n[KI] UNHANDLED EXCEPTION, this CPU halts\n");
     halt_puts("[KI] task=");
-    halt_puts(current_task_name());
+    current_task_name(name, sizeof(name));
+    halt_puts(name);
     halt_puts(" vector=");
     halt_puts(frame->vector < 16 ? vector_names[frame->vector] : "?");
     halt_puts(" ec=");
@@ -348,6 +367,7 @@ __attribute__((noinline)) void AROSAppleRuntimeHaltReport(
     /* The decoded fault, module+offset+symbol, backtrace and crash-log
      * entry (task_crash.c), unless the task route printed them already. */
     AROSAppleKernelCrashHaltDetails(frame);
+    reporting[cpu] = 0;
 }
 
 /*
