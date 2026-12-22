@@ -83,7 +83,7 @@
     inf->cancelstate = PTHREAD_CANCEL_DISABLE;
 
     // execute the clean-up handlers
-    while ((handler = (CleanupHandler *)RemTail((struct List *)&inf->cleanup)))
+    while ((handler = PopCleanup()))
         if (handler->routine)
             handler->routine(handler->arg);
 
