@@ -1971,6 +1971,10 @@ AROS_UFH2(struct InputEvent *, IntuiInputHandler,
 
     CloseOrphanMenuWindows(iihdata, IntuitionBase);
 
+    /* Windows of tasks that ended without closing them */
+
+    CloseOrphanWindows(IntuitionBase);
+
     /* Now handle the input events */
 
     ie = &stackie;

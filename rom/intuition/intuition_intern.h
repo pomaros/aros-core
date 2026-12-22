@@ -693,6 +693,8 @@ struct IntIntuitionBase
 #if defined(__AROSEXEC_SMP__)
     void *                       ExecLockBase;
 #endif
+    struct Hook                  TaskExitHook; /* task.resource: windows of a task that ends */
+    ULONG                        OrphanWindows; /* some window has SPFLAG_ORPHAN */
     struct SignalSemaphore      *GfxFontSem;    /* graphics.library/TextFonts, found on first use (misc.c, all builds) */
 };
 
@@ -1037,6 +1039,7 @@ struct IntWindow
     ULONG                   reserved1;
 #endif
     ULONG                   specialflags;
+    struct Task            *portowner; /* task UserPort signals; compared, never read */
 
 #ifdef SKINS
     struct Region          *transpregion;
@@ -1106,6 +1109,7 @@ _Static_assert(__builtin_offsetof(struct IntWindow, window) == 0,
 #define SPFLAG_IAMDEAD      	128
 #define SPFLAG_CLOSING      	256 //used with iamdead
 #define SPFLAG_WANTBUFFER   	512
+#define SPFLAG_ORPHAN       	1024 /* its task has ended; the input handler closes it */
 
 #define HELPF_ISHELPGROUP   	1
 #define HELPF_GADGETHELP    	2

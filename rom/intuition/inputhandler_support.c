@@ -16,6 +16,8 @@
 #include <proto/graphics.h>
 #include <proto/utility.h>
 #include <proto/keymap.h>
+#include <proto/task.h>
+#include <resources/task.h>
 #include <exec/memory.h>
 #include <exec/alerts.h>
 #include <exec/interrupts.h>
@@ -1923,6 +1925,95 @@ void CloseOrphanMenuWindows(struct IIHData *iihdata, struct IntuitionBase *Intui
         ModifyIDCMP(orphans[i], 0);
         CloseWindow(orphans[i]);
     }
+}
+
+/*
+ * A task can end with windows still open: a program that is interrupted, or
+ * calls exit() from a signal handler. Their UserPort then signals a task that
+ * is gone, and the next click made input.device read freed memory and stop,
+ * and with it mouse and keyboard. task.resource calls this hook before the
+ * task goes. It takes the port away under Forbid(), as SendIntuiMessage()
+ * tests and uses it, and leaves the closing to the input handler: a hook may
+ * not wait for another task. The port and the messages on it are not read or
+ * freed: the program may already have freed them.
+ */
+AROS_UFH3S(void, TaskExitWindows,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(struct Task *, task, A2),
+    AROS_UFHA(struct TaskNotifyMsg *, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct IntuitionBase *IntuitionBase = hook->h_Data;
+    struct Screen *screen;
+    struct Window *window;
+    ULONG lock;
+
+    if (msg->tnm_Action != TNA_REMOVED)
+        return;
+    lock = LockIBase(0);
+    for (screen = IntuitionBase->FirstScreen; screen; screen = screen->NextScreen)
+    {
+        for (window = screen->FirstWindow; window; window = window->NextWindow)
+        {
+            if (IW(window)->portowner != task)
+                continue;
+            Forbid();
+            window->UserPort = NULL;
+            IW(window)->portowner = NULL;
+            IW(window)->specialflags |= SPFLAG_ORPHAN;
+            Permit();
+            __atomic_store_n(&GetPrivIBase(IntuitionBase)->OrphanWindows, 1, __ATOMIC_RELEASE);
+        }
+    }
+    UnlockIBase(lock);
+
+    AROS_USERFUNC_EXIT
+}
+
+void AddTaskExitHook(struct IntuitionBase *IntuitionBase)
+{
+    struct Hook *hook = &GetPrivIBase(IntuitionBase)->TaskExitHook;
+    APTR TaskResBase = OpenResource("task.resource");
+
+    hook->h_Entry = (HOOKFUNC)TaskExitWindows;
+    hook->h_Data = IntuitionBase;
+    if (!TaskResBase || !AddTaskNotifyHook(hook))
+        bug("[Intuition] no task.resource: windows of ended tasks stay open\n");
+}
+
+/* At the start of a handler round, outside every event dispatch. */
+void CloseOrphanWindows(struct IntuitionBase *IntuitionBase)
+{
+    struct IntIntuitionBase *ib = GetPrivIBase(IntuitionBase);
+    struct Screen *screen;
+    struct Window *window, *orphan;
+    ULONG lock;
+
+    if (!__atomic_load_n(&ib->OrphanWindows, __ATOMIC_ACQUIRE) ||
+        !__atomic_exchange_n(&ib->OrphanWindows, 0, __ATOMIC_ACQ_REL))
+        return;
+    do
+    {
+        orphan = NULL;
+        lock = LockIBase(0);
+        for (screen = IntuitionBase->FirstScreen; screen && !orphan; screen = screen->NextScreen)
+        {
+            for (window = screen->FirstWindow; window && !orphan; window = window->NextWindow)
+            {
+                if (IW(window)->specialflags & SPFLAG_ORPHAN)
+                    orphan = window;
+            }
+        }
+        UnlockIBase(lock);
+        if (orphan)
+        {
+            IW(orphan)->specialflags &= ~SPFLAG_ORPHAN;
+            bug("[Intuition] closing window %p, left open by a task that ended\n", orphan);
+            ModifyIDCMP(orphan, 0);
+            CloseWindow(orphan);
+        }
+    } while (orphan);
 }
 
 BOOL FireMenuMessage(WORD code, struct Window *win,

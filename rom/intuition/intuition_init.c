@@ -336,6 +336,8 @@ static int IntuitionInit(LIBBASETYPEPTR LIBBASE)
         &GetPrivIBase(LIBBASE)->ShutdownHandler;
     AddResetCallback(&GetPrivIBase(LIBBASE)->ShutdownHandler);
 
+    AddTaskExitHook(GetPubIBase(LIBBASE));
+
     DEBUG_INIT(dprintf("LIB_Init: done\n"));
 
     return TRUE;

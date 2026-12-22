@@ -132,6 +132,8 @@ BOOL FireMenuMessage(WORD code, struct Window *win,
 BOOL StartMenus(struct IIHData *iihdata, struct Window *win,
                 struct InputEvent *ie, struct IntuitionBase *IntuitionBase);
 void CloseOrphanMenuWindows(struct IIHData *iihdata, struct IntuitionBase *IntuitionBase);
+void AddTaskExitHook(struct IntuitionBase *IntuitionBase);
+void CloseOrphanWindows(struct IntuitionBase *IntuitionBase);
 
 /*********************************************************************/
 

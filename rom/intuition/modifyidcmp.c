@@ -6,6 +6,16 @@
 #include "intuition_intern.h"
 #include <proto/exec.h>
 
+/* Called where the program's port is known to be valid, so that the end of
+ * its task can be handled without reading the port. */
+static void RecordPortOwner(struct Window *window)
+{
+    struct MsgPort *port = window->UserPort;
+
+    IW(window)->portowner = port && (port->mp_Flags & PF_ACTION) == PA_SIGNAL ?
+        (struct Task *)port->mp_SigTask : NULL;
+}
+
 /*****************************************************************************
 
     NAME */
@@ -102,10 +112,12 @@
     if (((struct IntWindow *)window)->specialflags & SPFLAG_USERPORT)
     {
         window->IDCMPFlags = flags;
+        RecordPortOwner(window);
         if (!flags)
         {
             Forbid();
             window->UserPort = NULL;
+            RecordPortOwner(window);
             Permit();
         }
         return TRUE;
@@ -135,6 +147,7 @@
             window->UserPort = NULL;
         }
     }
+    RecordPortOwner(window);
 
     Permit();
 
