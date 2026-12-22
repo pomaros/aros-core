@@ -714,19 +714,54 @@ static int chan_subsystem_cb(ssh_session session, ssh_channel channel,
     return SSH_OK;
 }
 
-/* Channel data: the sftp server's while it runs (libssh's default
- * callback, which waits for a packet to be complete; patched in this
- * tree's libssh, see workbench/libs/libssh). Otherwise none of it is
- * taken here, and it stays for ssh_channel_read(). */
-static int chan_data_cb(ssh_session session, ssh_channel channel, void *data,
-                        uint32_t len, int is_stderr, void *userdata)
-{
-    struct SessionCtx *ctx = userdata;
+/* The largest SFTP packet libssh's server takes, with its length word */
+#define SFTP_PACKET_MAX (256 * 1024 + 4)
 
-    if (ctx->sftp == NULL)
-        return 0;
-    return sftp_channel_default_data_callback(session, channel, data, len,
-                                              is_stderr, &ctx->sftp);
+/* The sftp server: reads the client's requests from the channel and lets
+ * libssh's default handler answer the complete ones. This runs in the
+ * session's own loop, not in libssh's data callback: there the socket is
+ * locked against reading, so a long answer could never see the window the
+ * client opens for it, nor that the client is gone. */
+static void serve_sftp(ssh_session session, ssh_event event, struct SessionCtx *ctx)
+{
+    size_t size = 64 * 1024, have = 0;
+    uint8_t *buffer = malloc(size);
+
+    while (buffer != NULL && ssh_is_connected(session))
+    {
+        int n = ssh_channel_read_nonblocking(ctx->channel, buffer + have, size - have, 0);
+
+        if (n > 0)
+        {
+            int used;
+
+            have += n;
+            used = sftp_channel_default_data_callback(session, ctx->channel,
+                       buffer, have, 0, &ctx->sftp);
+            if (used < 0)
+                break;
+            have -= used;
+            if (used > 0 && have > 0)
+                memmove(buffer, buffer + used, have);
+            if (have == size)
+            {
+                /* one packet larger than the buffer */
+                uint8_t *larger = size < SFTP_PACKET_MAX ?
+                    realloc(buffer, SFTP_PACKET_MAX) : NULL;
+
+                if (larger == NULL)
+                    break;
+                buffer = larger;
+                size = SFTP_PACKET_MAX;
+            }
+            continue;
+        }
+        if (n < 0 || !ssh_channel_is_open(ctx->channel) || ssh_channel_is_eof(ctx->channel))
+            break;
+        if (ssh_event_dopoll(event, 1000) == SSH_ERROR)
+            break;
+    }
+    free(buffer);
 }
 
 /* The client's channel close: the session's last exchange before the
@@ -757,7 +792,6 @@ static ssh_channel chan_open_cb(ssh_session session, void *userdata)
     ctx->chan_cb.channel_pty_window_change_function = chan_winch_cb;
     ctx->chan_cb.channel_subsystem_request_function = chan_subsystem_cb;
     ctx->chan_cb.channel_signal_function = chan_signal_cb;
-    ctx->chan_cb.channel_data_function = chan_data_cb;
     ssh_callbacks_init(&ctx->chan_cb);
     ssh_set_channel_callbacks(ctx->channel, &ctx->chan_cb);
     return ctx->channel;
@@ -1443,14 +1477,7 @@ static void handle_session(ssh_session session)
 
     if (ctx.sftp)
     {
-        /* The sftp server runs from the data callback: keep the session
-           going until the client closes the channel */
-        while (ssh_channel_is_open(ctx.channel) &&
-               !ssh_channel_is_eof(ctx.channel))
-        {
-            if (ssh_event_dopoll(event, 1000) == SSH_ERROR)
-                break;
-        }
+        serve_sftp(session, event, &ctx);
         /* The client takes a session without an exit status as failed
            (OpenSSH's scp then returns 1 for a good transfer) */
         if (ssh_channel_is_open(ctx.channel))
