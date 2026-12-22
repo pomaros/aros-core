@@ -56,6 +56,11 @@ uintptr_t AROSAppleRuntimeSupervisor(uintptr_t (*callback)(void)) { return callb
 
 static void pump(void *data)
 {
+    if (calls == 0) {                       /* another CPU meanwhile */
+        ++calls;
+        AROSAppleKernelRescueStuck();
+        --calls;
+    }
     if (data != &calls || control->claim != AROS_APPLE_RESCUE_KERNEL)
         ++overlapped;
     ++calls;
@@ -102,10 +107,8 @@ int main(void)
     CHECK(AROSAppleRescueServiceEnter(control, now) == 0);
     AROSAppleRescueServiceLeave(control);
     CHECK(control->claim == AROS_APPLE_RESCUE_KERNEL);
-    now += 60 * SECOND;
-    AROSAppleKernelRescueStuck();           /* another CPU is in its turn */
-    CHECK(calls == 0);
     control->claim = AROS_APPLE_RESCUE_FREE;
+    now += 60 * SECOND;
 
     /* Silent for 15 s on a live machine: one report, then turns. */
     said();
@@ -126,21 +129,10 @@ int main(void)
     AROSAppleKernelRescueTick();
     CHECK(calls == 3 && used != 0);
 
-    /* Stopped inside its own turn: its claim is taken, and given back. */
-    CHECK(AROSAppleRescueServiceEnter(control, now) == 1);
-    now += 2 * SECOND;
-    AROSAppleKernelRescueStuck();
-    CHECK(calls == 3);
-    now += 2 * SECOND;
-    AROSAppleKernelRescueStuck();
-    CHECK(calls == 4 && control->claim == AROS_APPLE_RESCUE_FREE);
-    AROSAppleRescueServiceLeave(control);
-    CHECK(control->claim == AROS_APPLE_RESCUE_FREE);
-
     /* A beat written by a CPU whose counter reads later is not silence. */
     control->beat = now + SECOND;
     AROSAppleKernelRescueStuck();
-    CHECK(calls == 4);
+    CHECK(calls == 3);
 
     /* A halt waits for the service to stop, then turns for good. */
     control->beat = now;
@@ -167,6 +159,22 @@ int main(void)
     AROSAppleKernelLockWait(NULL, NULL);
     AROSAppleKernelRescueReport();
     CHECK(strstr(out, "waits") == NULL);
+
+    /* Stopped inside its own turn. The timer never takes that claim; a CPU
+     * that halted does, and keeps it: the service must find it gone. */
+    CHECK(AROSAppleRescueServiceEnter(control, now) == 1);
+    now += 20 * SECOND;
+    calls_at = calls;
+    AROSAppleKernelRescueTick();
+    CHECK(calls == calls_at && control->claim == AROS_APPLE_RESCUE_SERVICE);
+    AROSAppleKernelRescueStuck();
+    CHECK(calls == calls_at + 1 && control->claim == AROS_APPLE_RESCUE_KERNEL);
+    AROSAppleRescueServiceLeave(control);
+    control->beat = now;
+    CHECK(AROSAppleRescueServiceEnter(control, now) == 0);
+    CHECK(control->claim == AROS_APPLE_RESCUE_KERNEL);
+    AROSAppleKernelRescueStuck();
+    CHECK(calls == calls_at + 2 && control->claim == AROS_APPLE_RESCUE_KERNEL);
 
     CHECK(overlapped == 0);
     printf("rescue_host result=%s calls=%d\n", failures ? "FAIL" : "PASS", calls);

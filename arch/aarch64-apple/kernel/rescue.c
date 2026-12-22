@@ -82,25 +82,44 @@ static int silent(uint64_t seconds)
 }
 
 /*
- * One turn. The service's claim is taken from it when it has been silent for
- * the given time: it stopped inside its turn and will not give it back. One
- * CPU at a time: a turn of the kernel's is never taken over, it is bounded.
+ * One turn, by one CPU at a time. A claim nobody holds is taken for the turn
+ * only: the service goes on as soon as it runs again. A service that stopped
+ * inside its own turn still holds its claim. Taking that one is for good,
+ * since nothing says the service will not go on from where it stopped: it
+ * finds the claim gone at its next access to the hardware and stays there
+ * (usbdev_platform.c). Only a CPU that halted or a lock that is never
+ * released asks for this, on a machine that has to be restarted anyway.
  */
-static int turn(uint64_t seconds)
+static int turn(uint64_t seconds, int take)
 {
+    static uint32_t turning, taken;
     struct AROSAppleKernelRescue *r = &AROSAppleKernelRescueControl;
     void (*pump)(void *);
-    uint32_t claim = __atomic_load_n(&r->claim, __ATOMIC_ACQUIRE);
+    uint32_t claim;
+    int done = 0;
 
-    if (claim == AROS_APPLE_RESCUE_KERNEL || !silent(seconds) ||
-        !__atomic_compare_exchange_n(&r->claim, &claim, AROS_APPLE_RESCUE_KERNEL,
-            0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+    if (__atomic_exchange_n(&turning, 1, __ATOMIC_ACQUIRE) != 0)
         return 0;
+    if (!taken) {
+        /* The service writes beat, then claims: whoever sees a new claim
+         * sees that it is not silent. */
+        claim = __atomic_load_n(&r->claim, __ATOMIC_ACQUIRE);
+        if (!silent(seconds) || (claim != AROS_APPLE_RESCUE_FREE && !take) ||
+            !__atomic_compare_exchange_n(&r->claim, &claim, AROS_APPLE_RESCUE_KERNEL,
+                0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            goto out;
+        taken = claim != AROS_APPLE_RESCUE_FREE;
+    }
     pump = __atomic_load_n(&r->pump, __ATOMIC_ACQUIRE);
-    if (pump != NULL)
+    if (pump != NULL) {
         pump(r->data);
-    __atomic_store_n(&r->claim, AROS_APPLE_RESCUE_FREE, __ATOMIC_RELEASE);
-    return pump != NULL;
+        done = 1;
+    }
+    if (!taken)
+        __atomic_store_n(&r->claim, AROS_APPLE_RESCUE_FREE, __ATOMIC_RELEASE);
+out:
+    __atomic_store_n(&turning, 0, __ATOMIC_RELEASE);
+    return done;
 }
 
 void AROSAppleKernelRescueTick(void)
@@ -119,7 +138,7 @@ void AROSAppleKernelRescueTick(void)
         __atomic_fetch_add(&r->rescues, 1, __ATOMIC_RELAXED);
         AROSAppleKernelRescueReport();
     }
-    (void)turn(RESCUE_TICK_SECONDS);
+    (void)turn(RESCUE_TICK_SECONDS, 0);
 }
 
 void AROSAppleKernelRescueHalt(void)
@@ -132,7 +151,7 @@ void AROSAppleKernelRescueHalt(void)
     do {
         uint64_t start = RESCUE_COUNTER();
 
-        (void)turn(RESCUE_HALT_SECONDS);
+        (void)turn(RESCUE_HALT_SECONDS, 1);
         /* A host polls every few hundred microseconds at best. */
         while (RESCUE_COUNTER() - start < RESCUE_FREQUENCY() / 2000U)
             __asm__ volatile("yield");
@@ -226,7 +245,7 @@ static uintptr_t rescue_lock_report(void)
 
 static uintptr_t rescue_lock_turn(void)
 {
-    return (uintptr_t)turn(RESCUE_HALT_SECONDS);
+    return (uintptr_t)turn(RESCUE_HALT_SECONDS, 1);
 }
 
 /* A wait that has no lock of its own to name, already said on the log. */
