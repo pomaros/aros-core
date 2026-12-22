@@ -973,8 +973,8 @@ skip_native_entry:
      * The later RemTask hook is a fallback for raw tasks/explicit removal. */
     {
         struct TaskResBase *TaskResBase = OpenResource("task.resource");
-        if (TaskResBase && ((struct Library *)TaskResBase)->lib_NegSize >=
-                22 * LIB_VECTSIZE) {
+        /* the version, not lib_NegSize: a resource's base leaves that at 0 */
+        if (TaskResBase && ((struct Library *)TaskResBase)->lib_Version >= 2) {
             struct RTRequest request = { .size = sizeof(request), .action = RT_PREPARE_EXIT };
             TaskResourceControl(&request);
         }
