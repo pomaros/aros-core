@@ -231,6 +231,7 @@ void AROSAppleKernelScreenLogPut(int chr)
 void AROSAppleKernelScreenLogStop(void)
 {
     screen_state = -1;
+    AROSAppleKernelDebugDefer();
 }
 
 /*
@@ -244,4 +245,5 @@ void AROSAppleKernelScreenLogResume(void)
 {
     if (screen_state < 0)
         screen_state = 0;
+    AROSAppleKernelDebugWriteThrough();
 }

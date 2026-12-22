@@ -36,6 +36,9 @@ int AROSAppleKernelIdentity(uint32_t id, intptr_t *value);
 void AROSAppleKernelScreenLogPut(int chr);
 void AROSAppleKernelScreenLogStop(void);
 void AROSAppleKernelScreenLogResume(void);
+void AROSAppleKernelDebugDefer(void);
+void AROSAppleKernelDebugWriteThrough(void);
+void AROSAppleKernelDebugDrain(void);
 
 
 #endif /* AROS_AARCH64_APPLE_KERNEL_INTERN_H */

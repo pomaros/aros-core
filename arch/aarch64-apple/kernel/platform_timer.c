@@ -357,6 +357,7 @@ int AROSAppleKernelTimerHandleFIQ(struct AROSAppleRuntimeFrame *frame)
         return 0;
     }
     AROSPlatformTimerDeliveryReady(AROSAppleTimerArmed(&kernel_timer));
+    AROSAppleKernelDebugDrain();
     /* A task (lower-EL vector) takes the ordinary scheduler exit; the idle
      * context (current-EL vector) dispatches directly, see kernel_cpu.c. */
     AROSAppleRestrictedExpireWaits();

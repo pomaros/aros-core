@@ -634,10 +634,94 @@ intptr_t AROSAppleKernelLogRecord(void)
     return (intptr_t)&record;
 }
 
+/*
+ * The serial port once the desktop runs. A line of 128 characters takes 11 ms
+ * at 115200 baud. Sent from the writer, with its interrupts masked, it held
+ * every CPU that long whenever another one changed a mapping. The ring has
+ * the text already, so the port reads it from there: each timer interrupt
+ * hands it what its FIFO takes without waiting.
+ *
+ * The start of the system, where a hang must leave its last line on the
+ * wire, and a halt send each character at once.
+ */
+#ifndef SERIAL_DRAIN
+#define SERIAL_DRAIN 32U            /* characters looked at per interrupt */
+#endif
+#define SERIAL_FLUSH 4096U          /* what a halt still sends: 0.4 s */
+static volatile uint32_t serial_deferred;
+static volatile uint32_t serial_lock;
+static uint64_t serial_tail;
+static uint32_t serial_cr;          /* the CR of the newline at the tail is out */
+
+void AROSAppleKernelDebugDrain(void)
+{
+    uint64_t head;
+    uint32_t count;
+
+    if (serial_deferred == 0 ||
+        __atomic_load_n(&serial_tail, __ATOMIC_RELAXED) == __atomic_load_n(&klog_head, __ATOMIC_ACQUIRE) ||
+        __atomic_exchange_n(&serial_lock, 1, __ATOMIC_ACQUIRE) != 0)
+        return;
+    head = __atomic_load_n(&klog_head, __ATOMIC_ACQUIRE);
+    if (head - serial_tail > KLOG_CAPACITY) {
+        serial_tail = head - KLOG_CAPACITY;     /* overwritten meanwhile */
+        serial_cr = 0;
+    }
+    for (count = 0; count < SERIAL_DRAIN && serial_tail != head && serial_deferred != 0; ++count) {
+        char c = klog_ring[serial_tail % KLOG_CAPACITY];
+
+        if (c == '\n' && serial_cr == 0) {
+            if (AROSPlatformDebugTryPut('\r') != 1)
+                break;
+            serial_cr = 1;
+            continue;
+        }
+        if (AROSPlatformDebugTryPut(c) != 1)
+            break;
+        serial_cr = 0;
+        __atomic_store_n(&serial_tail, serial_tail + 1, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&serial_lock, 0, __ATOMIC_RELEASE);
+}
+
+/* The desktop took the screen: from here the port follows the ring. */
+void AROSAppleKernelDebugDefer(void)
+{
+    if (serial_deferred != 0 || debug_kind != DEBUG_KIND_NONE || AROSPlatformDebugTryPut('\n') < 0)
+        return;
+    serial_cr = 0;
+    serial_tail = klog_head;
+    __atomic_store_n(&serial_deferred, 1, __ATOMIC_RELEASE);
+}
+
+/* A CPU halts: send what the port still owes, then write through again. */
+void AROSAppleKernelDebugWriteThrough(void)
+{
+    uint64_t head;
+    uint32_t spins = 0;
+
+    if (__atomic_exchange_n(&serial_deferred, 0, __ATOMIC_ACQ_REL) == 0)
+        return;
+    while (__atomic_exchange_n(&serial_lock, 1, __ATOMIC_ACQUIRE) != 0 && ++spins < KLOG_SPIN)
+        __asm__ volatile("yield");
+    head = __atomic_load_n(&klog_head, __ATOMIC_ACQUIRE);
+    if (head - serial_tail > SERIAL_FLUSH)
+        serial_tail = head - SERIAL_FLUSH;
+    for (; serial_tail != head; ++serial_tail) {
+        char c = klog_ring[serial_tail % KLOG_CAPACITY];
+
+        if ((c == '\n' && !put_raw('\r')) || !put_raw(c))
+            break;
+    }
+    __atomic_store_n(&serial_lock, 0, __ATOMIC_RELEASE);
+}
+
 int AROSAppleKernelDebugPutDirect(int chr)
 {
     klog_put(chr);
     AROSAppleKernelScreenLogPut(chr);
+    if (serial_deferred != 0)
+        return 1;
     if (chr == '\n' && !put_raw('\r'))
         return 0;
     return put_raw(chr);

@@ -8,6 +8,7 @@ void AROSPlatformDebugInitialize(uintptr_t base, uint64_t size)
 int AROSPlatformDebugSelectEvidenceChannel(const void *fdt, uint64_t size)
 { (void)fdt; (void)size; return 0; }
 int AROSPlatformDebugPutRaw(int chr) { (void)chr; return 0; }
+int AROSPlatformDebugTryPut(int chr) { (void)chr; return -1; }
 void AROSPlatformDebugTouchSink(void) { }
 int AROSPlatformIdentity(uint32_t id, intptr_t *value)
 { (void)id; (void)value; return 0; }

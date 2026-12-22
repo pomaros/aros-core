@@ -256,7 +256,9 @@ static void *page_allocate(
         if (attempt == 0 && requested == NULL && ceiling == UINTPTR_MAX &&
             arena_ops != NULL && arena_ops->can_grow() && grow(pages))
             continue;
-        {
+        /* A fixed address that is taken is an answer, and callers that look
+         * for a place (a JavaScript engine does) ask for many: no report. */
+        if (requested == NULL) {
             uint32_t largest = 0, used, capacity;
 
             /* Tell fragmentation from exhaustion: the longest free run. */
@@ -274,9 +276,8 @@ static void *page_allocate(
             used = member_pages - free_pages;
             capacity = member_pages;
             AROSAppleMemoryLockRelease(&allocator_lock, saved);
-            bug("[MM] page arena allocation unavailable: requested=%lu%s used=%lu capacity=%lu largest_free_run=%lu pages\n",
-                (unsigned long)pages, requested != NULL ? " at a fixed address" : "",
-                (unsigned long)used, (unsigned long)capacity, (unsigned long)largest);
+            bug("[MM] page arena allocation unavailable: requested=%lu used=%lu capacity=%lu largest_free_run=%lu pages\n",
+                (unsigned long)pages, (unsigned long)used, (unsigned long)capacity, (unsigned long)largest);
         }
         return NULL;
     }
