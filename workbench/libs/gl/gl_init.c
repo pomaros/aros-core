@@ -167,6 +167,7 @@ void SetupGLVarNotification(struct Library *base)
             struct TagItem enprocTags[] =
             {
                 { NP_Entry,         (IPTR)gl_EnvNotifyProc  },
+                { NP_Name,          (IPTR)"gl.library watcher" },
                 { NP_UserData,      (IPTR)base              },
                 { TAG_END,          0                       }
             };
