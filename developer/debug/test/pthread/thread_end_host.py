@@ -59,6 +59,8 @@ static void rust_destructor(void *v)
     if (action == PTHREAD_EXIT) longjmp(info.jmp, 1);
     info.tlsvalues[2] = NULL;
 }
+static int each;
+static void exit_destructor(void *v) { (void)v; each++; longjmp(info.jmp, 1); }
 static void end(int what, int exiting)
 {
     memset(&info, 0, sizeof(info));
@@ -81,6 +83,14 @@ int main(void)
     end(STOP, 0);         assert(rust == 1 && plain == 0);
     end(PTHREAD_EXIT, 0); assert(rust == 1 && plain == 1 && !info.tlsvalues[2]);
     end(NOTHING, 1);      assert(rust == 0 && plain == 0);
+    /* Every key's destructor ends the thread: none is left out, however many. */
+    memset(&info, 0, sizeof(info)); __pthread_exiting = 0;
+    for (int i = 0; i < PTHREAD_KEYS_MAX; i++) {
+        tlskeys[i].used = 1; tlskeys[i].destructor = exit_destructor; info.tlsvalues[i] = &each;
+    }
+    setjmp(info.jmp);
+    RunDestructors(&info);
+    assert(each == PTHREAD_KEYS_MAX && !held);
     puts("thread-end result=PASS destructors=once stop=honoured semaphore=released");
 }
 '''

@@ -71,7 +71,7 @@ static void ReleaseAdmission(struct PThreadAdmission *admit)
  */
 static void RunDestructors(ThreadInfo *inf)
 {
-    int i;
+    int i = 0;
     int foundkey = TRUE;
 
     if (inf->ending == THREAD_DESTRUCTED)
@@ -85,14 +85,17 @@ static void RunDestructors(ThreadInfo *inf)
     }
     else if (inf->tlskey)
     {
+        // go on with the next key of the same pass
         inf->tlsvalues[inf->tlskey - 1] = NULL;
-        inf->tlspass++;
+        i = inf->tlskey;
+        inf->tlskey = 0;
     }
 
     for (; !inf->stopped && !__pthread_exiting && foundkey && inf->tlspass < PTHREAD_DESTRUCTOR_ITERATIONS; inf->tlspass++)
     {
-        foundkey = FALSE;
-        for (i = 0; i < PTHREAD_KEYS_MAX; i++)
+        // a pass that is resumed has run a destructor
+        foundkey = i != 0;
+        for (; i < PTHREAD_KEYS_MAX; i++)
         {
             if (tlskeys[i].used && tlskeys[i].destructor && inf->tlsvalues[i])
             {
@@ -104,6 +107,7 @@ static void RunDestructors(ThreadInfo *inf)
                 foundkey = TRUE;
             }
         }
+        i = 0;
     }
     inf->ending = THREAD_DESTRUCTED;
     ReleaseSemaphore(&tls_sem);
