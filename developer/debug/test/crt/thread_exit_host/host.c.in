@@ -1,0 +1,133 @@
+/* Copyright (C) 2026 John KNIPPER <code@jkn.me>
+ * SPDX-License-Identifier: APL-1.1 */
+#include <assert.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef void *APTR;
+typedef int BOOL;
+typedef unsigned int ULONG;
+typedef unsigned long long UQUAD;
+struct MinNode { void *prev, *next; };
+struct Task { int id; };
+#define TRUE 1
+#define RETURN_FAIL 20
+#define DYING_EXIT 1
+#define ObtainSemaphore(x) ((void)0)
+#define ReleaseSemaphore(x) ((void)0)
+#define wake_all(proc,task) ((void)0)
+#define Signal(task,sig) ((void)0)
+#define kprintf(...) ((void)me)
+
+struct __posixc_sigproc {
+    struct Task *main;
+    int dying, termsig, exitnormal, exitcode;
+    void (*threadexit)(int);
+};
+@THREAD@;
+static struct Task tasks[3];
+static struct __posixc_sigproc proc;
+static struct __posixc_sigthread threads[3], *current;
+static int owner, value;
+static jmp_buf done;
+#define FindTask(x) (current->task)
+static void Wait(int mask) { assert(!mask); longjmp(done, 2); }
+static void application(int code) { owner = 1; value = code; longjmp(done, 1); }
+static void library(int code) { owner = 2; value = code; longjmp(done, 1); }
+
+static void initialize(struct __posixc_sigthread *thr, struct Task *me)
+{
+@INIT@
+    thr->proc = &proc;
+}
+
+static void leave_worker(struct __posixc_sigproc *proc, struct __posixc_sigthread *thr)
+{
+    void (*threadexit)(int);
+    assert(thr->task != proc->main);
+@LEAVE@
+}
+
+@PROVIDERS@
+static void deliver(APTR thread) { assert(proc.dying); leave_worker(&proc, thread); }
+struct CRTSignalProvider {
+    int sp_Version;
+    void (*sp_Exit)(APTR, int, int);
+    void (*sp_Deliver)(APTR);
+    void (*sp_SetThreadExit)(APTR, void (*)(int));
+};
+static struct CRTSignalProvider api = {4, provider_exit, deliver, provider_threadexit};
+static APTR __stdc_sigprocess(const struct CRTSignalProvider **out)
+{
+    *out = &api;
+    return current;
+}
+struct StdCIntBase { struct Task *startup_task; void (*taskexit)(int); };
+static struct StdCIntBase base = {tasks, NULL};
+#define __aros_getbase_StdCBase() (&base)
+static void install(void (*taskexit)(int))
+{
+@REGISTER@
+}
+
+static void request(int normal, int retcode)
+{
+    struct StdCIntBase *StdCBase = &base;
+@REQUEST@
+}
+
+static void reset(void)
+{
+    memset(&proc, 0, sizeof(proc));
+    proc.main = tasks;
+    for (int i = 0; i < 3; i++)
+        initialize(&threads[i], &tasks[i]);
+    current = threads;
+    base.taskexit = NULL;
+    owner = value = -1;
+}
+
+static void finish(int code)
+{
+    if (!setjmp(done))
+        request(1, code);
+}
+
+int main(void)
+{
+    /* A legacy worker uses the handler installed by the main task. */
+    reset();
+    install(application);
+    current = threads+1;
+    finish(37);
+    assert(owner == 1 && value == 37 && proc.exitcode == 37);
+
+    /* Registration by the program and a loaded library is independent. */
+    reset();
+    current = threads+1;
+    install(application);
+    current = threads+2;
+    install(library);
+    current = threads;
+    install(library);
+    current = threads+1;
+    finish(0);
+    assert(owner == 1 && value == 0 && proc.exitcode == 0);
+    current = threads+2;
+    if (!setjmp(done))
+        deliver(current);
+    assert(owner == 2 && value == RETURN_FAIL && proc.exitcode == 0);
+
+    /* The first process status wins even if a second worker calls exit. */
+    reset();
+    install(application);
+    current = threads+1;
+    finish(37);
+    current = threads+2;
+    install(library);
+    finish(91);
+    assert(owner == 2 && value == 91 && proc.exitcode == 37);
+    puts("PASS thread exit callback routing and status");
+    return 0;
+}

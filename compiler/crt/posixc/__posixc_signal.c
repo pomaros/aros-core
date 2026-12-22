@@ -263,6 +263,7 @@ int __posixc_sig_open(struct PosixCIntBase *base)
 
     memset(thr, 0, sizeof(*thr));
     thr->task = me;
+    thr->threadexitcode = RETURN_FAIL;
     if (!space)
         return TRUE;
 
@@ -427,7 +428,7 @@ static void leave(struct __posixc_sigproc *proc, struct __posixc_sigthread *thr)
        code. */
     threadexit = thr->threadexit ? thr->threadexit : proc->threadexit;
     if (threadexit)
-        threadexit(RETURN_FAIL);
+        threadexit(thr->threadexitcode);
     for (;;)
         Wait(0);
 }
@@ -891,6 +892,7 @@ static void provider_exit(APTR process, int normal, int code)
 {
     struct __posixc_sigthread *thr = process;
 
+    thr->threadexitcode = code;
     ending(thr->proc, DYING_EXIT, 0, normal, code);
 }
 

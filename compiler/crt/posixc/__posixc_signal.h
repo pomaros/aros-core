@@ -38,6 +38,7 @@ struct __posixc_sigthread
     UQUAD pending;                  /* signals sent to this thread (raise()) */
     ULONG seen;                     /* the process's post count last taken */
     BOOL foreign;                   /* took a break that is no POSIX signal */
+    int threadexitcode;             /* own exit() code, RETURN_FAIL for other stops */
     void (*threadexit)(int);        /* how this thread ends, if it said so */
 };
 
