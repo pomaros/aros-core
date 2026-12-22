@@ -30,6 +30,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-dontwait \
     cunit-net-filter6 \
     cunit-net-frag6 \
+    cunit-net-highfd \
     cunit-net-hostname \
     cunit-net-icmp6err \
     cunit-net-ifalias \

@@ -21,8 +21,12 @@
 
 #define NBBY            8
 
+/* Descriptor numbers are system-wide: every program's open files count, so a
+   program that holds three files can be given number 200. FD_SET() past the
+   end of a set writes outside it. A program that may see higher numbers
+   allocates its sets; select() reads only as many words as nfds needs. */
 #ifndef FD_SETSIZE
-#define FD_SETSIZE      64
+#define FD_SETSIZE      1024
 #endif
 
 typedef signed AROS_32BIT_TYPE

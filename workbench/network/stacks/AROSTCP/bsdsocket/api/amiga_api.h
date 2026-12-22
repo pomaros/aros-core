@@ -124,6 +124,9 @@ struct SocketWaiter {
   struct DataBuffer	selitems;    /* WaitSelect()'s fd masks and items */
 };
 
+/* descriptors a new base has room for; its table grows by itself */
+#define DTABLE_INITIAL 64
+
 struct SocketBase {
   struct Library	libNode;
 /* -- "Global" Errno -- */

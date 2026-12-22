@@ -49,6 +49,7 @@ static char sccsid[] = "@(#)res_send.c	6.27 (Berkeley) 2/24/91";
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/errno.h>
+#include <sys/syslog.h>
 
 #include <arpa/nameser.h>
 #include <api/resolv.h>
@@ -442,6 +443,15 @@ usevc:
                                 timeout.tv_sec = 1;
                             timeout.tv_usec = 0;
 wait:
+                            /* the number is system-wide and can pass the set */
+                            if(res_sock >= FD_SETSIZE) {
+                                __log(LOG_ERR, "resolver: descriptor %ld is past the wait set (%ld)",
+                                      (long)res_sock, (long)FD_SETSIZE);
+                                (void) __CloseSocket(res_sock, libPtr);
+                                res_sock = -1;
+                                writeErrnoValue(libPtr, EMFILE);
+                                return (-1);
+                            }
                             FD_ZERO(&dsmask);
                             FD_SET(res_sock, &dsmask);
                             n = __WaitSelect(res_sock + 1, &dsmask, NULL,
