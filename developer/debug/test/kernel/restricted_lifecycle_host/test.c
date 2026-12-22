@@ -30,7 +30,12 @@ struct AROSAppleRuntimeFrame { uintptr_t x[31],entry_ttbr0; };
 struct RuntimeLocal { uintptr_t trusted_ttbr0; };
 static struct RuntimeLocal local={123};
 static struct RuntimeLocal *AROSAppleRuntimeLocal(void) { return &local; }
-struct AROSRestrictedSpace { unsigned stopped,drained,closes; uint64_t handle; };
+struct AROSRestrictedSpace {
+    unsigned stopped,drained,closes;
+    uint64_t handle;
+    uintptr_t stack_page,physical;
+    unsigned protection;
+};
 static void AROSRestrictedSpaceStop(struct AROSRestrictedSpace *s)
 { ++s->stopped; }
 static int AROSRestrictedSpaceClose(struct AROSRestrictedSpace *s)
@@ -127,9 +132,27 @@ static struct Restricted thread_storage[R_THREADS];
 static struct Restricted *restricted_slots;
 #define R_SLOT_INDEX 512U
 static struct Restricted *slot_index[R_SLOT_INDEX];
-/* No extra user mappings beyond the owned stacks in these fixtures. */
-#define AROSRestrictedSpacePageIdentity(...) 0
-#define AROSRestrictedSpaceFaultIdentity(...) 0
+/* Model one optional stack page per space. A fault lookup can also
+ * identify a reservation without backing. No translation tables on HOST. */
+enum { KMAP_READ=1, KMAP_WRITE=2 };
+static int AROSRestrictedSpacePageIdentity(struct AROSRestrictedSpace *s,
+    uintptr_t address,unsigned access,uintptr_t *physical,uint64_t *generation,
+    uint64_t *reservation)
+{
+    if (!s->stack_page || address!=s->stack_page || !s->physical ||
+        (access && !(s->protection&access))) return 0;
+    *physical=s->physical;*generation=1;*reservation=1;
+    return 1;
+}
+static int AROSRestrictedSpaceFaultIdentity(struct AROSRestrictedSpace *s,
+    uintptr_t address,uintptr_t *physical,uint64_t *generation,uint64_t *reservation)
+{
+    if (AROSRestrictedSpacePageIdentity(s,address,0,physical,generation,reservation))
+        return 1;
+    if (!s->stack_page || address!=s->stack_page || s->physical) return 0;
+    *physical=0;*generation=0;*reservation=1;
+    return 1;
+}
 static struct RestrictedDomain *restricted_domains;
 static struct RestrictedDomain domain_storage[64];
 static uint64_t owners_retired,owners_reaped,timed_waiters;
@@ -369,6 +392,32 @@ static void table_growth(void)
     assert(domain_call(R_DOMAIN_RELEASED,(uintptr_t)d,&context,NULL));
     assert(call(R_LIFETIME,(uintptr_t)&life,&owner,&context) && !life.pages && !life.table_pages);
 }
+static void user_stack(void)
+{
+    const uintptr_t base=AROS_RESTRICTED_DYNAMIC_BASE+3*R_PAGE;
+    struct RestrictedDomain d={0},other={0};
+    struct Restricted r={.domain=&d};
+    struct AROSRestrictedSpace *s=&d.space;
+    s->stack_page=base;s->physical=0x10000;s->protection=KMAP_READ|KMAP_WRITE;
+
+    /* For a downward-growing stack, SP can be one past the page. */
+    assert(r_stack_sp(&r,base+16));
+    assert(r_stack_sp(&r,base+R_PAGE));
+    assert(!r_stack_sp(&r,base));
+    assert(!r_stack_sp(&r,base+17));
+    assert(!r_stack_sp(&r,base+R_PAGE+16));
+    r.domain=&other;assert(!r_stack_sp(&r,base+16));r.domain=&d;
+
+    /* An owned, read-only resident page also has a fault identity.
+     * Only an unbacked reservation is admissible through this path. */
+    s->protection=KMAP_READ;
+    assert(!r_stack_sp(&r,base+16));
+    s->physical=0;s->protection=0;
+    assert(r_stack_sp(&r,base+32));
+    assert(!r_stack_sp(&r,base+33));
+    r.fault_active=1;assert(!r_stack_sp(&r,base+32));
+    r.fault_active=0;r.exception_active=1;assert(!r_stack_sp(&r,base+32));
+}
 static void variable_stacks(void)
 {
     struct RestrictedDomain d={0},other_domain={0};
@@ -453,7 +502,9 @@ static void wait_accounting(void)
 }
 int main(void)
 {
-    struct Restricted stack_owner={.owner=&owner,.stack_address=AROS_RESTRICTED_STACK,
+    struct RestrictedDomain stack_domain={0};
+    struct Restricted stack_owner={.domain=&stack_domain,.owner=&owner,
+        .stack_address=AROS_RESTRICTED_STACK,
         .fault_address=AROS_RESTRICTED_FAULT_STACK,.tls_address=AROS_RESTRICTED_TLS,
         .stack_bytes=R_PAGE,.fault_bytes=R_PAGE};
     assert(r_stack_sp(&stack_owner,AROS_RESTRICTED_STACK+R_PAGE));
@@ -573,6 +624,7 @@ int main(void)
     managed_tests();
     thread_growth();
     variable_stacks();
+    user_stack();
     code_images();
     shared_tests();
     domain_growth();

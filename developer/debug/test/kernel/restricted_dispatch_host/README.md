@@ -10,7 +10,10 @@ contexts and coordinator functions exercise a domain closed while its thread is
 not executing, an open domain, an invalid stack and an ordinary native task.
 The baseline must return to the retained native frame on close, preserve its
 SIMD and x18, restore native stack bounds, select native root/TLS and reapply
-current interrupt masks. Four mutations must fail their exact intended checks.
+current interrupt masks. Cancellation clears the active call. A pending
+single step remains armed for a restricted task. The exception hook runs
+on return to the native context. Six mutations must fail their intended
+checks.
 
 The fixture does not execute the scheduler, task locks, MMU or exception-return
 assembly. It establishes component behavior, not SMP cancellation qualification.

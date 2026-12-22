@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import signal
 import subprocess
 
 HERE=Path(__file__).resolve().parent
@@ -44,6 +45,12 @@ def main():
         ('ignored-shared-offset','pages[a->region.shared_first+page]!=backing','pages[page]!=backing'),
         ('ignored-backing-offset','page+=a->region.mapping.chunk_offset;',''),
         ('wrong-code-alias','(const unsigned char *)d->code+(va-AROS_RESTRICTED_CODE)','(const unsigned char *)d->code'),
+        ('stack-page-above-sp','(sp-1)&~(uint64_t)(R_PAGE-1)','sp&~(uint64_t)(R_PAGE-1)'),
+        ('stack-requires-read','space,page,KMAP_WRITE,','space,page,KMAP_READ,'),
+        ('stack-reservation-ignored','&reservation) && !physical;','&reservation) && 0;'),
+        ('stack-identity-only','&reservation) && !physical;','&reservation);'),
+        ('stack-alignment-ignored','if (!sp || (sp&15))','if (!sp)'),
+        ('exception-stack-ignored','if (r->fault_active || r->exception_active)','if (r->fault_active)'),
         ('fixed-stack-limit','sp<=r->stack_address+r->stack_bytes','sp<=r->stack_address+R_PAGE'),
         ('short-thread-interval','r->address_span=span','r->address_span=AROS_RESTRICTED_THREAD_STRIDE'),
         ('reaping-interval-reuse','p->domain==domain && base<','p->state!=R_REAPING && p->domain==domain && base<'),
@@ -99,7 +106,12 @@ def main():
             run=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
             (folder/'run.log').write_text(run.stdout+run.stderr)
             result['variants'].append({'name':name,'exit':run.returncode,'command':command})
-            if (run.returncode==0)!=(name=='actual'):raise RuntimeError(name+' unexpected result')
+            if 'Sanitizer' in run.stderr or 'runtime error:' in run.stderr:
+                raise RuntimeError(name+' sanitizer failure')
+            if name=='actual':
+                if run.returncode:raise RuntimeError('baseline failed')
+            elif run.returncode!=-signal.SIGABRT or 'assert' not in run.stderr.lower():
+                raise RuntimeError(name+' did not trip an assertion')
         result['result']='HOST_PASS'
     except Exception as error:result['error']=str(error)
     (out/'result.json').write_text(json.dumps(result,indent=2)+'\n')
