@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory() as tmp:
  t=Path(tmp);(t/'exec').mkdir();(t/'utility').mkdir()
  (t/'exec/types.h').write_text('typedef int32_t LONG;\n')
  (t/'utility/tagitem.h').write_text('#define TAG_USER 0x80000000u\n#define TAG_IGNORE 1\n#define TAG_END 0\nstruct TagItem {uintptr_t ti_Tag,ti_Data;};\n')
- f=t/'test.c';f.write_text(pre+function('wpa_driver_sana2_associate')+'\n'+function('wpa_driver_sana2_get_capa')+checks)
+ f=t/'test.c';f.write_text(pre+function('sana2_freq_to_channel')+'\n'+function('wpa_driver_sana2_associate')+'\n'+function('wpa_driver_sana2_get_capa')+checks)
  subprocess.run(['cc','-std=c11','-O1','-g','-fsanitize=address,undefined','-I'+str(t),'-I'+str(ROOT/'compiler/include'),str(f),'-o',str(t/'test')],check=True)
  result=subprocess.run([str(t/'test')],capture_output=True,text=True)
  if a.reject:

@@ -82,6 +82,15 @@ struct bwfm_mcast
 };
 
 /* Per-unit state */
+/* The packet types somebody reads: a frame of one of them waits for the next
+ * CMD_READ instead of being lost (rx_deliver()). */
+#define BWFM_MAX_READERS 8
+struct bwfm_reader
+{
+    ULONG               type;
+    int                 live;               /* read since a frame last waited in vain */
+};
+
 struct bwfm_unit
 {
     LONG                num;
@@ -103,6 +112,11 @@ struct bwfm_unit
     ULONG               mcast_over;         /* groups that did not fit -> allmulti */
     struct MinList      openers;
     struct MinList      trackers;
+    struct bwfm_reader  readers[BWFM_MAX_READERS];
+    ULONG               reader_count;
+    struct Task        *rx_waiter;          /* the pump, holding a frame of */
+    ULONG               rx_wait_type;       /* this type until it is read */
+    ULONG               rx_wait_sig;
     struct MinList      event_pending;      /* queued S2_ONEVENT requests */
     /* Async associate job: S2_SETOPTIONS copies the params here and signals the
      * bwfm.ctrl worker, then replies at once, so BWFMJoin runs off the caller's

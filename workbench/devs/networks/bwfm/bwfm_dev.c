@@ -62,6 +62,11 @@ static LIBBASETYPEPTR PumpBase = NULL;          /* device base for the RX pump *
  */
 #define BWFM_USE_IRQ    1
 
+/* How long a received frame waits for a reader that has none posted. The
+ * readers post again as they finish with a packet, which takes well under a
+ * millisecond; this bounds what a reader that went away costs. */
+#define BWFM_READ_WAIT  50000           /* 50 ms */
+
 /* RX poll backoff window: poll fast while frames flow, ease off when idle. */
 #define BWFM_POLL_MIN   1000            /* 1 ms  - busy */
 #define BWFM_POLL_MAX   100000          /* 100 ms - idle */
@@ -357,12 +362,48 @@ static void report_events_to(struct bwfm_unit *unit, ULONG events,
                              struct bwfm_opener *only,
                              struct bwfm_opener *skip);
 
+static struct bwfm_reader *find_reader(struct bwfm_unit *unit, ULONG type)
+{
+    ULONG i;
+
+    for (i = 0; i < unit->reader_count; i++)
+        if (unit->readers[i].type == type)
+            return &unit->readers[i];
+    return NULL;
+}
+
+/* A CMD_READ for a type was queued (unit->lock held): the type has a reader,
+ * and a frame that waits for it can go. A type past the table's end is only
+ * read when a request is there in time, as every type was before. */
+static void reader_posted(struct bwfm_unit *unit, ULONG type)
+{
+    struct bwfm_reader *reader = find_reader(unit, type);
+
+    if (reader == NULL && unit->reader_count < BWFM_MAX_READERS)
+    {
+        reader = &unit->readers[unit->reader_count++];
+        reader->type = type;
+    }
+    if (reader != NULL)
+        reader->live = 1;
+    if (unit->rx_waiter != NULL && unit->rx_wait_type == type)
+        Signal(unit->rx_waiter, unit->rx_wait_sig);
+}
+
 /*
  * Deliver one received 802.3 frame to whichever opener has a matching pending
  * CMD_READ request. Modelled on tap.device's tap_receive().
+ *
+ * A burst off the radio is longer than the row of requests a stack keeps here
+ * (AROSTCP: 16 while the speed is unknown), and dropping what exceeds it looks
+ * like a congested network to every TCP sender. So with hold set, a frame of a
+ * type that is being read, for which no request is posted right now, is not
+ * taken: FALSE is returned, waitsig comes with the next request of that type,
+ * and the caller offers the frame again. What follows it stays in the
+ * resource's receive buffers meanwhile. Without hold, TRUE always.
  */
-static void rx_deliver(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit,
-                       UBYTE *buf, ULONG len)
+static BOOL rx_deliver(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit,
+                       UBYTE *buf, ULONG len, struct Task *hold, ULONG waitsig)
 {
     struct bwfm_ethhdr *eth = (struct bwfm_ethhdr *)buf;
     struct bwfm_opener *opener, *onext;
@@ -370,10 +411,11 @@ static void rx_deliver(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit,
     UWORD packet_type;      /* unsigned: as a WORD, 0x888E (EAPOL) sign-extends
                              * to 0xFFFF888E below and matches no reader */
     UBYTE *dst;
-    BOOL bcast = FALSE, mcast = FALSE, delivered = FALSE;
+    BOOL bcast = FALSE, mcast = FALSE, delivered = FALSE, posted = FALSE;
+    struct bwfm_reader *reader;
 
     if (len < ETH_HLEN)
-        return;
+        return TRUE;
 
     packet_type = AROS_BE2WORD(eth->h_proto);
     dst = eth->h_dest;
@@ -393,6 +435,7 @@ static void rx_deliver(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit,
 
             if (req->ios2_PacketType != (ULONG)packet_type)
                 continue;
+            posted = TRUE;
 
             req->ios2_Req.io_Flags &= ~(SANA2IOF_BCAST | SANA2IOF_MCAST);
             if (bcast)
@@ -433,6 +476,22 @@ static void rx_deliver(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit,
         }
     }
 
+    /* A frame a filter refused had its request: it does not wait. */
+    unit->rx_waiter = NULL;
+    reader = find_reader(unit, packet_type);
+    if (!posted && reader != NULL && reader->live)
+    {
+        if (hold != NULL)
+        {
+            unit->rx_waiter = hold;
+            unit->rx_wait_type = packet_type;
+            unit->rx_wait_sig = waitsig;
+            ReleaseSemaphore(&unit->lock);
+            return FALSE;
+        }
+        reader->live = 0;       /* waited in vain: the next ones do not */
+    }
+
     {
         struct bwfm_tracker *t = find_tracker(unit, packet_type);
 
@@ -459,6 +518,7 @@ static void rx_deliver(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit,
         D(bug("[bwfm.device] type 0x%04x len %u -> %s\n",
               (unsigned)packet_type, (unsigned)len,
               delivered ? "opener" : "NO READER (dropped)"));
+    return TRUE;
 }
 
 /*
@@ -501,7 +561,7 @@ static void link_up(struct bwfm_unit *unit, BOOL handshake)
     {
         D(bug("[bwfm.device] replaying held EAPOL (%u bytes)\n",
               (unsigned)unit->held_eapol_len));
-        rx_deliver(PumpBase, unit, unit->held_eapol, unit->held_eapol_len);
+        rx_deliver(PumpBase, unit, unit->held_eapol, unit->held_eapol_len, NULL, 0);
         unit->held_eapol_len = 0;
     }
     ReleaseSemaphore(&unit->lock);
@@ -553,6 +613,30 @@ static void link_down(struct bwfm_unit *unit)
     report_events(unit, S2EVENT_DISCONNECT);
 }
 
+/* Give a frame to its reader, waiting for one that has no request posted (the
+ * timer request is free while the pump drains). */
+static void rx_give(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit, UBYTE *buf,
+                    ULONG len, struct timerequest *tr, ULONG timersig, ULONG readsig)
+{
+    struct Task *me = (timersig && readsig) ? FindTask(NULL) : NULL;
+    ULONG got = 0;
+
+    if (rx_deliver(LIBBASE, unit, buf, len, me, readsig))
+        return;
+
+    tr->tr_node.io_Command = TR_ADDREQUEST;
+    tr->tr_time.tv_secs = 0;
+    tr->tr_time.tv_micro = BWFM_READ_WAIT;
+    SendIO((struct IORequest *)tr);
+    do
+        got = Wait(readsig | timersig);
+    while (!rx_deliver(LIBBASE, unit, buf, len, (got & timersig) ? NULL : me, readsig));
+    if (!CheckIO((struct IORequest *)tr))
+        AbortIO((struct IORequest *)tr);
+    WaitIO((struct IORequest *)tr);
+    SetSignal(0, timersig);
+}
+
 static void bwfm_pump(void)
 {
     LIBBASETYPEPTR LIBBASE = PumpBase;
@@ -561,7 +645,9 @@ static void bwfm_pump(void)
     struct MsgPort *tport;
     struct timerequest *tr = NULL;
     ULONG irqsig, irqmask = 0, timersig = 0, woke = 0, delay = BWFM_POLL_MIN;
-    int use_irq = 0, idle = 0;
+    ULONG readsig = 0;
+    LONG readbit;
+    int use_irq = 0, idle = 0, guard = 1;
 
     /* Card interrupt wakes us via BWFMSetRxSignal; the handler masks it in
      * SIGNAL_ENABLE, we clear the chip's SDPCM int, drain, then re-arm. */
@@ -582,6 +668,8 @@ static void bwfm_pump(void)
     if (tr && OpenDevice((CONST_STRPTR)"timer.device", UNIT_MICROHZ,
                          (struct IORequest *)tr, 0) == 0)
         timersig = 1UL << tport->mp_SigBit;
+    if ((readbit = AllocSignal(-1)) != -1)
+        readsig = 1UL << readbit;
 
     D(bug("[bwfm.device] RX pump running (irq %s, timer %s)\n",
           use_irq ? "on" : "off", timersig ? "on" : "off"));
@@ -646,7 +734,7 @@ static void bwfm_pump(void)
                 }
             }
             else if (unit->online && !hold_eapol(unit, rxbuf, len))
-                rx_deliver(LIBBASE, unit, rxbuf, len);
+                rx_give(LIBBASE, unit, rxbuf, len, tr, timersig, readsig);
             got = 1;
         }
 
@@ -654,10 +742,16 @@ static void bwfm_pump(void)
          * Spin guard: if the card interrupt keeps waking us with nothing to
          * read (chip int not clearing), stop using it and fall back to timer
          * polling - never worse than the old behaviour, never a busy loop.
+         * A resource that acknowledges its interrupt itself has nothing to
+         * guard against, and wakes us for its transmissions too.
          */
-        if (use_irq && (woke & irqmask) && !got)
+        if (guard && use_irq && (woke & irqmask) && !got)
         {
-            if (++idle >= 8)
+            if (++idle < 8)
+                ;
+            else if (BWFMGetCapabilities() & BWFM_CAP_IRQ_ACKED)
+                guard = 0;
+            else
             {
                 use_irq = 0;
                 BWFMSetRxSignal(NULL, 0);   /* release DAT1, as when polled */
@@ -2246,6 +2340,7 @@ static void handle_request(struct IOSana2Req *req)
         ObtainSemaphore(&unit->lock);
         AddTail(&opener->read_pending.mp_MsgList,
                 &req->ios2_Req.io_Message.mn_Node);
+        reader_posted(unit, req->ios2_PacketType);
         ReleaseSemaphore(&unit->lock);
         return;
     }

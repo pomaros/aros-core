@@ -12,6 +12,8 @@ prove control flow and ownership, not radio operation.
   resource refusal, input bounds and CONNECT after resource success. The
   resource's capability promises completed key negotiation for offloaded PSK.
 - `retry-pacing.py`: delayed retries despite a permanently latched wake signal.
+- `receive-hold.py`: a burst longer than the posted reads waits for its reader; a
+  type nobody reads, a refused frame or a reader that went away hold nothing up.
 
 The first three accept `--reject REV` to require that an older implementation
 fails the same behavioral assertions. A successful HOST run cannot establish
