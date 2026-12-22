@@ -23,7 +23,7 @@
 #include "../../aarch64-all/kernel/mapping.h"
 
 #if defined(__AROSEXEC_SMP__)
-#include <aros/apple/rxbatch.h>
+#include "rxbatch.h"
 #include "smp.h"
 struct AROSAppleRXBatch AROSAppleRXBatchControl = {
     .version = AROS_RX_BATCH_VERSION, .size = sizeof(struct AROSAppleRXBatch)

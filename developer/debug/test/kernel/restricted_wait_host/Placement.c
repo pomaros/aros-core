@@ -4,7 +4,7 @@
 #include <aros/kernel.h>
 #include <aros/apple/placement.h>
 #include <aros/apple/wakeroute.h>
-#include <aros/apple/rxbatch.h>
+#include "../../../../../arch/aarch64-apple/kernel/rxbatch.h"
 #include <proto/exec.h>
 #include <proto/kernel.h>
 

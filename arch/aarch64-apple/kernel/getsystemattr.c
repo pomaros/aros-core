@@ -28,7 +28,7 @@ extern struct KrnPlatformTimer AROSApplePlatformTimer;
 
 #include <aros/apple/placement.h>
 #include <aros/apple/wakeroute.h>
-#include <aros/apple/rxbatch.h>
+#include "rxbatch.h"
 #include "smp.h"
 #include <aros/apple/idle.h>
 #include <aros/apple/klog.h>

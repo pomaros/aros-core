@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 John KNIPPER */
 /* Licensed under the AROS Public License (APL) Version 1.1. */
 #ifndef AROS_APPLE_RX_BATCH_H
 #define AROS_APPLE_RX_BATCH_H

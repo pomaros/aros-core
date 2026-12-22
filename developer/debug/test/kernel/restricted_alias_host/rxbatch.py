@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 John KNIPPER
 # Licensed under the AROS Public License (APL) Version 1.1.
 """Run the Apple protection loop and descriptor engine on synthetic window leaves."""
 from pathlib import Path
@@ -38,7 +39,7 @@ pre = r"""
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-#include <aros/apple/rxbatch.h>
+#include "rxbatch.h"
 #include "code_window.h"
 #include "setprotection.c"
 #define __AROSEXEC_SMP__ 1
@@ -132,6 +133,6 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(pre + contains + "\n" + body + post)
     exe = path.with_suffix("")
     subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-I", kernel.parent/"include",
+                    "-fsanitize=address,undefined",
                     "-I", engine, "-I", kernel, path, "-o", exe], check=True)
     subprocess.run([exe], check=True, cwd=tmp)
