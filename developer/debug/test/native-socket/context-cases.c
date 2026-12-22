@@ -21,7 +21,8 @@ struct SocketBase {
     struct Node node;
     VOID *errnoPtr, *thisTask;
     int defErrno, errnoSize, sigIntrMask, *hErrnoPtr, defHErrno, res_socket;
-    BOOL hookBase, timer;
+    BOOL hookBase, shared;
+    struct SocketWaiter { BOOL timer; } waiter;
     int EventLock;
     struct List EventList;
 };
@@ -57,9 +58,10 @@ static VOID __ELL_Expunge(struct Library *base)
     assert(!allocations && !timers && !socketBaseList.first);
     expunges++;
 }
-static BOOL openSleepTimer(struct SocketBase *p)
+static VOID initSharing(struct SocketBase *p) { p->shared = TRUE; }
+static BOOL openSleepTimer(struct SocketWaiter *p)
 { if (fail_timer) return 0; p->timer = 1; timers++; return 1; }
-static VOID closeSleepTimer(struct SocketBase *p)
+static VOID closeSleepTimer(struct SocketWaiter *p)
 { if (closing) assert(master.lib_OpenCnt > 0 && !held);
   if (p->timer) { timers--; p->timer = 0; } }
 #include "api_hookbase.c"
@@ -79,7 +81,7 @@ int main(void)
     master.lib_OpenCnt--;
     struct SocketBase *p = api_hookbase_open();
     assert(p && master.lib_OpenCnt == UINT16_MAX && allocations == 1 && timers == 1);
-    assert(p->thisTask == &master && p->hookBase && p->res_socket == -1);
+    assert(p->thisTask == &master && p->hookBase && p->shared && p->res_socket == -1);
     assert(p->errnoPtr == &p->defErrno && p->hErrnoPtr == &p->defHErrno);
     dispose(p);
     master.lib_OpenCnt = 10;

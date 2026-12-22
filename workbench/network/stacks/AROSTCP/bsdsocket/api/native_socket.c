@@ -323,7 +323,7 @@ static LONG native_call(struct aros_socket_request *r, APTR expected)
     struct fd_lease lease={0};
     struct native_socket *object;
     struct SocketBase *context;
-    struct socket *table[1], *created=NULL;
+    struct socket *table[1]={NULL}, *created=NULL;
     LONG error=0, ret=0, fd=-1;
     ULONG size;
     fd_set reads,writes,excepts;
@@ -354,7 +354,13 @@ static LONG native_call(struct aros_socket_request *r, APTR expected)
     }
     context=api_hookbase_open();
     if (!context) { if (lease.private_record) FD_Release(&lease); return ENOMEM; }
+    /* The context is already listed, and another program's close walks the
+     * listed tables (forgetSocketOwner()): publish a filled slot, under the
+     * list's lock. The table stays until api_hookbase_close() has unlisted
+     * the context. */
+    ObtainSemaphore(&baselist_semaphore);
     context->dTable=table; context->dTableSize=1;
+    ReleaseSemaphore(&baselist_semaphore);
     switch (r->operation) {
     case AROS_SOCKET_CREATE:
         api_lock();
@@ -436,7 +442,6 @@ static LONG native_call(struct aros_socket_request *r, APTR expected)
     }
     if (!error && ret<0) error=context->defErrno;
     if (!error && r->operation!=AROS_SOCKET_CREATE) r->result=ret;
-    context->dTable=NULL; context->dTableSize=0;
     api_hookbase_close(context);
     if (lease.private_record) FD_Release(&lease);
     return error;

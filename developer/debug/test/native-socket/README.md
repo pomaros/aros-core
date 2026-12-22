@@ -15,8 +15,9 @@ one reservation identity per descriptor and one shared object for duplicates.
 It does not put that socket in a task's persistent descriptor table, use socket
 number tags, retain a creator Task, or borrow another task's sleep state.
 Each blocking operation opens a private caller context, attaches one private
-slot for the existing internal stack operations, and removes that slot before
-closing the context. A native integer of any registry-supported magnitude maps
+slot for the existing internal stack operations, and keeps that slot until the
+context is unlisted: another program's close walks the listed contexts, so the
+slot is filled before it is attached and stays readable. A native integer of any registry-supported magnitude maps
 to private slot zero for readiness; it is never inserted into a caller's fd_set.
 
 Operation admission retains the exact fd reservation and provider hook table

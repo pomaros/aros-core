@@ -29,6 +29,7 @@ typedef char *caddr_t;typedef uint32_t socklen_t;
 #define AROS_LH3(ret,name,a,b,c,bt,base,n,lib) ret name(a,b,c,bt base)
 #define AROS_LH4(ret,name,a,b,c,d,bt,base,n,lib) ret name(a,b,c,d,bt base)
 #define AROS_LH6(ret,name,a,b,c,d,e,f,bt,base,n,lib) ret name(a,b,c,d,e,f,bt base)
+struct MinNode {struct MinNode *mln_Succ,*mln_Pred;};
 struct Library {ULONG lib_OpenCnt;ULONG lib_Version;};
 struct SignalSemaphore {pthread_mutex_t mutex;};
 static atomic_int allocations, fail_at;

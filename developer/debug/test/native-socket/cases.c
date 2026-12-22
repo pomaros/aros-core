@@ -58,7 +58,7 @@ static void test_exported_buffer(void) {
  assert(!atomic_load(&fd_library_refs));
 }
 int main(void){
- init_lock(&registry.fd_Lock);init_lock(&syscall_semaphore);init_lock(&baselist_semaphore);
+ init_lock(&registry.fd_Lock);init_lock(&syscall_semaphore);init_lock(&baselist_semaphore);init_lock(&api_semaphore);
  registry.fd_LibNode.lib_Version=51;
  test_exported_buffer();
  assert(native_socket_setup());

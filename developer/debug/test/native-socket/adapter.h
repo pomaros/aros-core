@@ -12,7 +12,12 @@ static struct fd_base registry;
 #define FD_GetOwner(a) FD_GetOwner(a,&registry)
 static struct Library *FDBase=&registry.fd_LibNode;
 static struct Library master={10,1},*MasterSocketBase=&master;
-static struct SignalSemaphore syscall_semaphore,baselist_semaphore;
+static struct SignalSemaphore syscall_semaphore,baselist_semaphore,api_semaphore;
+/* the fences keep a waiting closer from starving; one lock is enough here */
+static void syscall_fence_shared(void){}
+static void api_semaphore_obtain(BOOL shared){(void)shared;ObtainSemaphore(&api_semaphore);}
+static void api_lock(void){syscall_fence_shared();api_semaphore_obtain(FALSE);}
+static void api_unlock(void){ReleaseSemaphore(&api_semaphore);}
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define SOCK_NONBLOCK 0x10000000
@@ -33,9 +38,7 @@ static spl_t splnet(void){return 0;}
 static void splx(spl_t value){(void)value;}
 #define soreadable(so) ((so)->so_rcv.sb_cc || (so)->so_error || ((so)->so_state & SS_CANTRCVMORE))
 #define sowriteable(so) ((so)->so_snd.sb_cc || (so)->so_error || ((so)->so_state & SS_CANTSENDMORE))
-struct DataBuffer {void *db_Addr;size_t db_Size;};
-struct SocketBase {void *thisTask;struct socket **dTable;int dTableSize,defErrno;
- struct DataBuffer selitems;struct newselbuf *p_sb;};
+struct SocketBase {void *thisTask;struct socket **dTable;int dTableSize,defErrno;};
 struct sockaddr {char bytes[16];};
 #define timeval fixture_timeval
 struct timeval {long tv_sec,tv_usec;};
@@ -48,22 +51,32 @@ static atomic_int contexts,created_count,destroyed_count,fail_context;
 static _Thread_local int last_seen;
 static atomic_int pause_recv,recv_entered,release_recv;
 static void *FindTask(void *unused){(void)unused;return &task;}
+/* The context this thread has listed, walked as forgetSocketOwner() does when
+ * any other program closes its library base in the middle of an operation. */
+static _Thread_local struct SocketBase *listed;
+static void walk_listed(void){
+ ObtainSemaphore(&baselist_semaphore);
+ if(listed&&listed->dTable)
+  for(int i=0;i<listed->dTableSize;i++)
+   if(listed->dTable[i])assert(listed->dTable[i]->so_pgid==NULL);
+ ReleaseSemaphore(&baselist_semaphore);
+}
 static struct SocketBase *api_hookbase_open(void){
  if(atomic_exchange(&fail_context,0))return NULL;
  struct SocketBase *p=calloc(1,sizeof(*p));assert(p);p->thisTask=FindTask(NULL);
- atomic_fetch_add(&contexts,1);return p;
+ atomic_fetch_add(&contexts,1);listed=p;walk_listed();return p;
 }
 static void api_hookbase_close(struct SocketBase *p){
- assert(p->thisTask==FindTask(NULL));assert(!p->dTable&&!p->selitems.db_Addr);
+ assert(p->thisTask==FindTask(NULL));
+ walk_listed();listed=NULL; /* the slot is readable until the context is unlisted */
  atomic_fetch_sub(&contexts,1);free(p);
 }
-static void freeDataBuffer(struct DataBuffer *p){free(p->db_Addr);p->db_Addr=NULL;}
 static struct socket *target(struct SocketBase *p){
  assert(p->thisTask==FindTask(NULL)&&p->dTableSize==1&&p->dTable[0]);
  last_seen=p->dTable[0]->id;return p->dTable[0];
 }
 static LONG socreate(int family,struct socket **so,int type,int protocol){
- (void)protocol;
+ (void)protocol;walk_listed();
  if(family!=2&&family!=28)return EAFNOSUPPORT;
  *so=calloc(1,sizeof(**so));assert(*so);(*so)->so_type=type;(*so)->id=atomic_fetch_add(&created_count,1)+1;return 0;
 }
@@ -95,21 +108,22 @@ static LONG native_setsockopt(LONG fd,LONG lev,LONG name,caddr_t b,ULONG len,str
 static LONG native_getsockname(LONG fd,caddr_t a,ULONG*l,struct SocketBase*p){(void)fd;target(p);if(*l>=16){memset(a,0,16);*l=16;}return 0;}
 static LONG native_getpeername(LONG fd,caddr_t a,ULONG*l,struct SocketBase*p){return native_getsockname(fd,a,l,p);}
 static LONG __IoctlSocket(LONG fd,ULONG cmd,caddr_t b,struct SocketBase*p){(void)fd;assert(cmd==FIONBIO);struct socket*so=target(p);ObtainSemaphore(&syscall_semaphore);if(*(int*)b)so->so_state|=SS_NBIO;else so->so_state&=~SS_NBIO;ReleaseSemaphore(&syscall_semaphore);return 0;}
-#ifndef NATIVE_POLL_ENGINE_TEST
 static LONG __WaitSelect(ULONG n,fd_set*r,fd_set*w,fd_set*e,struct timeval*t,ULONG*sig,struct SocketBase*p){
- (void)sig;assert(n==1);target(p);p->selitems.db_Addr=calloc(1,10);
+ (void)sig;assert(n==1);target(p);
  assert(!t||(t->tv_sec>=0&&t->tv_usec>=0));
  e->bits=0;r->bits=0;return w->bits?1:0;
 }
-#endif
-static void sbselqueue(struct sockbuf *buffer, struct SocketBase *context);
-#ifndef NATIVE_POLL_ENGINE_TEST
-static void sbselqueue(struct sockbuf *buffer, struct SocketBase *context){(void)buffer;(void)context;}
-static LONG __WaitNativePoll(ULONG count,struct timeval *timeout,struct SocketBase *context,
- int (*scan)(struct SocketBase*,APTR,int*,int*),APTR data){
- int ready,items;(void)count;(void)timeout;assert(!scan(context,data,&ready,&items));return ready;
+/* Readiness is qualified by developer/debug/test/readiness: here only the names. */
+struct newselbuf;
+static struct newselbuf *socket_poll_arm(struct socket *so,UWORD events,struct Task *who,ULONG signals){
+ (void)so;(void)events;(void)who;(void)signals;return NULL;
 }
-#endif
+static void socket_poll_disarm(struct newselbuf *sb){(void)sb;}
+static UWORD socket_poll_state(struct socket *so,UWORD events){(void)so;return events;}
+#define FD_Poll(a,b,c,d,e) fixture_fd_poll(a,b,c,d,e)
+static LONG fixture_fd_poll(struct fd_pollsource *sources,ULONG count,const struct timeval *timeout,ULONG *signals,LONG *ready){
+ (void)sources;(void)count;(void)timeout;(void)signals;(void)ready;assert(0);return ENOSYS;
+}
 #define __FDH_READ 1
 #define __FDH_WRITE 2
 #define __FDH_CLOSE 3
@@ -123,4 +137,5 @@ static void CloseLibrary(struct Library*base){assert(base==FDBase);assert(atomic
 typedef struct {void *fcb;} fdesc;
 static fdesc *__getfdesc(int fd){(void)fd;return NULL;}
 static int __getfirstfd(int minimum){return minimum;}
+static int __posixc_tty_ioctl(int fd,fdesc *desc,int request,APTR arg){(void)fd;(void)desc;(void)request;(void)arg;errno=ENOTTY;return -1;}
 static int close(int fd){(void)fd;assert(0);return -1;}

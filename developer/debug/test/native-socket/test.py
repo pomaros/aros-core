@@ -63,6 +63,8 @@ source=a.output/'fixture.c';binary=a.output/'fixture'
 source.write_text(unit)
 command=['clang','-std=c11','-g','-O1','-pthread','-Wall','-Wextra',
          '-Werror=implicit-function-declaration','-fsanitize=address,undefined',
+         # an unset slot must fail every time, not when the stack happens to be dirty
+         '-ftrivial-auto-var-init=pattern',
          '-fno-omit-frame-pointer',str(source),'-o',str(binary)]
 subprocess.run(command,check=True)
 subprocess.run([str(binary)],check=True,timeout=30)
