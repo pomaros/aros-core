@@ -19,6 +19,7 @@
 #include <exec/tasks.h>
 #include <resources/task.h>
 #include <stdlib.h>
+#include <time.h>
 
 #define ROUNDS  20
 
@@ -106,6 +107,8 @@ static int task_gone(void)
             Delay(5);
         there = 0;
         list = LockTaskList(LTF_ALL);
+        if (list == NULL)
+            return 0;
         while ((t = NextTaskEntry(list, LTF_ALL)) != NULL)
             if (GetETaskID(t) == ended_id)
                 there = 1;
@@ -179,10 +182,13 @@ static void linger(const char *how)
 {
     unsigned short port;
     int l = listener(&port);
+    time_t start = time(NULL);
 
     CU_ASSERT_EQUAL(run(how, ntohs(port)), 0);
     CU_ASSERT(ended_id != 0);
     CU_ASSERT(task_gone());
+    /* SystemTags() may return only after the end: far below the 30 s */
+    CU_ASSERT(time(NULL) - start < 15);
     CloseSocket(l);
 }
 
