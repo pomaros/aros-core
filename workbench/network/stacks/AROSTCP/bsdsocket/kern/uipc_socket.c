@@ -291,6 +291,8 @@ register struct socket *so;
             if((socketBase = FindSocketBase(FindTask(NULL)))
                     == NULL)
                 goto drop; /* couldn't find */
+            if(socketBase->ended)
+                goto drop; /* the end of a task waits for no peer */
             timeo = (so->so_linger.tv_sec
                      || so->so_linger.tv_usec) ?
                     &so->so_linger : NULL;

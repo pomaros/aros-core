@@ -49,6 +49,12 @@ pointer, resolver state, and a private timer. A single `MasterSocketBase` tracks
 open count for expunge. Closing a base closes all sockets it still owns (`__CloseSocket`), which
 may block for `SO_LINGER`.
 
+A task that ends without closing its base has it closed by the stack (`closeEndedTaskBase()` in
+`api/amiga_api.c`, a `task.resource` hook that runs on the ending task). That close never lingers:
+the base is marked `ended` and `soclose()` skips the wait. An unshared base therefore ends with the
+task that opened it. A program whose opener ends while other tasks still use the sockets must share
+the base (`SBTC_CAN_SHARE_LIBRARY_BASES`): a shared base has no task and stays until it is closed.
+
 Descriptors are also reachable through **`fd.library`**: `api/amiga_fdhooks.c` registers
 `read`/`write`/`close`/`dup` hooks for `FD_OWNER_BSDSOCKET`, so a `posixc` program (or any other
 `fd.library` consumer) can operate on a socket descriptor without knowing it is a socket. Each

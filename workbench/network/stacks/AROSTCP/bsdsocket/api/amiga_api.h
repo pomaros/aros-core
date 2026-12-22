@@ -187,6 +187,7 @@ struct SocketBase {
   UBYTE			closing;      /* UL_Close is closing the table */
   struct Task *		closer;       /* the task closing a shared base */
   UBYTE			hookBase;     /* api_hookbase_open(), sleeping only */
+  UBYTE			ended;        /* its task has ended: closing never waits */
 /*
  * -- sharing among the tasks of a program (SBTC_CAN_SHARE_LIBRARY_BASES) --
  * A shared base belongs to the program, not to the task that opened it,

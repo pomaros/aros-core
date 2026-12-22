@@ -6,22 +6,27 @@
     the stack closes its sockets when its task ends.
     - its UDP port is free again, though it opened the library twice;
     - its peer reads the end of the connection;
-    - SO_LINGER does not hold the end of the task up;
+    - SO_LINGER does not hold the end of the task up, nor when the socket has
+      two descriptors;
     - no descriptor number is lost over many such programs.
     Usage:  cunit-net-taskend
 */
 
 #include "socktest.h"
 #include <proto/dos.h>
+#include <proto/task.h>
 #include <dos/dostags.h>
+#include <exec/tasks.h>
+#include <resources/task.h>
 #include <stdlib.h>
-#include <time.h>
 
 #define ROUNDS  20
 
 struct Library *SocketBase = NULL;
+APTR TaskResBase = NULL;
 
 static const char *progname;
+static volatile ULONG ended_id;     /* the last run()'s task, which wrote it */
 
 int init_suite(void) { return 0; }
 int clean_suite(void) { return 0; }
@@ -47,15 +52,21 @@ static int leave(const char *how, int port)
     len = st_loopback(family, &dst, htons(port));
     if (s < 0 || connect(s, (struct sockaddr *)&dst, len) != 0)
         return 20;
-    if (strcmp(how, "linger") == 0) {
+    if (strncmp(how, "linger", 6) == 0) {
         static char fill[4096];
-        LONG on = 1;
+        LONG on = 1, off = 0;
 
-        setsockopt(s, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+        if (setsockopt(s, SOL_SOCKET, SO_LINGER, &l, sizeof(l)) != 0 ||
+                IoctlSocket(s, FIONBIO, (char *)&on) != 0)
+            return 20;
         /* more than the peer, which does not read, has room for */
-        IoctlSocket(s, FIONBIO, (char *)&on);
         while (send(s, fill, sizeof(fill), 0) > 0)
             ;
+        /* a non-blocking socket does not linger */
+        if (Errno() != EWOULDBLOCK || IoctlSocket(s, FIONBIO, (char *)&off) != 0)
+            return 20;
+        if (strcmp(how, "linger2") == 0 && Dup2Socket(s, -1) < 0)
+            return 20;
     }
     return 0;
 }
@@ -67,17 +78,40 @@ static int run(const char *how, int port)
     BPTR in, out;
     LONG rc;
 
+    ended_id = 0;
     cmd[0] = '"';
-    if (!NameFromLock(GetProgramDir(), cmd + 1, sizeof(cmd) - 40) ||
-            !AddPart(cmd + 1, FilePart((STRPTR)progname), sizeof(cmd) - 40))
+    if (!NameFromLock(GetProgramDir(), cmd + 1, sizeof(cmd) - 60) ||
+            !AddPart(cmd + 1, FilePart((STRPTR)progname), sizeof(cmd) - 60))
         return -1;
-    sprintf(cmd + strlen(cmd), "\" --leave %s %d", how, port);
+    sprintf(cmd + strlen(cmd), "\" --leave %s %d %lu", how, port,
+            (unsigned long)&ended_id);
     in = Open("NIL:", MODE_OLDFILE);
     out = Open("NIL:", MODE_NEWFILE);
     rc = SystemTags(cmd, SYS_Input, in, SYS_Output, out, TAG_DONE);
     Close(in);
     Close(out);
     return rc;
+}
+
+/* Waits up to 5 s for the end of the last run()'s task: it closes its sockets
+ * after its program returned, and SystemTags() may return before that. */
+static int task_gone(void)
+{
+    struct TaskList *list;
+    struct Task *t;
+    int i, there = 1;
+
+    for (i = 0; i < 50 && there; i++) {
+        if (i)
+            Delay(5);
+        there = 0;
+        list = LockTaskList(LTF_ALL);
+        while ((t = NextTaskEntry(list, LTF_ALL)) != NULL)
+            if (GetETaskID(t) == ended_id)
+                there = 1;
+        UnLockTaskList(list, LTF_ALL);
+    }
+    return !there;
 }
 
 /* Binds port, which the ended program had: the shell that ran it may end a
@@ -141,15 +175,25 @@ static void testPEER(void)
     CloseSocket(l);
 }
 
-static void testLINGER(void)
+static void linger(const char *how)
 {
     unsigned short port;
     int l = listener(&port);
-    time_t start = time(NULL);
 
-    CU_ASSERT_EQUAL(run("linger", ntohs(port)), 0);
-    CU_ASSERT(time(NULL) - start < 10);
+    CU_ASSERT_EQUAL(run(how, ntohs(port)), 0);
+    CU_ASSERT(ended_id != 0);
+    CU_ASSERT(task_gone());
     CloseSocket(l);
+}
+
+static void testLINGER(void)
+{
+    linger("linger");
+}
+
+static void testLINGER2(void)
+{
+    linger("linger2");
 }
 
 static void testNUMBERS(void)
@@ -175,8 +219,14 @@ int main(int argc, char **argv)
     int ok;
 
     progname = argv[0];
-    if (argc > 3 && strcmp(argv[1], "--leave") == 0)
+    if (argc > 4 && strcmp(argv[1], "--leave") == 0) {
+        /* one address space: tell the parent which task to wait for */
+        *(volatile ULONG *)strtoul(argv[4], NULL, 10) = GetETaskID(FindTask(NULL));
         return leave(argv[2], atoi(argv[3]));
+    }
+    TaskResBase = OpenResource("task.resource");
+    if (TaskResBase == NULL)
+        return 20;
     SocketBase = OpenLibrary("bsdsocket.library", 4);
     if (SocketBase == NULL) {
         printf("bsdsocket.library 4 not available - skipping TASKEND tests\n");
@@ -192,6 +242,7 @@ int main(int argc, char **argv)
     ok = p != NULL && CU_add_test(p, "UDP", testUDP) != NULL
         && CU_add_test(p, "PEER", testPEER) != NULL
         && CU_add_test(p, "LINGER", testLINGER) != NULL
+        && CU_add_test(p, "LINGER2", testLINGER2) != NULL
         && CU_add_test(p, "NUMBERS", testNUMBERS) != NULL;
     if (ok) {
         CU_basic_set_mode(CU_BRM_VERBOSE);

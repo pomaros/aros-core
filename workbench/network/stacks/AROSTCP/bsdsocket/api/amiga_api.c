@@ -850,7 +850,6 @@ AROS_UFH3S(void, closeEndedTaskBase,
     AROS_USERFUNC_INIT
 
     struct SocketBase *p;
-    int i;
 
     if(msg->tnm_Action != TNA_REMOVED || task != FindTask(NULL))
         return;
@@ -871,17 +870,9 @@ AROS_UFH3S(void, closeEndedTaskBase,
     p->errorHook = NULL;
     p->LogTag = NULL;
 
-    /* The end of a task does not wait for a peer. No time to linger means
-     * a reset instead of a wait: that one stays. */
-    ObtainSyscallSemaphore(p);
-    if(p->dTable)
-        for(i = 0; i < p->dTableSize; i++)
-            if(FD_ISSET(i, (fd_set *)(p->dTable + p->dTableSize)) &&
-                    p->dTable[i] != NULL && p->dTable[i]->so_refcnt == 1 &&
-                    (p->dTable[i]->so_linger.tv_sec || p->dTable[i]->so_linger.tv_usec))
-                p->dTable[i]->so_options &= ~SO_LINGER;
-    ReleaseSyscallSemaphore(p);
-
+    /* The hook runs under task.resource's list lock: soclose() must not
+     * linger in it. */
+    p->ended = TRUE;
     __UL_Close(p);
 
     AROS_USERFUNC_EXIT
