@@ -87,8 +87,9 @@ static int silent(uint64_t seconds)
  * inside its own turn still holds its claim. Taking that one is for good,
  * since nothing says the service will not go on from where it stopped: it
  * finds the claim gone at its next access to the hardware and stays there
- * (usbdev_platform.c). Only a CPU that halted or a lock that is never
- * released asks for this, on a machine that has to be restarted anyway.
+ * (usbdev_platform.c). Until that access the two may overlap: this is a last
+ * attempt, not a guarantee. Only a CPU that halted or a lock that is not
+ * released for seconds asks for it, on a machine to be restarted anyway.
  */
 static int turn(uint64_t seconds, int take)
 {
