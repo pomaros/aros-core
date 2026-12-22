@@ -51,6 +51,9 @@ struct SignalSemaphore thread_sem, tls_sem;
 typedef struct { void (*destructor)(void *); BOOL used; } TLSKey;
 TLSKey tlskeys[PTHREAD_KEYS_MAX];
 volatile BOOL __pthread_exiting;
+/* The program's exit stops no worker here (thread_end_host.py). */
+static void __pthread_TaskExit(int returncode) { (void)returncode; }
+static void __stdc_set_taskexit(void (*func)(int)) { assert(func == __pthread_TaskExit); }
 static inline APTR NewStackSwap(APTR s, APTR f, APTR a) { (void)s; (void)f; (void)a; abort(); }
 struct StackSwapArgs { IPTR Args[8]; }; struct StackSwapStruct { APTR stk_Lower, stk_Upper, stk_Pointer; };
 

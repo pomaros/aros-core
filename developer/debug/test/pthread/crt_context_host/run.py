@@ -29,11 +29,13 @@ threadinfo = it[it.index('typedef struct\n{\n    void *(*start)(void *);'):it.in
 admission = block(it, 'struct PThreadAdmission\n')+';\n'+block(it, 'struct PThreadLife\n')+';'
 clear = block(c, 'static void ClearThreadInfo(')
 release = block(c, 'static void ReleaseAdmission(')
+states = '\n'.join(re.findall(r'^#define THREAD_(?:RUNNING|DESTRUCTORS|DESTRUCTED) .*$', it, re.M))
+destructors = block(c, 'static void RunDestructors(ThreadInfo *inf)')
 starter = block(c, 'static void StarterFunc(void)')
 body = c[c.rindex('*****************************************************************************/\n{') + len('*****************************************************************************/\n'):]
 creator = 'int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)(void *), void *arg)\n' + body
 helpers = 'ThreadInfo *threads[PTHREAD_THREADS_MAX];\npthread_t threads_used;\n' + block(pc, 'ThreadInfo *GetThreadInfo(pthread_t thread)') + '\n' + block(pc, 'pthread_t GetThreadId(struct Task *task)') + '\n'
-actual = '\n'.join([threadinfo, admission, helpers, clear, release, starter, creator])
+actual = '\n'.join([states, threadinfo, admission, helpers, clear, release, destructors, starter, creator])
 for n in ['pthread_create', 'pthread_t', 'pthread_attr_t', 'pthread_attr_init']:
     actual = re.sub(r'\b' + n + r'\b', 'aros_' + n, actual)
 actual = actual.replace('PTHREAD_CREATE_DETACHED', 'AROS_CREATE_DETACHED')
