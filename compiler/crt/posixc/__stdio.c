@@ -157,4 +157,23 @@ int __init_stdio(struct PosixCIntBase *PosixCIntBase)
     return 1;
 }
 
+/* A library that holds an ended base (__fdesc.c, __fd_program_close()) names
+   its standard streams through it. The base's own went with its pool. A FILE
+   only says which descriptor it is for, and that is looked up in the calling
+   task's table: these serve every ended base. */
+void __stdio_orphan(struct PosixCIntBase *PosixCIntBase)
+{
+    static FILENODE streams[] =
+    {
+        { .File = { .flags = __POSIXC_STDIO_READ, .fd = STDIN_FILENO } },
+        { .File = { .flags = __POSIXC_STDIO_WRITE | __POSIXC_STDIO_APPEND, .fd = STDOUT_FILENO } },
+        { .File = { .flags = __POSIXC_STDIO_WRITE | __POSIXC_STDIO_APPEND, .fd = STDERR_FILENO } },
+    };
+    struct PosixCBase *PosixCBase = (struct PosixCBase *)PosixCIntBase;
+
+    PosixCBase->_stdin  = FILENODE2FILE(&streams[0]);
+    PosixCBase->_stdout = FILENODE2FILE(&streams[1]);
+    PosixCBase->_stderr = FILENODE2FILE(&streams[2]);
+}
+
 ADD2OPENLIB(__init_stdio, 5);

@@ -34,6 +34,10 @@ typedef struct
 /* Allocate a FILE wrapper without validating or changing its descriptor. */
 extern FILE *__stdio_file(int fd, int oflags);
 
+struct PosixCIntBase;
+/* The standard streams of a base that ended while a library holds it. */
+extern void __stdio_orphan(struct PosixCIntBase *base);
+
 extern int __smode2oflags(const char *mode);
 extern int __oflags2sflags(int oflags);
 

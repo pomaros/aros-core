@@ -157,7 +157,7 @@ struct PosixCIntBase {
 
     /* __posixc_signal.c: the program this task runs in the process, at the
        end likewise: the open count when it started, and the opens taken
-       during it and held at its end (see PROGRAM_ENDED) */
+       during it and held at its end (see PROGRAM_ENDED, THREAD_ENDED) */
     ULONG program_opens;
     ULONG program_held;
 };
@@ -184,6 +184,11 @@ struct PosixCIntBase *__cwd_runtime_base(void);
    base that libraries the program loaded took and keep, which do not keep
    the process (__fdesc.c, __fd_program_close()). */
 #define PROGRAM_ENDED 0x00000008
+
+/* __cwd_runtime.c: the same for the base of one of the program's threads,
+   once the thread has left the program: all but its own open are then
+   libraries' it loaded. */
+#define THREAD_ENDED 0x00000010
 
 /* __threadhook.c: picks the malloc pool of the stdc bases this task opens */
 void __posixc_inherit_mempool(struct StdCBase *StdCBase, int inherit);

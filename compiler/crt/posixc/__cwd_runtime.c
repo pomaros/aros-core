@@ -410,6 +410,15 @@ struct Library *__cwd_admission_leave(struct __cwd_admission *a)
 {
     struct Library *worker = a ? a->worker : NULL;
     if (a) {
+        struct PosixCIntBase *base = (struct PosixCIntBase *)worker;
+        /* The thread itself leaves, not one that abandons it frozen: what
+           else is open on its base belongs to libraries it loaded, and the
+           caller's close ends the base for all of them (__fdesc.c). */
+        if (base && base->cwd_runtime &&
+            base->cwd_runtime->owner_id == GetETaskID(FindTask(NULL))) {
+            base->program_held = __GM_GetBaseOpenCount(base) - 1;
+            base->flags |= THREAD_ENDED;
+        }
         __fd_namespace_drop(a->descriptors);
         __cwd_context_release(a->context);
         FreeVec(a);

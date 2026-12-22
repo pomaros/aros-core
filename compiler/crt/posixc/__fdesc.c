@@ -28,6 +28,7 @@
 #include <limits.h>
 
 #include "__fdesc.h"
+#include "__stdio.h"
 #include "__fd_namespace.h"
 #include "__cwd_runtime.h"
 #include "__reclock.h"
@@ -1138,15 +1139,23 @@ void __exit_fd(struct PosixCIntBase *PosixCBase)
    closed, the record locks released, the children and signals let go,
    the standard bases it published closed. The base then only serves
    those references: the task's later opens get a new base, and the last
-   close frees it, from any task. */
+   close frees it, from any task.
+
+   A thread of the program is in the same position with its own base, when
+   it is the one that loaded the library: that base would keep the program's
+   table, and the ended thread in its process, for as long as the library
+   stays loaded (THREAD_ENDED, __cwd_admission_leave()). */
 static int __fd_program_close(struct PosixCIntBase *base)
 {
-    if (!(base->flags & PROGRAM_ENDED) || !base->program_held ||
+    struct PosixCIntBase *owner = (base->flags & THREAD_ENDED) ? NULL : base;
+
+    if (!(base->flags & (PROGRAM_ENDED | THREAD_ENDED)) || !base->program_held ||
         __GM_GetBaseOpenCount(base) != base->program_held + 1 ||
-        base->fd_owner != base || !base->fd_namespace ||
+        base->fd_owner != owner || !base->fd_namespace ||
         base->sigthread.task != FindTask(NULL) || !__cwd_runtime_can_unbind(base))
         return TRUE;
     __GM_RetireBase(base);
+    __stdio_orphan(base);
     return TRUE;
 }
 

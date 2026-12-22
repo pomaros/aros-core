@@ -31,6 +31,8 @@
       as when a library the program loaded opened it in the program's
       task (egl.library) and stays loaded. The next process started
       must still get the lock.
+    - lock-heldthread: the same, the library loaded by a thread that has
+      ended since. Its standard streams must still work.
 
     - thread-*: two workers wait on a condition, where the program's exit
       can end them, and the program has loaded a shared library linked
@@ -45,6 +47,7 @@
 */
 
 #include <proto/exec.h>
+#include <libraries/posixc.h>
 #include <libraries/stdc.h>
 
 #include <errno.h>
@@ -114,7 +117,7 @@ static int get_result(const char *file, char *line, size_t size, int ms)
 
 struct work
 {
-    const char *how;    /* read, fread, poll, lockwait, flock, spin, held */
+    const char *how;    /* read, fread, poll, lockwait, flock, spin, held, heldthread */
     int fd;
     int lockfd;
     volatile int ready;
@@ -159,7 +162,7 @@ static void *worker(void *arg)
     w->ready = 1;
     if (!strcmp(w->how, "read"))
         read(w->fd, buf, sizeof(buf));
-    else if (!strcmp(w->how, "fread") || !strcmp(w->how, "held"))
+    else if (!strcmp(w->how, "fread") || !strncmp(w->how, "held", 4))
     {
         FILE *f = fdopen(w->fd, "r");
 
@@ -200,6 +203,13 @@ static int spawn_with(const char *mode, const char *file, int in, int out,
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
     return err;
+}
+
+/* A library loaded by this thread, which keeps the C runtime open here. */
+static void *loader(void *arg)
+{
+    *(struct PosixCBase **)arg = (struct PosixCBase *)OpenLibrary((CONST_STRPTR)"posixc.library", 0);
+    return NULL;
 }
 
 /* child <kind> <how> <tag>: kind pipe, lock or pty */
@@ -284,6 +294,22 @@ static int child(const char *kind, const char *how, const char *tag)
     {
         printf("[XFD] child: OpenLibrary posixc.library failed\n");
         return 1;
+    }
+    if (!strcmp(how, "heldthread"))
+    {
+        struct PosixCBase *held = NULL;
+
+        if (pthread_create(&t, NULL, loader, &held) || pthread_join(t, NULL) || !held)
+        {
+            printf("[XFD] child: the loading thread failed\n");
+            return 1;
+        }
+        if (fileno(held->_stdin) != 0 || fileno(held->_stdout) != 1 || fileno(held->_stderr) != 2 ||
+            fputs("[XFD] child: the library writes\n", held->_stdout) == EOF)
+        {
+            printf("[XFD] child: the library lost its standard streams\n");
+            return 1;
+        }
     }
     return 0;
 }
@@ -485,7 +511,7 @@ static void case_lock(const char *how)
         fl.l_start = 0;
         /* lock-held: the next process asks first, as a program started
            again after the child's would */
-        if (!strcmp(how, "held") && ((err = run_argv(argv, &code)) || code))
+        if (!strncmp(how, "held", 4) && ((err = run_argv(argv, &code)) || code))
         {
             if (err)
                 FAIL(name, "the next process: %s", strerror(err));
@@ -581,6 +607,7 @@ int main(int argc, char **argv)
     case_lock("flock");
     case_lock("spin");
     case_lock("held");
+    case_lock("heldthread");
     case_pty("read");
     case_pty("fread");
     case_thread("end");
