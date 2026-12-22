@@ -5,13 +5,19 @@
 #include <stdint.h>
 
 #define AROS_APPLE_KATTR_RX_BATCH UINT32_C(0x83f1001b)
-#define AROS_RX_BATCH_VERSION 1
+#define AROS_RX_BATCH_VERSION 2
 #define AROS_RX_BATCH_PAGES 16U
 
-/* Bit zero selects batching. Higher bits identify the controller epoch.
+#define AROS_RX_GROUP 1U
+#define AROS_RX_LEAF 2U
+#define AROS_RX_GAP 4U
+#define AROS_RX_MASK 7U
+#define AROS_RX_GAP_US 12U
+
+/* Low bits select the experiment. Higher bits identify the controller epoch.
  * Counters are cumulative across switches. Elapsed time includes preemption. */
 struct AROSAppleRXBatch {
     uint32_t version, size, policy;
-    uint64_t ranges, pages, rendezvous, elapsed_us, failures;
+    uint64_t ranges, pages, rendezvous, elapsed_us, failures, gaps;
 };
 #endif

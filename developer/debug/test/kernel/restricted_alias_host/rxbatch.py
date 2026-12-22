@@ -17,11 +17,20 @@ window = (kernel / "code_window.c").read_text()
 a = window.index("int AROSAppleCodeWindowContains(")
 contains = window[a:window.index("\n}", a)+2]
 # Replace only privileged assembly and cache operations. Keep the actual walk.
+invalidate = body[body.index("static void invalidate_translation("):
+                  body.index("static void synchronize_code_page(")]
+invalidate = invalidate.replace(
+    '__asm__ volatile("dsb ishst; tlbi vaae1is,%0; dsb ish; isb" :: "r"(va) : "memory");',
+    'assert(held && locked && va == (base >> 12) + invalidations / 4); ++narrow; ++invalidations;')
+invalidate = invalidate.replace(
+    '__asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");',
+    'assert(held && locked); ++invalidations;')
+body = body.replace('__asm__ volatile("yield" ::: "memory");', 'assert(!held && !locked);')
 body = body[:body.index("static void clean_descriptors(")] + r"""
 static void clean_descriptors(void *c,const void *slot,size_t n) {
     assert(c && slot && n==8 && locked && held);
 }
-static void invalidate_translation(void *c) {assert(c && held); ++invalidations;}
+""" + invalidate + r"""
 static void synchronize_code_page(void *c,uint64_t p,size_t n) {
     assert(c && held && p==base+syncs*4096 && n==4096);
     uint64_t v=leaf[origin+syncs++];
@@ -61,15 +70,18 @@ pre = r"""
 #define AROSApplePageFreeRaw(p,n) assert(0)
 #define AROSAppleRuntimeSupervisor(fn) (assert(held),fn())
 #define AROSAppleRuntimeLocal() (&local)
-static struct {unsigned interrupt_depth;} local;
+typedef struct {int ThisTask,IDNestCnt,TDNestCnt;} tls_t;
+static tls_t tls;
+static struct AROSAppleRuntimeLocal {unsigned interrupt_depth; tls_t *exec_tls;} local;
+static unsigned narrow,saved,stalled;
 static _Alignas(4096) uint64_t tables[3][512], leaf[1024];
 static uint64_t base,clock_us;
 static unsigned locked,held,stops,fail_at,origin,syncs,invalidations,aliases,records,arena;
 static int AROSApplePageMapLock;
-static uint64_t AROSAppleSMPTimeUS(void){assert(!locked);return ++clock_us;}
-static uint64_t AROSApplePageMapAcquire(void){assert(!locked);locked=1;return 7;}
+static uint64_t AROSAppleSMPTimeUS(void){assert(!locked && !held);return stalled?0:++clock_us;}
+static uint64_t AROSApplePageMapAcquire(void){assert(!locked);locked=1;return saved;}
 static void AROSAppleMemoryLockRelease(int *p,uint64_t s){
-    assert(locked && !held && p==&AROSApplePageMapLock && s==7);locked=0;
+    assert(locked && !held && p==&AROSApplePageMapLock && s==saved);locked=0;
 }
 static uint64_t AROSApplePageMutationBegin(void){
     assert(locked && !held);if(++stops==fail_at)return 0;held=1;return 9;
@@ -92,40 +104,62 @@ static void reset(unsigned mode) {
     tables[2][1]=(uintptr_t)(leaf+512)|3;
     for(unsigned i=0;i<1024;++i) leaf[i]=((i+1)*4096)|3|AP_USER|PXN|UXN;
     locked=held=stops=fail_at=syncs=invalidations=aliases=records=arena=0;
-    control.policy=mode;
+    local.exec_tls=&tls;
+    tls=(tls_t){1,-1,-1};
+    saved=0x80; /* native FIQ enabled */
+    stalled=narrow=control.gaps=0;
+    control.policy=mode | (27U << 3);
     control.ranges=control.pages=control.rendezvous=control.failures=control.elapsed_us=0;
 }
 int main(void) {
     assert(!control.policy);
-    for(unsigned mode=0;mode<2;++mode) {
+    for(unsigned mode=0;mode<8;++mode) {
+        if(mode==4 || mode==6)continue;
         reset(mode);
         assert(AROSApplePageProtect((void *)(base+1),256*4096,RX));
-        assert(stops==(mode?17:257) && stops==control.rendezvous);
+        assert(stops==((mode&1)?17:257) && stops==control.rendezvous);
         assert(!held && !locked && syncs==257 && aliases==257 && invalidations==4*257);
         assert(records==1 && control.pages==257 && control.ranges==1);
-        assert(control.elapsed_us==1 && !control.failures);
+        assert(narrow==((mode&2)?4*257:0));
+        assert(control.gaps==((mode&4)?16:0));
+        assert(control.elapsed_us==1+control.gaps*13 && !control.failures);
         for(unsigned i=0;i<1024;++i) {
             uint64_t perms=(i>=origin && i<origin+257)?AP_RO:(PXN|UXN);
             assert(leaf[i]==(((i+1)*4096)|3|AP_USER|perms));
         }
     }
-    reset(1);fail_at=2;
+    for(unsigned guard=0;guard<6;++guard) {
+        reset(7);
+        switch(guard){
+        case 0: saved=0xc0;break;
+        case 1: tls.IDNestCnt=0;break;
+        case 2: tls.TDNestCnt=0;break;
+        case 3: tls.ThisTask=0;break;
+        case 4: local.exec_tls=NULL;break;
+        case 5: stalled=1;break;
+        }
+        assert(AROSApplePageProtect((void *)base,256*4096,RX));
+        assert(stops==16 && !control.gaps && !held && !locked);
+    }
+    struct AppleProtectionOperation op={.leaf_only=1};
+    assert(!take_table(&op,12) && !op.leaf_only && op.needs_tables);
+    reset(7);fail_at=2;
     assert(!AROSApplePageProtect((void *)base,256*4096,RX));
     assert(!locked && !held && !records && syncs==16 && control.failures==1);
-    reset(1);leaf[origin+19]=0;
+    reset(7);leaf[origin+19]=0;
     assert(!AROSApplePageProtect((void *)base,256*4096,RX));
     assert(!locked && !held && !records && syncs==19 && aliases==19 && control.failures==1);
-    reset(1);assert(AROSApplePageProtect((void *)base,255*4096,RX));
-    assert(stops==255 && !control.ranges);
-    reset(1);assert(AROSApplePageProtect((void *)base,256*4096,RX|MAP_Supervisor));
-    assert(stops==256 && !control.ranges);
-    reset(1);assert(!AROSApplePageProtect((void *)base,256*4096,RX|MAP_Writable));
+    reset(7);assert(AROSApplePageProtect((void *)base,255*4096,RX));
+    assert(stops==255 && !narrow && !control.ranges);
+    reset(7);assert(AROSApplePageProtect((void *)base,256*4096,RX|MAP_Supervisor));
+    assert(stops==256 && !narrow && !control.ranges);
+    reset(7);assert(!AROSApplePageProtect((void *)base,256*4096,RX|MAP_Writable));
     assert(!stops && !control.ranges);
-    reset(1);arena=1;
+    reset(7);arena=1;
     tables[0][0]=tables[0][base>>39];base=origin*4096;
     assert(AROSApplePageProtect((void *)base,256*4096,RX));
-    assert(stops==4 && !control.ranges);
-    puts("PASS 257 RX pages, 257 vs 17 stops, identical leaves and cache/TLB calls, failure and scope checks");
+    assert(stops==4 && !narrow && !control.ranges);
+    puts("PASS 257 RX pages, 6 modes, 257 vs 17 stops, TLB addresses, gap guards, failures and scope");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

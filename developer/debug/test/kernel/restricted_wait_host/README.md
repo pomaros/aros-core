@@ -129,13 +129,28 @@ the migration and concurrent mask changes in developer/debug/test/smp/smpaffinit
 
 ## Large native executable mappings on Apple SMP
 
-Keep both scheduling policies off. On one boot use `Placement rx off` as
-the reference and `Placement rx batch` for groups of up to 16 pages. Return
-to `Placement rx off` after testing. The initial setting is off. Only
-read/execute requests for at least 1 MiB wholly inside the code window
-qualify. Each call samples the policy once. Each page retains its normal
-descriptor checks, cache synchronization, TLB invalidations and alias checks.
-All other protection requests retain the existing limits.
+Keep both scheduling policies off. On one boot compare one candidate at
+a time to `Placement rx off`, the initial setting. Return to off afterwards.
+Only read/execute requests for at least 1 MiB wholly inside the code window
+qualify. Each call samples the policy once and retains the normal descriptor,
+cache and alias checks. Each leaf still uses break-before-make. Invalidation
+of a single VA reaches all ASIDs and peers. Splitting a block always falls
+back to full invalidation.
+
+| Placement rx | Pages per rendezvous | TLB invalidation | Peer interval |
+|---|---:|---|---|
+| off | 1 | full | none |
+| batch | 16 | full | none |
+| leaf | 1 | single VA | none |
+| burst | 16 | single VA | none |
+| gap | 16 | full | 12 µs |
+| pace | 16 | single VA | 12 µs |
+
+For the last two modes the publisher briefly waits between groups with the
+lock released. It skips the interval for masked interrupts, Disable, Forbid
+and missing task context. RX2 counts intervals reaching the deadline as
+`gaps`. Reject a paced run with no gaps. The private control version changed
+so build Placement from the matching sources.
 
 Read `Placement rx` before launch and after settling. Compare deltas at
 the same epoch. The independent cumulative counters cover all qualifying
@@ -147,6 +162,6 @@ timeout, crash, failed close or unexpected policy. Check the kernel log for
 long individual stops. A switch cannot cancel an in-flight call.
 
 Run `python3 ../restricted_alias_host/rxbatch.py` from this directory.
-It checks both modes with the native protection loop and the AArch64 page
+It checks all six modes with the native protection loop and the AArch64 page
 table walker on host memory. The host spies verify calls to cache and TLB
 operations. Actual CPU stop duration and coherence need target testing.

@@ -24,6 +24,7 @@
 
 #if defined(__AROSEXEC_SMP__)
 #include "rxbatch.h"
+#include "../exec/tls.h"
 #include "smp.h"
 struct AROSAppleRXBatch AROSAppleRXBatchControl = {
     .version = AROS_RX_BATCH_VERSION, .size = sizeof(struct AROSAppleRXBatch)
@@ -37,6 +38,7 @@ struct AppleProtectionOperation {
     uint64_t *tables[2];
     unsigned used;
     unsigned needs_tables;
+    unsigned leaf_only;
 };
 static struct AppleProtectionOperation protection_operation;
 /* Debugger-readable counters, serialized by PageMapLock: data preflight
@@ -52,6 +54,9 @@ static uint64_t *resolve_table(void *context, uint64_t physical)
 static uint64_t take_table(void *context, unsigned page_bits)
 {
     struct AppleProtectionOperation *operation = context;
+    /* A table replacement covers more than one VA. Never narrow a TLBI
+     * for a split, including on an allocating retry. */
+    operation->leaf_only = 0;
     if (page_bits != 12 || operation->used == 2)
         return 0;
     if (operation->tables[operation->used] == NULL) {
@@ -81,8 +86,15 @@ static void clean_descriptors(void *context, const void *address, size_t size)
 
 static void invalidate_translation(void *context)
 {
-    (void)context;
-    __asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    const struct AppleProtectionOperation *operation = context;
+    if (operation->leaf_only) {
+        /* Same VA in all ASIDs and on all peers, as in r_alias_invalidate_now.
+         * The generic engine still breaks, remakes and synchronizes each leaf. */
+        uint64_t va = (operation->address >> 12) & UINT64_C(0xfffffffffff);
+        __asm__ volatile("dsb ishst; tlbi vaae1is,%0; dsb ish; isb" :: "r"(va) : "memory");
+    } else {
+        __asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+    }
 }
 
 static void synchronize_code_page(void *context, uint64_t address, size_t size)
@@ -153,6 +165,30 @@ int AROSApplePageProtectArenaLocked(uintptr_t address,unsigned permissions)
     return AROSAppleRestrictedProtectAliasesLocked(address,tcr,permissions);
 }
 
+#if defined(__AROSEXEC_SMP__)
+/* Give peers a short run between IPIs. Only the publisher waits, outside
+ * PageMapLock and the rendezvous, with preemption and interrupts enabled.
+ * Never depend on a working counter for forward progress. */
+static int rx_may_pause(uint64_t saved)
+{
+    /* Inspect this CPU's TLS while pinned by the map lock. Either IRQ
+     * (VM) or FIQ (native) may carry the timer. */
+    const tls_t *tls = AROSAppleRuntimeLocal()->exec_tls;
+    return (saved & 0xc0U) != 0xc0U && tls && tls->ThisTask &&
+        tls->IDNestCnt < 0 && tls->TDNestCnt < 0;
+}
+static unsigned rx_peer_gap(void)
+{
+    uint64_t start = AROSAppleSMPTimeUS();
+    for (unsigned i = 0; i < 2048; ++i) {
+        if (AROSAppleSMPTimeUS() - start >= AROS_RX_GAP_US)
+            return 1;
+        __asm__ volatile("yield" ::: "memory");
+    }
+    return 0;
+}
+#endif
+
 /* Status-bearing internal entry: never release backing after a failed restore.
  * Public KrnSetProtection has a historical void return type. */
 int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
@@ -201,7 +237,8 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
     int measure = flags == (MAP_Readable | MAP_Executable) &&
         length >= 1024U * 1024U &&
         AROSAppleCodeWindowContains((const void *)start, end - start);
-    int batch = measure && (__atomic_load_n(&rx->policy, __ATOMIC_ACQUIRE) & 1U);
+    unsigned mode = measure ? __atomic_load_n(&rx->policy, __ATOMIC_ACQUIRE) & AROS_RX_MASK : 0;
+    unsigned gaps = 0;
     uint64_t began = measure ? AROSAppleSMPTimeUS() : 0;
     uint64_t stops = 0;
     uintptr_t pages = (end - start) / AROS_APPLE_PAGE_SIZE;
@@ -212,7 +249,7 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
          * Device mappings retain their allocating, one-page retry path. */
         uintptr_t batch_end = start + AROS_APPLE_PAGE_SIZE;
 #if defined(__AROSEXEC_SMP__)
-        if (batch) {
+        if (mode & AROS_RX_GROUP) {
             uintptr_t span = AROS_RX_BATCH_PAGES * AROS_APPLE_PAGE_SIZE;
             batch_end = end - start < span ? end : start + span;
         } else
@@ -224,6 +261,9 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
         uint64_t *tables[2] = { NULL, NULL };
         unsigned attempt, used = 0, needs_tables = 0, index;
         uintptr_t done = 0;
+#if defined(__AROSEXEC_SMP__)
+        int pause = 0;
+#endif
         for (attempt = 0; attempt < 2; ++attempt) {
             /* The map lock serialises every mapping and protection change
              * and the shared argument record; the mutation rendezvous holds
@@ -235,6 +275,9 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
             protection_operation.address = start;
             protection_operation.end = batch_end;
             protection_operation.permissions = permissions;
+#if defined(__AROSEXEC_SMP__)
+            protection_operation.leaf_only = mode & AROS_RX_LEAF;
+#endif
             if (!(permissions&~11U) && (permissions&AARCH64_PROTECT_READ)) {
                 ++AROSAppleProtectionNoopStats[0];
                 if (AROSAppleRuntimeSupervisor(protection_unchanged)) {
@@ -253,6 +296,8 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
                 AROSApplePageMutationEnd(token);
 #if defined(__AROSEXEC_SMP__)
             stops += token != 0;
+            if (batch_end < end && (mode & AROS_RX_GAP) && (mode & AROS_RX_GROUP))
+                pause = rx_may_pause(saved);
 #endif
             used = protection_operation.used;
             needs_tables = protection_operation.needs_tables;
@@ -278,6 +323,10 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
             return 0;
         }
         start = batch_end;
+#if defined(__AROSEXEC_SMP__)
+        if (pause)
+            gaps += rx_peer_gap();
+#endif
     }
 #if defined(__AROSEXEC_SMP__)
     if (measure) {
@@ -285,6 +334,7 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
         __atomic_fetch_add(&rx->pages, pages, __ATOMIC_RELAXED);
         __atomic_fetch_add(&rx->rendezvous, stops, __ATOMIC_RELAXED);
         __atomic_fetch_add(&rx->elapsed_us, elapsed, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&rx->gaps, gaps, __ATOMIC_RELAXED);
         __atomic_fetch_add(&rx->ranges, 1, __ATOMIC_RELEASE);
     }
 #endif

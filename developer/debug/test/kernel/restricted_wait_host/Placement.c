@@ -14,8 +14,12 @@ APTR KernelBase;
 
 static int rx_batch(int argc, char **argv)
 {
-    if (argc>3 || (argc==3 && strcmp(argv[2],"off") && strcmp(argv[2],"batch"))) {
-        puts("Usage: Placement rx [off|batch]");
+    static const char *names[]={"off","batch","leaf","burst",NULL,"gap",NULL,"pace"};
+    unsigned mode=0;
+    if (argc==3)
+        while (mode<=AROS_RX_MASK && (!names[mode] || strcmp(argv[2],names[mode]))) ++mode;
+    if (argc>3 || mode>AROS_RX_MASK) {
+        puts("Usage: Placement rx [off|batch|leaf|burst|gap|pace]");
         return 10;
     }
     intptr_t address=KrnGetSystemAttr(AROS_APPLE_KATTR_RX_BATCH);
@@ -27,7 +31,7 @@ static int rx_batch(int argc, char **argv)
     }
     uint32_t policy=READ(policy);
     if (argc==3) {
-        uint32_t next=((policy&~1U)+2U)|(!strcmp(argv[2],"batch"));
+        uint32_t next=((policy&~AROS_RX_MASK)+8U)|mode;
         if (!__atomic_compare_exchange_n(&control->policy,&policy,next,0,
                                          __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
             puts("Concurrent RX change");
@@ -37,12 +41,13 @@ static int rx_batch(int argc, char **argv)
     }
     uint32_t online=(uint32_t)KrnGetSystemAttr(AROS_APPLE_KATTR_ONLINE_MASK);
     uint64_t ranges=__atomic_load_n(&control->ranges, __ATOMIC_ACQUIRE);
-    printf("RX1 mode=%s epoch=%u online=0x%x ranges=%llu pages=%llu stops=%llu "
-           "elapsed_us=%llu failures=%llu\n",
-           (policy&1U) ? "batch" : "off",(unsigned)(policy>>1),(unsigned)online,
+    if (!names[policy&AROS_RX_MASK]) return 20;
+    printf("RX2 mode=%s epoch=%u online=0x%x ranges=%llu pages=%llu stops=%llu "
+           "elapsed_us=%llu failures=%llu gaps=%llu\n",
+           names[policy&AROS_RX_MASK],(unsigned)(policy>>3),(unsigned)online,
            (unsigned long long)ranges,(unsigned long long)READ(pages),
            (unsigned long long)READ(rendezvous),(unsigned long long)READ(elapsed_us),
-           (unsigned long long)READ(failures));
+           (unsigned long long)READ(failures),(unsigned long long)READ(gaps));
     return READ(policy)==policy && READ(ranges)==ranges ? 0 : 10;
 }
 
