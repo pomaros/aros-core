@@ -1888,21 +1888,25 @@ static void wanderer_launcher_entry(void)
     AROSAppleRuntimeReturnEL1(0);
 }
 
-/* Runs once DOS is up. Out of line: the compiler may copy the tag list with
-   memcpy(), which the caller, checked as pre-Exec code, must not contain. */
-static __attribute__((noinline)) struct Process *wanderer_launcher_start(void)
+/* Runs once DOS is up. The tag list is static: built on the stack, the
+   compiler copies it with memcpy(), which code checked as pre-Exec must
+   not contain. */
+static struct Process *wanderer_launcher_start(void)
 {
-    return CreateNewProcTags(
-        NP_Entry, (IPTR)wanderer_launcher_entry,
-        NP_Name, (IPTR)"Wanderer G4 launcher",
+    static const struct TagItem tags[] = {
+        { NP_Entry, (IPTR)wanderer_launcher_entry },
+        { NP_Name, (IPTR)"Wanderer G4 launcher" },
         /* the desktop and what it starts, as the Initial CLI's */
-        NP_Affinity, TASKAFFINITY_ANY,
-        NP_Priority, -1,
-        NP_StackSize, AROS_STACKSIZE,
-        NP_Input, (IPTR)BNULL,
-        NP_Output, (IPTR)BNULL,
-        NP_Error, (IPTR)BNULL,
-        TAG_DONE);
+        { NP_Affinity, TASKAFFINITY_ANY },
+        { NP_Priority, (IPTR)-1 },
+        { NP_StackSize, AROS_STACKSIZE },
+        { NP_Input, (IPTR)BNULL },
+        { NP_Output, (IPTR)BNULL },
+        { NP_Error, (IPTR)BNULL },
+        { TAG_DONE, 0 }
+    };
+
+    return CreateNewProc((struct TagItem *)tags);
 }
 
 static int install_dos_observer(void)
