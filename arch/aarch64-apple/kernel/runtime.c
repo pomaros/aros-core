@@ -566,6 +566,12 @@ static int runtime_handle_exception(struct AROSAppleRuntimeFrame *frame)
             ++AROSAppleRuntimeLocal()->proof->supervisor_count;
         frame->x[0] = callback();
         return 1;
+    case AROS_APPLE_RUNTIME_SVC_SUPERVISOR_WITH:
+        if (frame->x[0] == 0)
+            break;
+        frame->x[0] = ((uintptr_t (*)(void *))(uintptr_t)frame->x[0])(
+            (void *)(uintptr_t)frame->x[1]);
+        return 1;
     case AROS_APPLE_RUNTIME_SVC_RETURN_EL1:
         if (!from_el0 || AROSAppleRuntimeLocal()->transition_active == 0 ||
             AROSAppleRuntimeLocal()->return_pc == 0)

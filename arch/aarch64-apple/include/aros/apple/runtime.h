@@ -31,6 +31,9 @@
 #define AROS_APPLE_RUNTIME_SVC_SUPERVISOR UINT32_C(0xa501)
 #define AROS_APPLE_RUNTIME_SVC_RETURN_EL1 UINT32_C(0xa502)
 #define AROS_APPLE_RUNTIME_SVC_DEBUG_PUT_CHAR UINT32_C(0xa507)
+/* Runs x0(x1) at EL1 and returns its result: SVC_SUPERVISOR for a callback
+ * with an argument, which then needs no variable shared between callers. */
+#define AROS_APPLE_RUNTIME_SVC_SUPERVISOR_WITH UINT32_C(0xa50b)
 #define AROS_APPLE_RUNTIME_SVC_INVALID_TEST UINT32_C(0xa5ff)
 #define AROS_APPLE_RUNTIME_SVC_KERNEL_BASE UINT32_C(0xa600)
 #define AROS_APPLE_RUNTIME_SVC_ERROR UINT64_MAX
@@ -173,6 +176,17 @@ void AROSAppleRuntimeIRQRestore(uint64_t mask);
 void AROSAppleRuntimeSetIRQReady(int ready);
 void AROSAppleRuntimeSetFIQReady(int ready);
 uintptr_t AROSAppleRuntimeSupervisor(uintptr_t (*callback)(void));
+
+/* For resources and drivers: exec's Supervisor() with an argument. */
+static inline uintptr_t AROSAppleSupervisorWith(
+    uintptr_t (*callback)(void *), void *argument)
+{
+    register uintptr_t x0 __asm__("x0") = (uintptr_t)callback;
+    register uintptr_t x1 __asm__("x1") = (uintptr_t)argument;
+
+    __asm__ volatile("svc #0xa50b" : "+r"(x0) : "r"(x1) : "memory", "cc");
+    return x0;
+}
 int AROSAppleRuntimeHandleException(struct AROSAppleRuntimeFrame *frame);
 _Noreturn void AROSAppleRuntimeReturnEL1(uint64_t status);
 uint64_t AROSAppleRuntimeEnterEL0(
