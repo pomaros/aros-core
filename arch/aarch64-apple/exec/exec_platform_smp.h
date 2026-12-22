@@ -30,4 +30,7 @@
  * still holds it as the task it last ran before its memory is released. */
 #define EXEC_EXTERNAL_EXIT_FENCE(task) \
     AROSAppleExecSMPAPIGet()->external_exit_fence(task)
+/* Signal() asks no halted CPU to wake a task. */
+#define EXEC_CPU_ONLINE(cpu) \
+    ((AROSAppleExecSMPAPIGet()->online_mask() >> (cpu)) & 1U)
 #endif

@@ -55,6 +55,9 @@ callbacks['skip-armed'] = callback.replace(armed, '')
 # Send nothing for exception bits.
 variants['skip-exception'] = body
 callbacks['skip-exception'] = callback.replace(except_bits, '1;')
+# Ask a CPU that has halted.
+variants['ask-halted'] = body
+callbacks['ask-halted'] = callback.replace('EXEC_CPU_ONLINE(cpu) && KrnCPUInMask', 'KrnCPUInMask')
 for name in variants:
     if name != 'production':
         assert (variants[name], callbacks[name]) != (body, callback), name
@@ -66,6 +69,7 @@ expected = {'skip-pending-exception': 'queued == 1 && task.tc_SigRecvd == mask &
             'equal-wake-silent': 'preempted == 0 && switch_asked == 1',
             'interrupt-running': 'task.tc_SigRecvd == mask && !queued && !disables',
             'skip-armed': 'queued == 1 && !disables',
+            'ask-halted': 'queued == 1 && queued_cpu == 2',
             'skip-exception': 'queued == 1 && task.tc_SigRecvd == mask && !(task.tc_Flags & TF_EXCEPT)'}
 rows = []
 for name, tested in variants.items():

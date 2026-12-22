@@ -97,6 +97,30 @@ static inline BOOL signal_TargetBusy(struct Task *task)
            !(task->tc_SigRecvd & task->tc_SigExcept);
 }
 
+/* A platform whose CPUs can stop says which ones still run. */
+#ifndef EXEC_CPU_ONLINE
+#define EXEC_CPU_ONLINE(cpu) 1
+#endif
+
+/*
+ * A running CPU that may run the task, -1 without one. A call sent to a
+ * stopped CPU is never carried out: the task would keep its signal and
+ * never be woken, and with it whoever waits for that task.
+ */
+static int signal_AffinityCPU(struct IntETask *iet, struct ExecBase *SysBase)
+{
+    struct KernelBase *KernelBase = __kernelBase;
+    int cpu, count = KrnGetCPUCount();
+
+    (void)SysBase;
+    for (cpu = 0; cpu < count; cpu++)
+    {
+        if (EXEC_CPU_ONLINE(cpu) && KrnCPUInMask(cpu, iet->iet_CpuAffinity))
+            return cpu;
+    }
+    return -1;
+}
+
 /*
  * Have a CPU that owns the task carry the Signal() out. The bits are in the
  * task already: the call that goes there adds none, it makes the test for
@@ -126,18 +150,10 @@ static BOOL signal_Forward(struct Task *task, ULONG state, int cpunum, struct Ex
     }
     else
     {
-        int i;
-        int cpumax = KrnGetCPUCount();
-
         /* Task is not running now, find first cpu suitable to run this task. Use CPU balancing some day... */
-        for (i=0; i < cpumax; i++)
-        {
-            if (KrnCPUInMask(i, iet->iet_CpuAffinity))
-            {
-                targetcpu = i;
-                break;
-            }
-        }
+        targetcpu = signal_AffinityCPU(iet, SysBase);
+        if (targetcpu < 0)
+            return FALSE;
     }
 
     if (targetcpu == cpunum)
@@ -231,14 +247,8 @@ ULONG Exec_TryProcessMessage(struct Task *task, ULONG id,
             cpu = iet->iet_CpuNumber;
         else if (!KrnCPUInMask(cpu, iet->iet_CpuAffinity))
         {
-            int count = KrnGetCPUCount();
-
-            for (cpu = 0; cpu < count; cpu++)
-            {
-                if (KrnCPUInMask(cpu, iet->iet_CpuAffinity))
-                    break;
-            }
-            if (cpu == count)
+            cpu = signal_AffinityCPU(iet, SysBase);
+            if (cpu < 0)
             {
                 result = TPM_BUSY;
                 goto done;

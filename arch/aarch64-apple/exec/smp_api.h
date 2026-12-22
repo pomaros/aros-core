@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <aros/apple/runtime_local.h>
 struct Task;
-#define AROS_APPLE_EXEC_SMP_API_VERSION 7
+#define AROS_APPLE_EXEC_SMP_API_VERSION 8
 struct AROSAppleExecSMPAPI {
     uint32_t version, bytes;
     uint64_t (*irq_save)(void);
@@ -28,6 +28,8 @@ struct AROSAppleExecSMPAPI {
     void (*commit_call_ipi)(APTR, int, struct Hook *, int, IPTR *);
     void (*abort_call_ipi)(APTR);
     int (*external_exit_fence)(void *);
+    /* The CPUs that run; one that halted on a kernel fault has left. */
+    uint32_t (*online_mask)(void);
 };
 extern const struct AROSAppleExecSMPAPI AROSAppleExecSMPAPI;
 static inline int AROSAppleExecSMPAPIValid(const struct AROSAppleExecSMPAPI *table)
@@ -35,7 +37,8 @@ static inline int AROSAppleExecSMPAPIValid(const struct AROSAppleExecSMPAPI *tab
     return table && table->version==AROS_APPLE_EXEC_SMP_API_VERSION &&
         table->bytes==sizeof(*table) && table->resched_task &&
         table->rem_switch && table->do_call_ipi && table->try_claim_call_ipi &&
-        table->commit_call_ipi && table->abort_call_ipi && table->external_exit_fence;
+        table->commit_call_ipi && table->abort_call_ipi && table->external_exit_fence &&
+        table->online_mask;
 }
 static inline const struct AROSAppleExecSMPAPI *AROSAppleExecSMPAPIGet(void)
 {

@@ -19,16 +19,16 @@ on the owning CPU wakes a waiting task (`krnSysCallReschedTask`) and asks for
 preemption when the task outranks the running one and for the scheduler to
 decide when it has the running task's priority, that exception bits raise
 `TF_EXCEPT` on the owning CPU, and that a terminal task records its bits
-with no call sent after it.
+with no call sent after it, and that a CPU that has halted is passed over.
 
-Nine compiling mutants must fail their intended assertion. They cover publishing the
+Ten compiling mutants must fail their intended assertion. They cover publishing the
 bits only on the path that does not forward, a forwarded call that carries
 the bits it saw, forwarding although every ordinary bit was pending,
 skipping an already pending exception, forwarding to a
 terminal task, waking a task of the running task's priority without asking
 the scheduler, interrupting a running task that is not about to wait, and
 sending nothing to a task that is about to wait or that has exception bits
-pending.
+pending, and asking a halted CPU.
 
 The Exec locks and the IPI backend are deterministic host stubs. This is not
 an inter-CPU race, real interrupt, queue-exhaustion or guest scheduling proof.

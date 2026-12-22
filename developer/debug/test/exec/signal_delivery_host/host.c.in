@@ -35,6 +35,7 @@ static struct Hook queued_hook;
 static struct IPIHook queued_args;
 static unsigned queued, disables, rescheduled, preempted, resched_task, switch_asked;
 static int queued_cpu = -1, this_cpu;
+static unsigned stopped; /* CPUs that halted */
 static struct Task caller = { .tc_State = TS_RUN, .tc_Node = { 10 } };
 
 #define __AROSEXEC_SMP__ 1
@@ -55,7 +56,8 @@ static struct Task caller = { .tc_State = TS_RUN, .tc_Node = { 10 } };
 static void Disable(void) { ++disables; }
 static void Enable(void) { assert(disables); --disables; }
 static int KrnGetCPUNumber(void) { return this_cpu; }
-static int KrnGetCPUCount(void) { return 2; }
+static int KrnGetCPUCount(void) { return 3; }
+#define EXEC_CPU_ONLINE(cpu) (!(stopped & (1U << (cpu))))
 static int KrnCPUInMask(int cpu, void *mask) { return !!((uintptr_t)mask & (1UL << cpu)); }
 static void KrnGetCPUMask(int cpu, void *mask) { ((ULONG *)mask)[0] = 1UL << cpu; }
 static void Reschedule(void) { ++rescheduled; }
@@ -66,7 +68,7 @@ static void signal_Preempt(struct ExecBase *base) { (void)base; ++preempted; }
 #define FLAG_SCHEDSWITCH_SET (++switch_asked)
 static void krnSysCallReschedTask(struct Task *task, int state)
 {
-    assert(this_cpu == 1);
+    assert(this_cpu && !(stopped & (1U << this_cpu)));
     ++resched_task;
     task->tc_State = state;
 }
@@ -75,10 +77,10 @@ static int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async, int narg
 {
     (void)kb;
     assert(async == 1 && nargs == 3 && !queued && disables);
-    assert(((ULONG *)cpu_mask)[0] == 2UL);
+    assert(((ULONG *)cpu_mask)[0] == 2UL || ((ULONG *)cpu_mask)[0] == 4UL);
     queued_hook = *hook;
     memcpy(queued_args.ih_Args, args, sizeof(queued_args.ih_Args));
-    queued_cpu = 1;
+    queued_cpu = ((ULONG *)cpu_mask)[0] == 2UL ? 1 : 2;
     ++queued;
     return 1;
 }
@@ -96,7 +98,7 @@ static void drain(void)
 {
     int sender = this_cpu;
 
-    assert(queued == 1 && queued_cpu == 1);
+    assert(queued == 1 && !(stopped & (1U << queued_cpu)));
     queued = 0;
     this_cpu = queued_cpu;
     queued_hook.h_Entry(&queued_args, NULL, NULL);
@@ -205,6 +207,15 @@ int main(void)
     Exec_Signal(&task, mask, &sys);
     assert(!queued && task.tc_SigRecvd == mask && !disables);
 
-    puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, pending ordinary bits coalesced, pending exceptions forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks");
+    /* The first CPU that may run the task has halted: the next one is asked. */
+    stopped = 1U << 1;
+    et.iet_CpuAffinity = (void *)6;
+    reset(&task, TS_WAIT, 0, mask, 0);
+    Exec_Signal(&task, mask, &sys);
+    assert(queued == 1 && queued_cpu == 2 && !disables);
+    drain();
+    assert(task.tc_State == TS_READY && resched_task == 1);
+
+    puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, pending ordinary bits coalesced, pending exceptions forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks, a halted CPU passed over");
     return 0;
 }
