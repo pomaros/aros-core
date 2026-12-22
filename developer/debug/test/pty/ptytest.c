@@ -551,7 +551,8 @@ static void case_poll(void)
     p.fd = m;
     p.events = POLLOUT;
     p.revents = 0;
-    if (!expect(m, "READY", 3000))
+    /* With its line end: that may come in a read of its own, and is not output of the wait. */
+    if (!expect(m, "READY\r\n", 3000))
         FAIL(name, "no READY: [%s]", shown());
     else if (poll(&p, 1, 0) != 1 || !(p.revents & POLLOUT))
         FAIL(name, "master not writable: revents 0x%x", p.revents);
