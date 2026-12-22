@@ -22,6 +22,13 @@
 #include "../../aarch64-all/kernel/protection.h"
 #include "../../aarch64-all/kernel/mapping.h"
 
+#if defined(__AROSEXEC_SMP__)
+#include <aros/apple/rxbatch.h>
+#include "smp.h"
+struct AROSAppleRXBatch AROSAppleRXBatchControl = {
+    .version = AROS_RX_BATCH_VERSION, .size = sizeof(struct AROSAppleRXBatch)
+};
+#endif
 
 struct AppleProtectionOperation {
     uintptr_t address;
@@ -185,11 +192,31 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
     start = (uintptr_t)address & ~(AROS_APPLE_PAGE_SIZE - 1);
     end = ((uintptr_t)address + length + AROS_APPLE_PAGE_SIZE - 1) &
         ~(AROS_APPLE_PAGE_SIZE - 1);
+#if defined(__AROSEXEC_SMP__)
+    /* LoadSeg publishes the entire executable hunk in one call. Window
+     * pages already have leaf tables, even across a 2 MiB boundary.
+     * Never extend a batch into a device mapping, an arena or a hole
+     * outside the window. An unmapped leaf still fails the normal walk. */
+    struct AROSAppleRXBatch *rx = &AROSAppleRXBatchControl;
+    int measure = flags == (MAP_Readable | MAP_Executable) &&
+        length >= 1024U * 1024U &&
+        AROSAppleCodeWindowContains((const void *)start, end - start);
+    int batch = measure && (__atomic_load_n(&rx->policy, __ATOMIC_ACQUIRE) & 1U);
+    uint64_t began = measure ? AROSAppleSMPTimeUS() : 0;
+    uint64_t stops = 0;
+    uintptr_t pages = (end - start) / AROS_APPLE_PAGE_SIZE;
+#endif
     while (start < end) {
         /* Arena leaves are already split. Bound the rendezvous to 64 pages
          * so large releases amortize IPIs without parking peers indefinitely.
          * Device mappings retain their allocating, one-page retry path. */
         uintptr_t batch_end = start + AROS_APPLE_PAGE_SIZE;
+#if defined(__AROSEXEC_SMP__)
+        if (batch) {
+            uintptr_t span = AROS_RX_BATCH_PAGES * AROS_APPLE_PAGE_SIZE;
+            batch_end = end - start < span ? end : start + span;
+        } else
+#endif
         if (AROSApplePageArenaContains(start))
             while (batch_end < end && batch_end - start < 64 * AROS_APPLE_PAGE_SIZE &&
                     AROSApplePageArenaContains(batch_end))
@@ -224,6 +251,9 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
             done = token ? AROSAppleRuntimeSupervisor(protect_one_page) : 0;
             if (token)
                 AROSApplePageMutationEnd(token);
+#if defined(__AROSEXEC_SMP__)
+            stops += token != 0;
+#endif
             used = protection_operation.used;
             needs_tables = protection_operation.needs_tables;
             protection_operation.tables[0] = NULL;
@@ -240,10 +270,24 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
         for (index = used; index < 2; ++index)
             if (tables[index])
                 AROSApplePageFreeRaw(tables[index], AROS_APPLE_PAGE_SIZE);
-        if (!done)
+        if (!done) {
+#if defined(__AROSEXEC_SMP__)
+            if (measure)
+                __atomic_fetch_add(&rx->failures, 1, __ATOMIC_RELAXED);
+#endif
             return 0;
+        }
         start = batch_end;
     }
+#if defined(__AROSEXEC_SMP__)
+    if (measure) {
+        uint64_t elapsed = AROSAppleSMPTimeUS() - began;
+        __atomic_fetch_add(&rx->pages, pages, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&rx->rendezvous, stops, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&rx->elapsed_us, elapsed, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&rx->ranges, 1, __ATOMIC_RELEASE);
+    }
+#endif
     AROSApplePageAllocatorRecordProtection(flags);
     return 1;
 }

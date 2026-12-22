@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+# Licensed under the AROS Public License (APL) Version 1.1.
+"""Run the Apple protection loop and descriptor engine on synthetic window leaves."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+arch = Path(__file__).resolve().parents[5] / "arch"
+kernel = arch / "aarch64-apple/kernel"
+engine = arch / "aarch64-all/kernel"
+source = (kernel / "setprotection.c").read_text()
+body = source[source.index("struct AROSAppleRXBatch AROSAppleRXBatchControl"):
+              source.index("AROS_LH3I(void, KrnSetProtection,")]
+body = body.replace("#endif", "", 1)
+window = (kernel / "code_window.c").read_text()
+a = window.index("int AROSAppleCodeWindowContains(")
+contains = window[a:window.index("\n}", a)+2]
+# Replace only privileged assembly and cache operations. Keep the actual walk.
+body = body[:body.index("static void clean_descriptors(")] + r"""
+static void clean_descriptors(void *c,const void *slot,size_t n) {
+    assert(c && slot && n==8 && locked && held);
+}
+static void invalidate_translation(void *c) {assert(c && held); ++invalidations;}
+static void synchronize_code_page(void *c,uint64_t p,size_t n) {
+    assert(c && held && p==base+syncs*4096 && n==4096);
+    uint64_t v=leaf[origin+syncs++];
+    assert((v&(PXN|UXN|AP_RO))==(PXN|UXN|AP_RO));
+}
+""" + body[body.index("static uintptr_t protect_operation("):]
+for register, variable, value in [("ttbr0_el1","ttbr0","(uintptr_t)tables"),
+                                  ("ttbr0_el1","root","(uintptr_t)tables"),
+                                  ("tcr_el1","tcr","16")]:
+    body = body.replace(f'__asm__ volatile("mrs %0, {register}" : "=r"({variable}));',
+                        f'{variable}={value};')
+assert "__asm__" not in body
+pre = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <aros/apple/rxbatch.h>
+#include "code_window.h"
+#include "setprotection.c"
+#define __AROSEXEC_SMP__ 1
+#define MAP_Readable 0x100
+#define MAP_Writable 0x200
+#define MAP_Executable 0x400
+#define MAP_Supervisor 0x800
+#define RX (MAP_Readable|MAP_Executable)
+#define AROS_APPLE_PAGE_SIZE 4096UL
+#define AROS_APPLE_JIT_NONE 0
+#define AROSAppleJitMode() 0
+#define AROSAppleCodeWindowCommit(o,p,n) (-1)
+#define AROSAppleCodeWindowDecommit(o,p,n) 0
+#define AROSApplePageArenaContains(p) arena
+#define AROSAppleRestrictedDataAliasesMatch(p,t,f) 0
+#define AArch64DataPageMatches(o,r,t,p,v,f) ((void)(o),(void)(r),(void)(t),0)
+#define AROSAppleRestrictedProtectAliasesLocked(p,t,f) 1
+#define AROSApplePageTableAllocate(n) (assert(0),(void*)0)
+#define AROSApplePageFreeRaw(p,n) assert(0)
+#define AROSAppleRuntimeSupervisor(fn) (assert(held),fn())
+#define AROSAppleRuntimeLocal() (&local)
+static struct {unsigned interrupt_depth;} local;
+static _Alignas(4096) uint64_t tables[3][512], leaf[1024];
+static uint64_t base,clock_us;
+static unsigned locked,held,stops,fail_at,origin,syncs,invalidations,aliases,records,arena;
+static int AROSApplePageMapLock;
+static uint64_t AROSAppleSMPTimeUS(void){assert(!locked);return ++clock_us;}
+static uint64_t AROSApplePageMapAcquire(void){assert(!locked);locked=1;return 7;}
+static void AROSAppleMemoryLockRelease(int *p,uint64_t s){
+    assert(locked && !held && p==&AROSApplePageMapLock && s==7);locked=0;
+}
+static uint64_t AROSApplePageMutationBegin(void){
+    assert(locked && !held);if(++stops==fail_at)return 0;held=1;return 9;
+}
+static void AROSApplePageMutationEnd(uint64_t t){assert(locked && held && t==9);held=0;}
+static void AROSApplePageAllocatorRecordProtection(unsigned f){assert(f && !locked);++records;}
+static int AROSAppleRestrictedProtectAliases(uintptr_t p,uint64_t t,unsigned f){
+    assert(held && t==16 && f && p==base+aliases*4096);++aliases;return 1;
+}
+"""
+post = r"""
+#define control AROSAppleRXBatchControl
+static void reset(unsigned mode) {
+    memset(tables,0,sizeof tables);
+    origin=505; /* batch crosses a 2 MiB table boundary */
+    base=AROS_APPLE_CODE_WINDOW_BASE+origin*4096;
+    tables[0][base>>39]=(uintptr_t)tables[1]|3;
+    tables[1][0]=(uintptr_t)tables[2]|3;
+    tables[2][0]=(uintptr_t)leaf|3;
+    tables[2][1]=(uintptr_t)(leaf+512)|3;
+    for(unsigned i=0;i<1024;++i) leaf[i]=((i+1)*4096)|3|AP_USER|PXN|UXN;
+    locked=held=stops=fail_at=syncs=invalidations=aliases=records=arena=0;
+    control.policy=mode;
+    control.ranges=control.pages=control.rendezvous=control.failures=control.elapsed_us=0;
+}
+int main(void) {
+    assert(!control.policy);
+    for(unsigned mode=0;mode<2;++mode) {
+        reset(mode);
+        assert(AROSApplePageProtect((void *)(base+1),256*4096,RX));
+        assert(stops==(mode?17:257) && stops==control.rendezvous);
+        assert(!held && !locked && syncs==257 && aliases==257 && invalidations==4*257);
+        assert(records==1 && control.pages==257 && control.ranges==1);
+        assert(control.elapsed_us==1 && !control.failures);
+        for(unsigned i=0;i<1024;++i) {
+            uint64_t perms=(i>=origin && i<origin+257)?AP_RO:(PXN|UXN);
+            assert(leaf[i]==(((i+1)*4096)|3|AP_USER|perms));
+        }
+    }
+    reset(1);fail_at=2;
+    assert(!AROSApplePageProtect((void *)base,256*4096,RX));
+    assert(!locked && !held && !records && syncs==16 && control.failures==1);
+    reset(1);leaf[origin+19]=0;
+    assert(!AROSApplePageProtect((void *)base,256*4096,RX));
+    assert(!locked && !held && !records && syncs==19 && aliases==19 && control.failures==1);
+    reset(1);assert(AROSApplePageProtect((void *)base,255*4096,RX));
+    assert(stops==255 && !control.ranges);
+    reset(1);assert(AROSApplePageProtect((void *)base,256*4096,RX|MAP_Supervisor));
+    assert(stops==256 && !control.ranges);
+    reset(1);assert(!AROSApplePageProtect((void *)base,256*4096,RX|MAP_Writable));
+    assert(!stops && !control.ranges);
+    reset(1);arena=1;
+    tables[0][0]=tables[0][base>>39];base=origin*4096;
+    assert(AROSApplePageProtect((void *)base,256*4096,RX));
+    assert(stops==4 && !control.ranges);
+    puts("PASS 257 RX pages, 257 vs 17 stops, identical leaves and cache/TLB calls, failure and scope checks");
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "check.c"
+    path.write_text(pre + contains + "\n" + body + post)
+    exe = path.with_suffix("")
+    subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined", "-I", kernel.parent/"include",
+                    "-I", engine, "-I", kernel, path, "-o", exe], check=True)
+    subprocess.run([exe], check=True, cwd=tmp)

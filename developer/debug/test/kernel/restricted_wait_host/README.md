@@ -126,3 +126,27 @@ temporary saved-context pinning, parked tasks and masks with offline holes.
 A mask covering only a halted CPU must fail for both tasks and their children.
 The fixture simulates interrupts and CPU availability. On hardware also run
 the migration and concurrent mask changes in developer/debug/test/smp/smpaffinity.c.
+
+## Large native executable mappings on Apple SMP
+
+Keep both scheduling policies off. On one boot use `Placement rx off` as
+the reference and `Placement rx batch` for groups of up to 16 pages. Return
+to `Placement rx off` after testing. The initial setting is off. Only
+read/execute requests for at least 1 MiB wholly inside the code window
+qualify. Each call samples the policy once. Each page retains its normal
+descriptor checks, cache synchronization, TLB invalidations and alias checks.
+All other protection requests retain the existing limits.
+
+Read `Placement rx` before launch and after settling. Compare deltas at
+the same epoch. The independent cumulative counters cover all qualifying
+callers, including Chromium and helper processes. Successful ranges count
+pages, completed rendezvous and elapsed microseconds including preemption.
+Elapsed time is wall time in the protection loop. Compare actual animation
+gaps separately. Discard a run on any failure increment, online mask change,
+timeout, crash, failed close or unexpected policy. Check the kernel log for
+long individual stops. A switch cannot cancel an in-flight call.
+
+Run `python3 ../restricted_alias_host/rxbatch.py` from this directory.
+It checks both modes with the native protection loop and the AArch64 page
+table walker on host memory. The host spies verify calls to cache and TLB
+operations. Actual CPU stop duration and coherence need target testing.

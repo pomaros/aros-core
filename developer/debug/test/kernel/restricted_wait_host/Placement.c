@@ -4,12 +4,47 @@
 #include <aros/kernel.h>
 #include <aros/apple/placement.h>
 #include <aros/apple/wakeroute.h>
+#include <aros/apple/rxbatch.h>
 #include <proto/exec.h>
 #include <proto/kernel.h>
 
 APTR KernelBase;
 
 #define READ(field) __atomic_load_n(&control->field, __ATOMIC_RELAXED)
+
+static int rx_batch(int argc, char **argv)
+{
+    if (argc>3 || (argc==3 && strcmp(argv[2],"off") && strcmp(argv[2],"batch"))) {
+        puts("Usage: Placement rx [off|batch]");
+        return 10;
+    }
+    intptr_t address=KrnGetSystemAttr(AROS_APPLE_KATTR_RX_BATCH);
+    struct AROSAppleRXBatch *control=(struct AROSAppleRXBatch *)address;
+    if (!address || address==-1 || control->version!=AROS_RX_BATCH_VERSION ||
+        control->size!=sizeof(*control)) {
+        puts("RX batching unavailable");
+        return 20;
+    }
+    uint32_t policy=READ(policy);
+    if (argc==3) {
+        uint32_t next=((policy&~1U)+2U)|(!strcmp(argv[2],"batch"));
+        if (!__atomic_compare_exchange_n(&control->policy,&policy,next,0,
+                                         __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+            puts("Concurrent RX change");
+            return 10;
+        }
+        policy=next;
+    }
+    uint32_t online=(uint32_t)KrnGetSystemAttr(AROS_APPLE_KATTR_ONLINE_MASK);
+    uint64_t ranges=__atomic_load_n(&control->ranges, __ATOMIC_ACQUIRE);
+    printf("RX1 mode=%s epoch=%u online=0x%x ranges=%llu pages=%llu stops=%llu "
+           "elapsed_us=%llu failures=%llu\n",
+           (policy&1U) ? "batch" : "off",(unsigned)(policy>>1),(unsigned)online,
+           (unsigned long long)ranges,(unsigned long long)READ(pages),
+           (unsigned long long)READ(rendezvous),(unsigned long long)READ(elapsed_us),
+           (unsigned long long)READ(failures));
+    return READ(policy)==policy && READ(ranges)==ranges ? 0 : 10;
+}
 
 static int route(int argc, char **argv)
 {
@@ -58,6 +93,7 @@ int main(int argc, char **argv)
     unsigned mode=0;
     KernelBase=OpenResource((CONST_STRPTR)"kernel.resource");
     if (!KernelBase) return 20;
+    if (argc>=2 && !strcmp(argv[1],"rx")) return rx_batch(argc,argv);
     if (argc>=2 && !strcmp(argv[1],"route")) return route(argc,argv);
     if (argc==2)
         while (mode<3 && strcmp(argv[1],names[mode])) ++mode;

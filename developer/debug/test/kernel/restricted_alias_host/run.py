@@ -14,7 +14,10 @@ def main():
     out=p.parse_args().out.resolve()
     if out.exists() or ROOT in out.parents:p.error('fresh output outside source required')
     out.mkdir(parents=True);kernel=ROOT/'arch/aarch64-apple/kernel';source=kernel/'restricted.c';adapter=kernel/'setprotection.c'
-    actual=extract(source.read_text(),'static uint64_t r_alias_no_allocate(')+extract(source.read_text(),'int AROSAppleRestrictedProtectAliasesLocked(')+extract(source.read_text(),'int AROSAppleRestrictedProtectAliases(')
+    text=source.read_text()
+    actual=extract(text,'struct r_alias_change {').strip()+';\n'
+    actual+=extract(text,'static void r_alias_invalidate(')
+    actual+=extract(text,'static uint64_t r_alias_no_allocate(')+extract(text,'int AROSAppleRestrictedProtectAliasesLocked(')+extract(text,'int AROSAppleRestrictedProtectAliases(')
     bridge=extract(adapter.read_text(),'static uintptr_t protect_operation(')+extract(adapter.read_text(),'static uintptr_t protect_one_page(')+extract(adapter.read_text(),'int AROSApplePageProtectArenaLocked(')
     bridge=bridge.replace('__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));','ttbr0=123;').replace('__asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));','tcr=16;')
     wrapper=extract(source.read_text(),'static int r_jit_protection(')+extract(source.read_text(),'static int r_protect_memory(')
@@ -25,9 +28,13 @@ def main():
     actual+=preflight
     variants=[('actual',actual),('missing-quiescence',actual.replace('uint64_t token=AROSApplePageMutationBegin();','uint64_t token=456;')),('retained-publication-context',actual.replace('publication_context=NULL;','')),('recursive-coordinator',actual.replace('return AROSAppleRestrictedProtectAliasesLocked(address,tcr,permissions);','return AROSAppleRestrictedProtectAliases(address,tcr,permissions);')),('skip-propagation',actual.replace('!AROSAppleRestrictedProtectAliases(protection_operation.address,tcr,\n                protection_operation.permissions)', '0')),('retired-root',actual.replace('d->state==R_REAPING || !d->root','!d->root')),('ignore-failure',actual.replace('{ ok=0;break; }','{ break; }')),('user-alias-flags',actual.replace('permissions & (AARCH64_PROTECT_READ|AARCH64_PROTECT_WRITE|AARCH64_PROTECT_EXEC)','permissions'))]
     variants.extend([
+        ('skip-deferred',actual.replace('if (change.pending) r_alias_invalidate_now(address);','')),
+        ('skip-failed-deferred',actual.replace('if (change.pending)', 'if (ok && change.pending)')),
         ('skip-data-aliases',actual.replace('!AROSAppleRestrictedDataAliasesMatch(page,tcr,operation->permissions)','0')),
         ('skip-native-data',actual.replace('!AArch64DataPageMatches(&ops,root,tcr,page,page,operation->permissions)','((void)ops,(void)root,0)'))])
     expected={
+        'skip-deferred':'invalidations==(i==0?2:1)',
+        'skip-failed-deferred':'invalidations==1 && alias_invalidated==0x8000',
         'missing-quiescence':'map_lock && rendezvous && publication_context==&owner_context && !coordinator',
         'retained-publication-context':'token==456 && rendezvous && !publication_context',
         'recursive-coordinator':'map_lock && (rendezvous || preflight) && !coordinator',

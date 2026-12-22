@@ -28,6 +28,7 @@ extern struct KrnPlatformTimer AROSApplePlatformTimer;
 
 #include <aros/apple/placement.h>
 #include <aros/apple/wakeroute.h>
+#include <aros/apple/rxbatch.h>
 #include "smp.h"
 #include <aros/apple/idle.h>
 #include <aros/apple/klog.h>
@@ -49,6 +50,11 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
 #if defined(__AROSEXEC_SMP__)
     case AROS_APPLE_KATTR_ONLINE_MASK:
         return (intptr_t)AROSAppleSMPOnlineMask();
+    case AROS_APPLE_KATTR_RX_BATCH:
+    {
+        extern struct AROSAppleRXBatch AROSAppleRXBatchControl;
+        return (intptr_t)&AROSAppleRXBatchControl;
+    }
     case AROS_APPLE_KATTR_WAKE_ROUTE:
     {
         extern struct AROSAppleWakeRoute AROSAppleWakeRouteControl;

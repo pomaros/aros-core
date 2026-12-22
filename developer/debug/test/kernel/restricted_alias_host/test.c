@@ -20,7 +20,12 @@ static uint64_t *r_resolve(void *c,uint64_t p) { (void)c;(void)p;return NULL; }
 static void r_clean(void *c,const void *p,size_t n) { (void)c;(void)p;(void)n; }
 static void r_invalidate(void *c) { (void)c; }
 static uintptr_t alias_invalidated;
-static void r_alias_invalidate(void *c) { assert(c);alias_invalidated=*(uintptr_t *)c; }
+static unsigned invalidations;
+static void r_alias_invalidate(void *c);
+static void r_alias_invalidate_now(uintptr_t address) {
+    assert(coordinator && map_lock && rendezvous);
+    ++invalidations;alias_invalidated=address;
+}
 static void r_alias_sync(void *c,uint64_t a,size_t n) { (void)c;(void)a;(void)n; }
 static int AArch64RemapPrivilegedPage(const struct AArch64ProtectionOps *ops,uint64_t root,uint64_t tcr,uint64_t va,uint64_t pa,unsigned policy)
 {
@@ -28,7 +33,8 @@ static int AArch64RemapPrivilegedPage(const struct AArch64ProtectionOps *ops,uin
     assert(ops->allocate && !ops->allocate(NULL,12));
     assert(ops->synchronize==r_alias_sync);
     assert(ops->invalidate==r_alias_invalidate);
-    alias_invalidated=0;ops->invalidate(ops->context);assert(alias_invalidated==va);
+    alias_invalidated=0;ops->invalidate(ops->context);
+    assert(alias_invalidated==((policy&AARCH64_PROTECT_EXEC)?va:0));
     roots[calls]=root;policies[calls++]=policy;return root!=failed_root;
 }
 static int AArch64DataPageMatches(const struct AArch64ProtectionOps *ops,uint64_t root,uint64_t tcr,uint64_t va,uint64_t pa,unsigned policy)
@@ -83,14 +89,18 @@ int main(void)
     map_lock=rendezvous=1;protection_operation.address=0x8000;
     const unsigned flags[]={29,11,0,47},expected[]={5,3,0,3};
     for(unsigned i=0;i<4;++i){
-        calls=0;protection_operation.permissions=flags[i];
+        calls=invalidations=0;protection_operation.permissions=flags[i];
         assert(protect_one_page() && native_permissions==flags[i] && calls==2);
         assert(roots[0]==1 && roots[1]==2 && policies[0]==expected[i] && policies[1]==expected[i]);
+        assert(invalidations==(i==0?2:1));
         assert(!coordinator);
     }
     calls=0;native_fail=1;assert(!protect_one_page() && !calls && !coordinator);native_fail=0;
     calls=0;failed_root=2;protection_operation.permissions=29;
     assert(!protect_one_page() && calls==2 && native_permissions==29 && !coordinator);
+    calls=invalidations=0;protection_operation.permissions=11;protection_operation.address=0x8000;
+    assert(!protect_one_page() && calls==2 && !coordinator);
+    assert(invalidations==1 && alias_invalidated==0x8000);
     calls=0;failed_root=0;assert(protect_one_page() && calls==2);
     calls=0;protection_operation.address=0x20000;
     assert(protect_one_page() && !calls && !coordinator);
