@@ -10,6 +10,8 @@
 #include "fd_private.h"
 #include LC_LIBDEFS_FILE
 
+APTR TaskResBase;
+
 static int FD_Init(LIBBASETYPEPTR LIBBASE)
 {
     ULONG i;
@@ -26,7 +28,8 @@ static int FD_Init(LIBBASETYPEPTR LIBBASE)
 
     LIBBASE->fd_LastProgram = 0;
     /* Without a slot no descriptor has a program: all work as before 55. */
-    LIBBASE->fd_ProgramSlot = AllocTaskStorageSlot();
+    TaskResBase = OpenResource("task.resource");
+    LIBBASE->fd_ProgramSlot = TaskResBase ? AllocTaskStorageSlot() : 0;
 
     LIBBASE->fd_OwnerHooks[FD_OWNER_BUFFER] = &fd_buffer_hooks;
     LIBBASE->fd_OwnerHooks[FD_OWNER_EVENT] = &fd_event_hooks;
