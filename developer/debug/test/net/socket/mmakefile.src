@@ -77,6 +77,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-srcaddr6 \
     cunit-net-synalloc \
     cunit-net-sysctl \
+    cunit-net-taskend \
     cunit-net-tcp \
     cunit-net-tcpinfo \
     cunit-net-tcpmss6 \

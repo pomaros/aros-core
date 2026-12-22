@@ -59,6 +59,8 @@
 #include <resources/execlock.h>
 #endif
 #include <aros/crt_signals.h>	/* api_posix_break() */
+#include <proto/task.h>
+#include <resources/task.h>	/* struct TaskNotifyMsg */
 
 #include <sys/synch.h>
 #include <sys/socketvar.h>
@@ -829,6 +831,63 @@ AROS_LH0(ULONG *, Close, struct SocketBase *, libPtr, 2, UL)
 }
 
 /*
+ * A program can end without closing the library: a signal ends it, or it
+ * calls _exit(). Its sockets stayed open for good then, each with its ports,
+ * its buffers and its number in the system-wide descriptor table, and a new
+ * task at the same address was given the dead one's base.
+ * task.resource calls this hook on the task that ends, the only one that may
+ * still free the signals and the timer request of the base's waiter. A shared
+ * base belongs to the program and has no task: the hook never sees it.
+ */
+static struct Hook taskExitHook;
+static BOOL taskExitHooked;
+
+AROS_UFH3S(void, closeEndedTaskBase,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(struct Task *, task, A2),
+    AROS_UFHA(struct TaskNotifyMsg *, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct SocketBase *p;
+    int i;
+
+    if(msg->tnm_Action != TNA_REMOVED || task != FindTask(NULL))
+        return;
+    ObtainSemaphore(&baselist_semaphore);
+    p = FindSocketBase(task);
+    if(p != NULL && (p->hookBase || p->closing || p->libNode.lib_OpenCnt == 0))
+        p = NULL;
+    if(p != NULL)
+        p->libNode.lib_OpenCnt = 1;	/* however often it was opened */
+    ReleaseSemaphore(&baselist_semaphore);
+    if(p == NULL)
+        return;
+
+    /* the program's memory and code may be gone */
+    p->errnoPtr = (VOID *)&p->defErrno;
+    p->errnoSize = sizeof p->defErrno;
+    p->hErrnoPtr = &p->defHErrno;
+    p->errorHook = NULL;
+    p->LogTag = NULL;
+
+    /* The end of a task does not wait for a peer. No time to linger means
+     * a reset instead of a wait: that one stays. */
+    ObtainSyscallSemaphore(p);
+    if(p->dTable)
+        for(i = 0; i < p->dTableSize; i++)
+            if(FD_ISSET(i, (fd_set *)(p->dTable + p->dTableSize)) &&
+                    p->dTable[i] != NULL && p->dTable[i]->so_refcnt == 1 &&
+                    (p->dTable[i]->so_linger.tv_sec || p->dTable[i]->so_linger.tv_usec))
+                p->dTable[i]->so_options &= ~SO_LINGER;
+    ReleaseSyscallSemaphore(p);
+
+    __UL_Close(p);
+
+    AROS_USERFUNC_EXIT
+}
+
+/*
  * A base for an fd.library hook caller that has none, for one call. It only
  * sleeps: no library vectors, no descriptor table, and FIOSETOWN will not
  * name it, so closing it needs no socket or owner sweep. It is listed so the
@@ -1011,6 +1070,13 @@ BOOL api_init()
        non-fatal: sdFind() falls back to the private descriptor bitmask. */
     fdhooks_setup();
 #endif
+
+    taskExitHook.h_Entry = (HOOKFUNC)closeEndedTaskBase;
+    {
+        APTR TaskResBase = OpenResource("task.resource");
+
+        taskExitHooked = TaskResBase != NULL && AddTaskNotifyHook(&taskExitHook);
+    }
 
     api_state = API_INITIALIZED;
     return TRUE;
@@ -1378,6 +1444,14 @@ VOID api_deinit()
      */
     while(SB_Expunged == FALSE)
         Wait(SIGBREAKF_CTRL_F);
+
+    /* Waits for a call in progress: that one may have been the last close. */
+    if(taskExitHooked) {
+        APTR TaskResBase = OpenResource("task.resource");
+
+        RemTaskNotifyHook(&taskExitHook);
+        taskExitHooked = FALSE;
+    }
 
     api_state = API_SCRATCH;
 }

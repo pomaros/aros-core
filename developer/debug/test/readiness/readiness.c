@@ -479,13 +479,17 @@ static void case_select_agrees(void)
         int pw = (f[i].revents & (POLLOUT | POLLERR)) != 0;
         if (pr != (FD_ISSET(fds[i], &r) != 0) || pw != (FD_ISSET(fds[i], &w) != 0)) bad++;
     }
-    /* select on a closed number is EBADF */
+    /* select on a closed number is EBADF. The numbers are system-wide and the
+       lowest free one is given out: the highest free one stays free. */
     {
         fd_set c;
+        int closed = FD_SETSIZE - 1;
+
+        while (closed > maxfd && FD_GetOwner(closed) != FD_OWNER_NONE) closed--;
         FD_ZERO(&c);
-        FD_SET(maxfd + 40, &c);
+        FD_SET(closed, &c);
         zero.tv_sec = 0; zero.tv_usec = 0;
-        if (select(maxfd + 41, &c, NULL, NULL, &zero) != -1 || !ERRNO_IS(EBADF)) bad += 10;
+        if (closed == maxfd || select(closed + 1, &c, NULL, NULL, &zero) != -1 || !ERRNO_IS(EBADF)) bad += 10;
     }
     if (bad || n <= 0) FAIL(name, "bad=%d n=%d", bad, n);
     else PASS(name);
