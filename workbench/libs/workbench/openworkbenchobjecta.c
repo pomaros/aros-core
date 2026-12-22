@@ -127,34 +127,32 @@ static BOOL   HandleProject(STRPTR name, LONG isDefaultIcon, struct DiskObject *
 
             if (strpbrk(name, "/:") == NULL)
             {
-                struct CommandLineInterface *cli = Cli();
-                if (cli != NULL)
+                BPTR  path = CommandSearchPath();
+                BPTR *paths;          /* Path list */
+                BOOL  running = TRUE;
+
+                /* Iterate over all paths in the path list */
+                for
+                (
+                    paths = (BPTR *) BADDR(path);
+                    running == TRUE && paths != NULL;
+                    paths = (BPTR *) BADDR(paths[0]) /* next path */
+                )
                 {
-                    BPTR *paths;          /* Path list */
-                    BOOL  running = TRUE;
+                    BPTR cd   = CurrentDir(paths[1]);
+                    BPTR lock = Lock(name, SHARED_LOCK);
 
-                    /* Iterate over all paths in the path list */
-                    for
-                    (
-                        paths = (BPTR *) BADDR(cli->cli_CommandDir);
-                        running == TRUE && paths != NULL;
-                        paths = (BPTR *) BADDR(paths[0]) /* next path */
-                    )
+                    if (lock != BNULL)
                     {
-                        BPTR cd   = CurrentDir(paths[1]);
-                        BPTR lock = Lock(name, SHARED_LOCK);
+                        success = OpenWorkbenchObjectA(name, tags);
+                        running = FALSE;
 
-                        if (lock != BNULL)
-                        {
-                            success = OpenWorkbenchObjectA(name, tags);
-                            running = FALSE;
-
-                            UnLock(lock);
-                        }
-
-                        CurrentDir(cd);
+                        UnLock(lock);
                     }
+
+                    CurrentDir(cd);
                 }
+                FreeSearchPath(path);
             }
         }
     }
@@ -797,39 +795,35 @@ static BOOL HandleProject
 
                 if (!found && strpbrk(icon->do_DefaultTool, "/:") == NULL) /* relative path */
                 {
-                    struct CommandLineInterface *cli = Cli();
-                    if (cli != NULL)
+                    BPTR  path = CommandSearchPath();
+                    BPTR *paths;          /* Path list */
+                    BOOL  running = TRUE;
+
+                    /* Iterate over all paths in the path list */
+                    for
+                    (
+                        paths = (BPTR *) BADDR(path);
+                        running == TRUE && paths != NULL;
+                        paths = (BPTR *) BADDR(paths[0]) /* next path */
+                    )
                     {
-                        BPTR *paths;          /* Path list */
-                        BOOL  running = TRUE;
+                        old_parent  = CurrentDir(paths[1]);
+                        deftool_lock = Lock(icon->do_DefaultTool, SHARED_LOCK);
 
-                        /* Iterate over all paths in the path list */
-                        for
-                        (
-                            paths = (BPTR *) BADDR(cli->cli_CommandDir);
-                            running == TRUE && paths != NULL;
-                            paths = (BPTR *) BADDR(paths[0]) /* next path */
-                        )
+                        if (deftool_lock != BNULL)
                         {
-                            old_parent  = CurrentDir(paths[1]);
-                            deftool_parent = DupLock(paths[1]);
-                            deftool_lock = Lock(icon->do_DefaultTool, SHARED_LOCK);
+                            success = WB_LaunchProgram
+                            (
+                                paths[1], icon->do_DefaultTool, deftool_tags, WorkbenchBase
+                            );
 
-                            if (deftool_lock != BNULL)
-                            {
-                                success = WB_LaunchProgram
-                                (
-                                    deftool_parent, icon->do_DefaultTool, deftool_tags, WorkbenchBase
-                                );
- 
-                                running = FALSE;
+                            running = FALSE;
 
-                                UnLock(deftool_lock);
-                                UnLock(deftool_parent);
-                            }
-                            CurrentDir(old_parent);
+                            UnLock(deftool_lock);
                         }
+                        CurrentDir(old_parent);
                     }
+                    FreeSearchPath(path);
                 }
             }
             else

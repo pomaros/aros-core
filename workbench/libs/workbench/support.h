@@ -17,6 +17,7 @@ STRPTR __AllocateNameFromLock(BPTR lock, struct WorkbenchBase *WorkbenchBase);
 STRPTR __StrDup(CONST_STRPTR string, struct WorkbenchBase *WorkbenchBase);
 BPTR   __DuplicateSearchPath(BPTR list, struct WorkbenchBase *WorkbenchBase);
 VOID   __FreeSearchPath(BPTR list, struct WorkbenchBase *WorkbenchBase);
+BPTR   __CommandSearchPath(struct WorkbenchBase *WorkbenchBase);
 
 /*** Macros *****************************************************************/
 #define AddHiddenDevice(name) (__AddHiddenDevice((name), WorkbenchBase))
@@ -25,5 +26,6 @@ VOID   __FreeSearchPath(BPTR list, struct WorkbenchBase *WorkbenchBase);
 #define StrDup(string) (__StrDup((string), WorkbenchBase))
 #define DuplicateSearchPath(list) (__DuplicateSearchPath((list), WorkbenchBase))
 #define FreeSearchPath(list) (__FreeSearchPath((list), WorkbenchBase))
+#define CommandSearchPath() (__CommandSearchPath(WorkbenchBase))
 
 #endif /* __WORKBENCH_SUPPORT_H__ */

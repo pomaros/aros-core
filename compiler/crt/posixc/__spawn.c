@@ -180,21 +180,6 @@ static void report(struct spawn_request *request, int error)
     Signal(parent, mask);
 }
 
-/* Frees a path list made by __exec_program_path(). */
-static void free_path(BPTR path)
-{
-    BPTR *node = BADDR(path);
-
-    while (node)
-    {
-        BPTR next = node[0];
-
-        UnLock(node[1]);
-        FreeVec(node);
-        node = BADDR(next);
-    }
-}
-
 static LONG spawn_launcher(void)
 {
     struct Task *self = FindTask(NULL);
@@ -222,7 +207,7 @@ static LONG spawn_launcher(void)
 
             cli->cli_CommandDir = request->command_path;
             request->command_path = BNULL;
-            free_path(old);
+            __exec_free_path(old);
         }
     }
 
@@ -449,7 +434,7 @@ int __posix_spawn(pid_t *pid, const char *path, int search,
     if (pid)
         *pid = child_pid;
     FreeVec(found);
-    free_path(request.command_path); /* only if the child had no CLI */
+    __exec_free_path(request.command_path); /* only if the child had no CLI */
     errno = saved_errno;
     return 0;
 
@@ -461,7 +446,7 @@ fail:
         UnLock(home);
     FreeVec(request.child);
     __posixc_children_drop(request.children);
-    free_path(request.command_path);
+    __exec_free_path(request.command_path);
     errno = saved_errno;
     return error;
 }

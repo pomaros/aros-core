@@ -152,6 +152,22 @@ BPTR __DuplicateSearchPath(BPTR list, struct WorkbenchBase *WorkbenchBase)
     return first;
 }
 
+/* A copy of the path in which the caller looks for a command: that of its
+   Shell or, for a program without one (a desktop started by the system), the
+   Workbench's. To be freed with FreeSearchPath(). */
+BPTR __CommandSearchPath(struct WorkbenchBase *WorkbenchBase)
+{
+    struct CommandLineInterface *cli = Cli();
+    BPTR path;
+
+    if (cli != NULL)
+        return DuplicateSearchPath(cli->cli_CommandDir);
+    LockWorkbenchShared();
+    path = DuplicateSearchPath(WorkbenchBase->wb_SearchPath);
+    UnlockWorkbench();
+    return path;
+}
+
 VOID __FreeSearchPath(BPTR list, struct WorkbenchBase *WorkbenchBase)
 {
     BPTR *current = BADDR(list);

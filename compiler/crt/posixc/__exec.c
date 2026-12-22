@@ -11,7 +11,10 @@
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/dostags.h>
+#include <workbench/workbench.h>
 #include <proto/dos.h>
+#include <proto/exec.h>
+#include <proto/workbench.h>
 
 #include <aros/libcall.h>
 
@@ -160,16 +163,55 @@ static struct CommandLineInterface *program_cli(void)
     return cli;
 }
 
+/* The search path workbench.library keeps for programs that have no Shell,
+   which are those started from the desktop. A system without a desktop has
+   no such path, and opening the library here must not start one. */
+static BPTR workbench_path(void)
+{
+    struct Library *WorkbenchBase;
+    BPTR path = BNULL;
+    struct TagItem tags[] =
+    {
+        { WBCTRLA_DuplicateSearchPath, (IPTR)&path },
+        { TAG_DONE, 0 }
+    };
+
+    Forbid();
+    WorkbenchBase = (struct Library *)FindName(&SysBase->LibList, "workbench.library");
+    Permit();
+    if (!WorkbenchBase || !(WorkbenchBase = OpenLibrary("workbench.library", 44)))
+        return BNULL;
+    if (!WorkbenchControlA(NULL, tags))
+        path = BNULL;
+    CloseLibrary(WorkbenchBase);
+    return path;
+}
+
+void __exec_free_path(BPTR path)
+{
+    BPTR *node = BADDR(path);
+
+    while (node)
+    {
+        BPTR next = node[0];
+
+        UnLock(node[1]);
+        FreeVec(node);
+        node = BADDR(next);
+    }
+}
+
 /* A copy of the program's Shell path for NP_Path, in the layout C:Path and
-   dos.library use (AllocVec'd pairs of next and lock). BNULL if there is
-   none or memory ran out partway: the copy then ends early. */
+   dos.library use (AllocVec'd pairs of next and lock); the Workbench's path
+   when the program has no Shell. BNULL if there is none or memory ran out
+   partway: the copy then ends early. */
 BPTR __exec_program_path(void)
 {
     struct CommandLineInterface *cli = program_cli();
     BPTR path = BNULL, *tail = &path, *old;
 
     if (!cli)
-        return BNULL;
+        return workbench_path();
     for (old = BADDR(cli->cli_CommandDir); old; old = BADDR(old[0]))
     {
         BPTR *node = AllocVec(2 * sizeof(BPTR), MEMF_CLEAR);
@@ -254,7 +296,8 @@ static BOOL path_list_unix(const char *path, BOOL unix_paths)
       directory; relative entries are relative to the caller's current
       directory.
    2. each directory of the program's Shell command path (C:Path): the
-      calling Process's, or for a pthread the program Process's,
+      calling Process's, or for a pthread the program Process's; for a
+      program started from the desktop, the Workbench's search path,
    3. C:,
    the order in which the Shell looks after its resident list. The current
    directory is not searched unless PATH names it, as in POSIX. Directories
@@ -271,7 +314,7 @@ int __exec_search(const char *name, char **result)
     const char *path = NULL;
     BOOL unix_paths = __cwd_runtime_conversion();
     BOOL unix_list;
-    struct CommandLineInterface *cli = NULL;
+    BPTR command_path = BNULL;
     struct FileInfoBlock *fib;
     BPTR found = BNULL;
     BOOL noexec = FALSE;
@@ -341,8 +384,8 @@ int __exec_search(const char *name, char **result)
     }
 
     if (!found)
-        cli = program_cli();
-    if (!found && cli)
+        command_path = __exec_program_path();
+    if (!found && command_path)
     {
         BPTR *dir;
 
@@ -356,7 +399,7 @@ int __exec_search(const char *name, char **result)
             error = ENOMEM;
             goto done;
         }
-        for (dir = BADDR(cli->cli_CommandDir); !found && dir; dir = BADDR(dir[0]))
+        for (dir = BADDR(command_path); !found && dir; dir = BADDR(dir[0]))
         {
             if (NameFromLock(dir[1], (STRPTR)buf, size - namelen - 2) &&
                 AddPart((STRPTR)buf, name, size))
@@ -423,6 +466,7 @@ int __exec_search(const char *name, char **result)
 done:
     if (found)
         UnLock(found);
+    __exec_free_path(command_path);
     FreeVec(buf);
     FreeVec(copy);
     FreeDosObject(DOS_FIB, fib);

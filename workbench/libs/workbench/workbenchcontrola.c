@@ -101,11 +101,14 @@
                 break;
 
             case WBCTRLA_DuplicateSearchPath:
+                /* StartWorkbench() may replace the path. */
+                LockWorkbenchShared();
                 STORE
                 (
                     (BPTR *) tag->ti_Data,
                     DuplicateSearchPath(WorkbenchBase->wb_SearchPath)
                 );
+                UnlockWorkbench();
                 break;
 
             case WBCTRLA_FreeSearchPath:
