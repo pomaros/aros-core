@@ -20,7 +20,8 @@ body = source[source.index('#if defined(__mc68000)'):]
 template = (here / 'host.c.in').read_text()
 publish = 'pending = __atomic_fetch_or(&task->tc_SigRecvd, signalSet, __ATOMIC_SEQ_CST);'
 late = '#if defined(__AROSEXEC_SMP__)\n    /*\n     * The state is read after the bits are set'
-shortcut = 'if (signalSet && ((pending & signalSet) == signalSet))'
+pending_only = 'if (signalSet && ((pending & signalSet) == signalSet))'
+shortcut = pending_only[:-1] + ' &&\n            !(signalSet & task->tc_SigExcept))'
 terminal = 'if ((state == TS_REMOVED) || (state == TS_TOMBSTONED) || (state == TS_INVALID))'
 equal = '(targetPri == thisTask->tc_Node.ln_Pri)'
 for needle in (publish, late, shortcut, terminal, equal):
@@ -42,6 +43,7 @@ variants = {'production': body,
             'forward-terminal': body.replace(terminal, 'if (0)'),
             # Wake an equal without asking the scheduler.
             'equal-wake-silent': body.replace(equal, '0')}
+variants['skip-pending-exception'] = body.replace(shortcut, pending_only)
 callbacks = {name: callback for name in variants}
 callbacks['redeliver-cleared-bits'] = callback.replace('args[2] = 0;', 'args[2] = task->tc_SigRecvd;')
 # Interrupt a running task that is not about to wait.
@@ -56,7 +58,8 @@ callbacks['skip-exception'] = callback.replace(except_bits, '1;')
 for name in variants:
     if name != 'production':
         assert (variants[name], callbacks[name]) != (body, callback), name
-expected = {'delayed-bits': 'task.tc_SigRecvd == mask',
+expected = {'skip-pending-exception': 'queued == 1 && task.tc_SigRecvd == mask && !disables',
+            'delayed-bits': 'task.tc_SigRecvd == mask',
             'redeliver-cleared-bits': '!task.tc_SigRecvd && task.tc_State == TS_WAIT',
             'forward-pending': '!queued && task.tc_SigRecvd == (mask | other)',
             'forward-terminal': '!queued && task.tc_SigRecvd == mask',

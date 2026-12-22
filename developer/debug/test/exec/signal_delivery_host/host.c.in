@@ -189,6 +189,14 @@ int main(void)
     drain();
     assert((task.tc_Flags & TF_EXCEPT) && rescheduled == 1);
 
+    /* A pending bit can become exceptional after its first publication. */
+    reset(&task, TS_RUN, mask, 0, 0);
+    task.tc_SigExcept = mask;
+    Exec_Signal(&task, mask, &sys);
+    assert(queued == 1 && task.tc_SigRecvd == mask && !disables);
+    drain();
+    assert((task.tc_Flags & TF_EXCEPT) && rescheduled == 1);
+
     /* Terminal tasks: the bits are recorded, nothing is sent after them. */
     reset(&task, TS_INVALID, 0, mask, 0);
     Exec_Signal(&task, mask, &sys);
@@ -197,6 +205,6 @@ int main(void)
     Exec_Signal(&task, mask, &sys);
     assert(!queued && task.tc_SigRecvd == mask && !disables);
 
-    puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, already-pending bits not forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks");
+    puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, pending ordinary bits coalesced, pending exceptions forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks");
     return 0;
 }

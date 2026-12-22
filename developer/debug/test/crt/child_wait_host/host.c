@@ -69,9 +69,26 @@ typedef int BOOL;
 #define TRUE 1
 #define SIGF_CHILD (1UL << 16)
 static ULONG SetSignal(ULONG n, ULONG m) { (void)n; (void)m; return 0; }
-static pid_t __posixc_children_wait(pid_t pid, int *status, ULONG also, BOOL block, BOOL *running)
+static pid_t __posixc_children_wait(pid_t pid, int *status, ULONG *also, BOOL block, BOOL *running)
 { (void)pid; (void)status; (void)also; (void)block; *running = FALSE; return 0; }
 static int __posixc_exit_status(long code) { return (int)((code & 0xff) << 8); }
+#define __POSIXC_SIGWAKE (1UL << 17)
+#define __POSIXC_SIG_NORESTART 1
+static int settled, signal_pending, no_restart;
+static ULONG Wait(ULONG bits)
+{
+    assert(bits == (SIGF_CHILD | __POSIXC_SIGWAKE) && !locks && !forbidden);
+    if (signal_pending) { signal_pending = 0; return __POSIXC_SIGWAKE; }
+    assert(parent.et_Children.head == &active);
+    parent.et_Children.head = &end;
+    parent.et_TaskMsgPort.mp_MsgList.head = &active;
+    return SIGF_CHILD;
+}
+static BOOL __posixc_sig_ready(ULONG bits) { return !!(bits & __POSIXC_SIGWAKE); }
+static int __posixc_sig_deliver(void) { return no_restart ? __POSIXC_SIG_NORESTART : 0; }
+static void __posixc_sig_settle(void) { settled++; }
+static BOOL __posixc_sig_exitstatus(struct ETask *et, int *status, BOOL remove)
+{ (void)et; (void)status; (void)remove; return FALSE; }
 #include "waitpid-production.c"
 static void reset(void)
 {
@@ -83,12 +100,14 @@ static void reset(void)
     active.et_UniqueID = 41; exited.et_UniqueID = 42;
     active.et_Result1 = exited.et_Result1 = 123;
     task.tc_Flags = TF_ETASK; task.tc_UnionETask.tc_ETask = &parent;
+    settled = signal_pending = no_restart = 0;
     waits = frees = missing_task = 0; errno = 0;
 }
 static void expect(pid_t pid, int options, pid_t result, int error, int called)
 {
     int status = 777;
     assert(fixture_waitpid(pid,&status,options) == result);
+    assert(settled == 1);
     assert(!error || errno == error);
     assert(status == (result > 0 ? 123 << 8 : 777));
     assert(waits == called && frees == called && !locks && !forbidden);
@@ -107,6 +126,11 @@ int main(void)
     reset(); parent.et_TaskMsgPort.mp_MsgList.head=&exited; expect(42,WNOHANG,42,0,1);
     reset(); parent.et_Children.head=&active; parent.et_TaskMsgPort.mp_MsgList.head=&exited;
     expect(41,WNOHANG,0,0,0);
+    reset(); parent.et_Children.head=&active; signal_pending=no_restart=1;
+    expect(41,0,-1,EINTR,0);
+    assert(parent.et_Children.head == &active);
+    reset(); parent.et_Children.head=&active; signal_pending=1;
+    expect(41,0,41,0,1);
     reset(); expect(0,0,-1,EINVAL,0);
     reset(); expect(-2,0,-1,EINVAL,0);
     reset(); expect(-1,0x40000000,-1,EINVAL,0);

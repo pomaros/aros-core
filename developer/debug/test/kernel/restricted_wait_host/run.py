@@ -63,10 +63,12 @@ def main():
  ('foreign-context','restricted_context(task)!=context ||','','!AROSAppleRestrictedSetWait(&task,&foreign,1) && !execution.park_flags','ownership'),
  ('woken-marker-missing',woken,woken.replace('core_EnqueueWoken','core_EnqueueReadyFirst'),'iet_task.iet_FreezeFlags&IETF_WOKEN','placement'),
  ('woken-at-tail',woken,woken.replace('core_EnqueueWoken(task);','__atomic_fetch_or(&GetIntETask(task)->iet_FreezeFlags,IETF_WOKEN,__ATOMIC_RELEASE);Enqueue(&base->TaskReady,&task->tc_Node);'),'ready_is(5,&high,&task,&peer_a,&peer_b,&low)','placement'),
- ('kick-busy-cpu','(online&(1U<<cpu)) && AROSCPUIdle(cpu) &&','(online&(1U<<cpu)) &&','posted[3]==1 && !posted[1] && !posted[2] && !(cpus[0].flags&F_SWITCH)','kicks'),
- ('kick-ignores-affinity','AROSCPUIdle(cpu) &&\n                        core_AffinityMatch(task,1U<<cpu)','AROSCPUIdle(cpu)','posted[3]==1 && !posted[1] && !posted[2] && !(cpus[0].flags&F_SWITCH)','kicks'),
+ ('kick-busy-cpu','!(online&(1U<<cpu)) || !AROSCPUIdle(cpu) ||','!(online&(1U<<cpu)) ||','posted[3]==1 && !posted[1] && !posted[2] && !(cpus[0].flags&F_SWITCH)','kicks'),
+ ('kick-ignores-affinity','!AROSCPUIdle(cpu) ||\n            !core_AffinityMatch(task,1U<<cpu)','!AROSCPUIdle(cpu)','posted[3]==1 && !posted[1] && !posted[2] && !(cpus[0].flags&F_SWITCH)','kicks'),
  ('no-kick','else if (kick<AROS_APPLE_SMP_MAX_CPUS) krnIPIPost(kick,IPI_SCHEDULE);','else if (0) krnIPIPost(kick,IPI_SCHEDULE);','task.tc_State==TS_READY && on_list(&task,&host_exec.TaskReady) && !execution.park_flags && posted[1]==1','interleavings'),
- ('no-local-switch','kick=self;','kick=AROS_APPLE_SMP_MAX_CPUS;','!posted_total() && (cpus[0].flags&F_SWITCH) && task.tc_State==TS_READY','kicks'),
+ ('no-local-switch','kick=idle>=0 ? (unsigned)idle : self;','kick=idle>=0 ? (unsigned)idle : AROS_APPLE_SMP_MAX_CPUS;','!posted_total() && (cpus[0].flags&F_SWITCH) && task.tc_State==TS_READY','kicks'),
+ ('ignore-capacity','capacity=AROSCPUCapacity(cpu);','capacity=512;','idle_cpu_for(&task,0)==3','wake_placement'),
+ ('forget-previous','capacity==best_capacity && (int)cpu==last','capacity==best_capacity && 0','idle_cpu_for(&task,0)==3 && iet_task.iet_CpuNumber==3','wake_placement'),
  ('wrong-lock-order',unpark_locks,unpark_locks.replace('TaskReadySpinLock','TaskXSpinLock').replace('TaskWaitSpinLock','TaskReadySpinLock').replace('TaskXSpinLock','TaskWaitSpinLock'),'!(held_mask>>lock->rank)','KrnSpinLock'),
  ('unlocked-wait-list',unpark_locks+'\n',unpark_locks.split('\n')[0]+'\n'+unpark_locks.split('\n')[2]+'\n','n->host_list && locked_for_write(n->host_list)','Remove'),
  ('unmasked-park-control','unsigned int masks=EXEC_IRQFIQ_DISABLE();\n    self=','unsigned int masks=0;\n    self=','cpus[host_cpu].irq','KrnSpinLock')]
@@ -81,6 +83,8 @@ def main():
  try:
   for name,body,assertion,fn in variants:
    dest=out/name;dest.mkdir();(dest/'actual.inc').write_text(body,encoding='latin-1');(dest/'constants.inc').write_text(constants,encoding='latin-1');binary=dest/'test'
+   # The scheduler runs here with tracing disabled.
+   (dest/'stalltrace.h').write_text('#define core_Trace(event,task,state,flags) ((void)0)\n')
    cmd=['clang','-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-Wno-unused-parameter','-fno-strict-aliasing','-fsanitize=address,undefined','-I'+str(dest),'-I'+str(ROOT/'arch/aarch64-apple/include'),str(HERE/'test.c'),'-o',str(binary)]
    build=subprocess.run(cmd,capture_output=True,text=True,timeout=60);(dest/'compile.log').write_text(build.stdout+build.stderr)
    if build.returncode:raise RuntimeError(name+' compile')

@@ -156,6 +156,8 @@ static struct AROSAppleTaskExecution *AROSAppleTaskExecution(struct ExceptionCon
 static int AROSAppleTaskResumeCPU(const struct ExceptionContext *c) { return c->resume_cpu; }
 static uint32_t AROSAppleSMPOnlineMask(void) { return online; }
 static unsigned AROSCPUCurrentIndex(void) { return host_cpu; }
+static unsigned fast_mask;
+static unsigned AROSCPUCapacity(unsigned cpu) { return (fast_mask & (1u<<cpu)) ? 1024 : 512; }
 static int AROSCPUIdle(unsigned cpu) { return cpus[cpu].idle; }
 static UQUAD AROSAppleSMPTimeUS(void) { return host_us; }
 /* A remote request is posted with interrupts masked and no list lock held,
@@ -260,7 +262,7 @@ static void reset(void)
  host_exec.TaskWaitSpinLock.rank=2;host_exec.TaskSpinningLock.rank=3;
  host_exec.IntFlags=EXECF_CPUAffinity;
  memset(cpus,0,sizeof(cpus));memset(posted,0,sizeof(posted));memset(delivered,0,sizeof(delivered));
- held_mask=0;online=0xf;host_cpu=0;host_us=1000;
+ fast_mask=0;held_mask=0;online=0xf;host_cpu=0;host_us=1000;
  context=(struct ExceptionContext){0x1818,-1};foreign=(struct ExceptionContext){0,-1};plain=(struct ExceptionContext){0,-1};
  execution=(struct AROSAppleTaskExecution){0x1000,0};foreign_execution=(struct AROSAppleTaskExecution){0x2000,0};
  plain_execution=(struct AROSAppleTaskExecution){0,0};
@@ -336,6 +338,23 @@ static void kicks(void)
  assert(posted[2]==1 && posted_total()==1);
  deliver(2);assert(cpus[2].this==&task && iet_task.iet_CpuNumber==2);
 }
+static void wake_placement(void)
+{
+ /* Prefer an eligible faster CPU to the last CPU. */
+ reset();park_task();fast_mask=1U<<3;
+ assert(idle_cpu_for(&task,0)==3);
+ /* At equal capacity, keep the last CPU even if another comes first. */
+ iet_task.iet_CpuNumber=3;fast_mask=0;
+ assert(idle_cpu_for(&task,0)==3 && iet_task.iet_CpuNumber==3);
+ /* A faster CPU outside the mask does not take this task. */
+ iet_task.iet_CpuNumber=1;fast_mask=1U<<2;
+ assert(idle_cpu_for(&task,0)==1);
+ /* A higher priority wake eligible locally stays local. */
+ task.tc_Node.ln_Pri=5;
+ assert(wake_target(&task)==-1);
+ aff_task=1U<<1;
+ assert(wake_target(&task)==1);
+}
 static void native_signal(void)
 {
  /* A native wake (an exception signal, for one) makes the parked thread
@@ -344,9 +363,10 @@ static void native_signal(void)
  core_ReschedTask(&task,TS_READY);consistent();
  assert(task.tc_State==TS_READY && (iet_task.iet_FreezeFlags&IETF_WOKEN));
  assert(AROSAppleRestrictedWaitState(&task,&context)==3);
- on(1);dispatch();on(0);consistent();
+ assert(posted[1]==1 && posted_total()==1);
+ deliver(1);
  assert(cpus[1].idle && task.tc_State==TS_WAIT && AROSAppleRestrictedWaitState(&task,&context)==7);
- assert(AROSAppleRestrictedSetWait(&task,&context,0) && posted[1]==1);
+ assert(AROSAppleRestrictedSetWait(&task,&context,0) && posted[1]==2 && posted_total()==2);
  deliver(1);assert(cpus[1].this==&task && task.tc_State==TS_RUN);
 }
 static void ownership(void)
@@ -526,6 +546,6 @@ static void timeouts(void)
 }
 int main(void)
 {
- interleavings();placement();kicks();native_signal();ownership();generations();suspension();timeouts();
+ interleavings();placement();kicks();wake_placement();native_signal();ownership();generations();suspension();timeouts();
  puts("PASS wait scheduler interleavings");
 }

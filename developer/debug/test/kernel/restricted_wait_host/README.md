@@ -47,11 +47,16 @@ external freeze ownership. The controller state query distinguishes admitted
 waits from contexts actually on the wait list; a thread made ready by a
 native wake is not reported parked.
 
-Thirty-two separately compiled mutations must fail their intended
-assertions under ASan/UBSan: twenty in the restricted helpers and park
+The fixture disables tracing and models CPU capacities. An idle CPU with
+higher capacity wins within the eligible set. Ties prefer the previous
+CPU. An eligible higher-priority wake stays local. A native wake and the
+subsequent release of a parked thread deliver one scheduling IPI each.
+
+Thirty-four separately compiled mutations must fail their intended
+assertions under ASan/UBSan. Twenty are in the restricted helpers and park
 control (timers, generations, suspension, ownership, the park acknowledgement,
-the remote preemption request), three that drop the park hook from
-`core_Schedule()`, `core_Switch()` or `core_Dispatch()`, and nine for the
+the remote preemption request). Three drop the park hook from
+`core_Schedule()`, `core_Switch()` or `core_Dispatch()`. Eleven cover CPU capacity, the previous CPU, the
 woken marker, tail insertion, a kick to a busy CPU or one outside the
 affinity, no kick, no local switch request, the TaskReady/TaskWait lock
 order, a wait list change without its lock and park control with interrupts
