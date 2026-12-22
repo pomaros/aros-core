@@ -101,7 +101,7 @@
     }
     task = inf->task;
     inf->waiter = GET_THIS_TASK;
-    while (!inf->finished && !inf->detached && inf->task == task)
+    while (!inf->finished && !inf->held && !inf->detached && inf->task == task)
     {
         int ready;
 
@@ -121,6 +121,17 @@
             if (inf->task == task)
                 inf->waiter = GET_THIS_TASK;
         }
+    }
+    if (inf->held && !inf->detached && inf->task == task)
+    {
+        // the program ends and this thread is stopped for good; its record
+        // goes with it (StarterFunc())
+        if (value_ptr)
+            *value_ptr = inf->ret;
+        inf->waiter = NULL;
+        inf->detached = TRUE;
+        ReleaseSemaphore(&thread_sem);
+        return 0;
     }
     if (!inf->finished || inf->task != task)
     {

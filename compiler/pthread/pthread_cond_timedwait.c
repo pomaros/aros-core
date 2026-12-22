@@ -158,6 +158,10 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
     // signal is also the wake of POSIX signals (kill())
     mutex->incond++;
     pthread_mutex_unlock(mutex);
+    // the program's exit cancelled this thread, and an earlier wait took the
+    // break already: do not wait for a wake that will not come
+    if (__pthread_exiting && GetSelfInfo()->canceled)
+        SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
     {
         int ready;
 
@@ -197,6 +201,10 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
     // makes this a spurious wakeup, as POSIX allows.
     if (signal_ready)
         __posixc_signal_deliver();
+
+    // At the program's exit the thread stops here, before it takes the mutex
+    // again: the next waiter of the same condition would block on it.
+    __pthread_ExitPoint();
 
     pthread_mutex_lock(mutex);
     mutex->incond--;

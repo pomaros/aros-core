@@ -23,6 +23,7 @@ FILES := \
     mathtest \
     partition \
     pthreadcondexit \
+    pthreadexitstack \
     pthreadselftest \
     pthreadspintest \
     pthreadtest \

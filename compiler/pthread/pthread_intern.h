@@ -151,6 +151,8 @@ typedef struct
     // worker itself once it is parked (ParkHandler)
     BOOL parking;
     ULONG parked;
+    // the worker waits in __pthread_ExitHold(), its stack intact
+    ULONG held;
 } ThreadInfo;
 
 #ifdef __AROS__
@@ -200,6 +202,9 @@ extern volatile BOOL __pthread_exiting;
 // how a worker ends outside its start function (__stdc_set_taskexit())
 void __pthread_TaskExit(int returncode);
 #endif
+// a cancellation point: the program's exit holds the calling worker here
+// and ends it later. Call it holding nothing another thread waits for.
+void __pthread_ExitPoint(void);
 
 /* .c */
 extern int SemaphoreIsInvalid(struct SignalSemaphore *sem);

@@ -101,6 +101,9 @@ volatile BOOL __pthread_exiting;
 // Set when the program's exit parks the workers it could not end
 static BOOL threads_stopped;
 #endif
+// set by the program's exit once no thread runs program code any more: the
+// held ones may end and give their stacks back
+static ULONG threads_release;
 
 #if defined(__AROS__)
 // Tasks that are not pthreads keep their thread-specific values in a task
@@ -2216,6 +2219,7 @@ AROS_UFH3S(ULONG, CancelHandler,
 
     if (inf->canceled)
     {
+        __pthread_ExitPoint();
         if (inf->cancelstate == PTHREAD_CANCEL_ENABLE)
             pthread_exit(PTHREAD_CANCELED);
         // pending but disabled: drop the wake-up pthread_cancel() sent. Only
@@ -2834,6 +2838,55 @@ BOOL TrackThreadLife(struct PThreadLife *life)
     return FALSE;
 }
 
+#endif
+
+// How long a worker that called exit() stays held before the program's exit
+// reaches this copy of the library, in ticks. A shared library's copy is not
+// told until it is expunged, which may be never.
+#define EXIT_START_TICKS 500
+
+// The program ends with this worker still in its code. POSIX exit() ends all
+// threads at once, so none sees another one's stack go: a thread that shares
+// data on its stack (a scope, a latch) and waits for its helpers would pull
+// it from under them if it ended first. Each worker therefore stops here
+// with its stack intact, and ends once every other one has stopped too.
+// No clean-up handler and no destructor runs, as with POSIX exit(). For a
+// joiner it has ended: it never runs program code again.
+static void __attribute__((noreturn)) ExitHold(ThreadInfo *inf)
+{
+    ULONG waited = 0;
+
+    ObtainSemaphore(&thread_sem);
+    inf->ret = PTHREAD_CANCELED;
+    inf->cancelstate = PTHREAD_CANCEL_DISABLE;
+    inf->stopped = TRUE;
+    __atomic_store_n(&inf->held, 1, __ATOMIC_RELEASE);
+    if (inf->waiter)
+        Signal(inf->waiter, SIGF_PARENT);
+    inf->waiter = NULL;
+    ReleaseSemaphore(&thread_sem);
+
+    while (!__pthread_exiting && waited++ < EXIT_START_TICKS)
+        Delay(1);
+    while (__pthread_exiting && !__atomic_load_n(&threads_release, __ATOMIC_ACQUIRE))
+        Wait(SIGBREAKF_CTRL_C);
+
+    longjmp(inf->jmp, 1);
+}
+
+void __pthread_ExitPoint(void)
+{
+    ThreadInfo *inf;
+
+    if (!__pthread_exiting)
+        return;
+    inf = GetSelfInfo();
+    if (inf && inf != &mainthread && inf->canceled
+        && inf->cancelstate == PTHREAD_CANCEL_ENABLE)
+        ExitHold(inf);
+}
+
+#ifdef __AROS__
 // exit(), abort() or an unhandled signal in a thread: the program's exit code
 // has to run in the program's task (stdc.library asks it to break), so only
 // this thread ends. Each thread sets it for itself (StarterFunc): a shared
@@ -2852,8 +2905,7 @@ void __pthread_TaskExit(int returncode)
     {
         // the program ends: this thread's destructors do not run, or do not
         // go on if it was ending already (RunDestructors())
-        GetThreadInfo(thread)->stopped = TRUE;
-        pthread_exit(PTHREAD_CANCELED);
+        ExitHold(GetThreadInfo(thread));
     }
 }
 #endif
@@ -2864,6 +2916,7 @@ int __pthread_Init_Func(void)
 
     InitSemaphore(&thread_sem);
     InitSemaphore(&tls_sem);
+    threads_release = 0;
 #ifdef __AROS__
     NEWLIST((struct List *)&thread_lives);
     threads_stopped = FALSE;
@@ -2957,14 +3010,16 @@ void __pthread_Exit_Func(void)
         ReleaseSemaphore(&thread_sem);
     }
 
-    // wait for them to end, but leave the join to the program: a thread
-    // still tearing down may be about to join it. The wait is bounded:
+    // wait for them to end or to be held (ExitHold()), but leave the join to
+    // the program: a thread still tearing down may be about to join it. The
+    // wait is bounded:
     // deferred cancellation only reaches a worker at a cancellation point,
     // and one that never gets there would otherwise hold the exit forever
     for (i = 1; i < threads_used; i++)
     {
         inf = threads[i];
-        while (inf->task && !inf->finished && waited < EXIT_WAIT_TICKS)
+        while (inf->task && !inf->finished && waited < EXIT_WAIT_TICKS
+            && !__atomic_load_n(&inf->held, __ATOMIC_ACQUIRE))
         {
             Delay(1);
             waited++;
@@ -2983,7 +3038,8 @@ void __pthread_Exit_Func(void)
     {
         inf = threads[i];
         ObtainSemaphore(&thread_sem);
-        if (inf->task && !inf->finished)
+        if (inf->task && !inf->finished
+            && !__atomic_load_n(&inf->held, __ATOMIC_ACQUIRE))
         {
             struct Task *task = inf->task;
 
@@ -3050,6 +3106,18 @@ void __pthread_Exit_Func(void)
                 bug("[pthread] exit: worker %u was not seen parked; its process's descriptors stay open\n",
                     (unsigned)i);
         }
+    }
+
+    // Every thread is held, parked or finished: none reads another's stack
+    // any more, so the held ones end
+    __atomic_store_n(&threads_release, 1, __ATOMIC_RELEASE);
+    for (i = 1; i < threads_used; i++)
+    {
+        inf = threads[i];
+        ObtainSemaphore(&thread_sem);
+        if (inf->task && inf->held)
+            Signal(inf->task, SIGBREAKF_CTRL_C);
+        ReleaseSemaphore(&thread_sem);
     }
 
 #ifdef __AROS__
