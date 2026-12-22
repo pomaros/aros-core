@@ -6,6 +6,7 @@
 
 #include "__stdc_intbase.h"
 #include "__memalign.h"
+#include "__arena.h"
 
 #include <exec/memory.h>
 #include <proto/exec.h>
@@ -58,6 +59,10 @@
             mem -= AROS_ALIGN(sizeof(void *));
             free(((void **) mem)[0]);
         }
+#ifdef STDC_ARENAS
+        else if (MALLOC_PAGE(mem))
+            __arena_free(mem);
+#endif
         else {
             size += MALLOC_HDRSIZE;
             FreePooled (StdCBase->mempool, mem, size);

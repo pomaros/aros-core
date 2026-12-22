@@ -6,6 +6,7 @@
 
 #include "__stdc_intbase.h"
 #include "__memalign.h"
+#include "__arena.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -67,8 +68,17 @@
         return NULL;
     }
 
-    /* Allocate the memory */
+#ifdef STDC_ARENAS
+    if(StdCBase->memctx)
+        mem = __arena_alloc(StdCBase->memctx, size + MALLOC_HDRSIZE);
+    if(!mem) {
+        mem = AllocPooled(StdCBase->mempool, size + MALLOC_HDRSIZE);
+        if(mem)
+            MALLOC_PAGE(mem) = NULL;
+    }
+#else
     mem = AllocPooled(StdCBase->mempool, size + MALLOC_HDRSIZE);
+#endif
     if(mem) {
         *((size_t *)mem) = size;
         mem += MALLOC_HDRSIZE;

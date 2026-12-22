@@ -480,6 +480,7 @@ STDC_WCHAR_LIBSTUBS := \
     wctype
 
 STDC := \
+    __arena \
     __ctype \
     __optionallibs \
     __arc4random \

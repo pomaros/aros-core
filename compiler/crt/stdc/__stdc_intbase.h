@@ -42,6 +42,10 @@ struct StdCErrnoState *__stdc_unbound_errno(BOOL create);
 struct __stdc_memctx {
     struct MinNode      node;
     APTR                pool;
+    /* __arena.c: blocks a program took from the pool, and its arenas once
+       that is more than a few */
+    ULONG               blocks;
+    struct arenas       *arenas;
     struct Task         *task;
     APTR                retaddr;
     ULONG               refcnt;
