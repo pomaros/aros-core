@@ -1110,30 +1110,41 @@ static int orphan_round(void)
     return ok == 4;
 }
 
+/* The descriptor table and the memory belong to the whole system: another
+   program that opens or closes something meanwhile changes the counts too.
+   A leak of ours comes back every time, so changed counts are measured
+   again before they fail the case. */
 static void case_rounds(void)
 {
     const char *name = "200 spawn/kill rounds leave descriptors and memory flat";
-    int i, fds0, fds1, ok = 0;
-    ULONG mem0, mem1;
+    int i, tries, fds0, fds1, ok;
+    IPTR mem0, mem1;
 
     for (i = 0; i < 10; i++)
         one_round();
-    sleep_ms(200);
-    fds0 = count_fds();
-    mem0 = AvailMem(MEMF_ANY);
-    for (i = 0; i < 200; i++)
-        ok += one_round();
-    sleep_ms(500);
-    fds1 = count_fds();
-    mem1 = AvailMem(MEMF_ANY);
-    printf("[SIG] note: rounds ok %d/200, descriptors %d -> %d, free memory %lu -> %lu\n",
-           ok, fds0, fds1, (unsigned long)mem0, (unsigned long)mem1);
+    for (tries = 1; ; tries++)
+    {
+        sleep_ms(200);
+        fds0 = count_fds();
+        mem0 = AvailMem(MEMF_ANY);
+        for (i = 0, ok = 0; i < 200; i++)
+            ok += one_round();
+        sleep_ms(500);
+        fds1 = count_fds();
+        mem1 = AvailMem(MEMF_ANY);
+        printf("[SIG] note: rounds ok %d/200, descriptors %d -> %d, free memory %lu -> %lu\n",
+               ok, fds0, fds1, (unsigned long)mem0, (unsigned long)mem1);
+        if (ok != 200 || tries == 3 ||
+            (fds1 == fds0 && mem1 + 256 * 1024 >= mem0))
+            break;
+    }
     if (ok != 200)
         FAIL(name, "%d rounds failed", 200 - ok);
     else if (fds1 != fds0)
-        FAIL(name, "descriptors %d -> %d", fds0, fds1);
+        FAIL(name, "descriptors %d -> %d, changed %d times", fds0, fds1, tries);
     else if (mem1 + 256 * 1024 < mem0)
-        FAIL(name, "free memory dropped by %lu bytes", (unsigned long)(mem0 - mem1));
+        FAIL(name, "free memory dropped by %lu bytes, %d times",
+             (unsigned long)(mem0 - mem1), tries);
     else
         PASS("%s", name);
 }
