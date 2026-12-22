@@ -350,6 +350,7 @@ const struct fd_hooks fd_event_hooks = {
     .fdh_fcntl = event_fcntl,
     .fdh_dup = event_dup,
     .fdh_poll = event_poll,
+    .fdh_Flags = FDHF_PROGRAM,
 };
 
 static LONG event_create(struct fd_base *libBase, ULONG initval, ULONG flags, LONG *outfd)

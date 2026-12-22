@@ -396,10 +396,110 @@ static void case_all_disarmed(void)
     ev_close(fd);
 }
 
+/* The end of a program closes what it left, and nothing else. */
+static ULONG program_other;
+static LONG program_fds[4];
+static void *program_thread(void *arg)
+{
+    ULONG before = 7;
+    /* a task starts out working for no program */
+    program_fds[0] = event(0, 0);
+    CHECK(FD_EnterProgram(*(ULONG *)arg, &before) && before == 0);
+    program_fds[1] = event(0, 0);
+    /* a program run inside this task, and back */
+    CHECK(FD_EnterProgram(program_other, &before) && before == *(ULONG *)arg);
+    program_fds[2] = event(0, 0);
+    CHECK(FD_EnterProgram(before, NULL));
+    program_fds[3] = event(0, 0);
+    return NULL;
+}
+static LONG refusing_closes;
+static LONG refusing_close(APTR data, LONG fd, LONG *error)
+{
+    (void)data; (void)fd;
+    refusing_closes++;
+    *error = EIO;
+    return -1;
+}
+static void case_program_end(void)
+{
+    static const struct fd_hooks refusing = { .fdh_Version = FD_HOOKS_VERSION,
+        .fdh_close = refusing_close, .fdh_Flags = FDHF_PROGRAM };
+    static const struct fd_hooks plain = { .fdh_Version = FD_HOOKS_VERSION,
+        .fdh_close = refusing_close };
+    static const struct fd_hooks old = { .fdh_Version = 2,
+        .fdh_close = refusing_close, .fdh_Flags = FDHF_PROGRAM };
+    int opens = atomic_load(&library_opens), object, i;
+    ULONG program = FD_NewProgram(), before;
+    struct fd_lease lease = {0};
+    LONG fd, dup, adopted, refused, error, ready;
+    pthread_t thread;
+
+    program_other = FD_NewProgram();
+    CHECK(program && program_other && program != program_other);
+    CHECK(!pthread_create(&thread, NULL, program_thread, &program));
+    pthread_join(thread, NULL);
+    CHECK(FD_EnterProgram(program, &before) && before == 0);
+    fd = event(1, 0);
+    CHECK(hook_call(fd, 'f', (APTR)(IPTR)40, F_DUPFD, &error) == 40);
+    dup = 40;
+    /* an operation in progress outlives the number, not the counter */
+    CHECK(FD_Acquire(fd, &lease) == 0);
+    CHECK(FD_SetOwnerHooks(4, &refusing) == 0);
+    CHECK(FD_Alloc(3, 4, &object, &refused) == 0);
+    CHECK(FD_EnterProgram(program_other, NULL));
+    adopted = program_fds[3];
+    CHECK(FD_Adopt(adopted) == 0 && FD_Adopt(39) == EBADF && FD_Adopt(-1) == EBADF);
+    CHECK(FD_EnterProgram(0, NULL));
+
+    CHECK(FD_EndProgram(0) == 0);
+    CHECK(FD_EndProgram(program) == 3);
+    CHECK(refusing_closes == 1 && FD_GetOwner(refused) == 4);
+    CHECK(FD_GetOwner(fd) == FD_OWNER_NONE && FD_GetOwner(dup) == FD_OWNER_NONE);
+    CHECK(FD_GetOwner(program_fds[1]) == FD_OWNER_NONE);
+    CHECK(FD_GetOwner(program_fds[0]) == FD_OWNER_EVENT);
+    CHECK(FD_GetOwner(program_fds[2]) == FD_OWNER_EVENT);
+    CHECK(FD_GetOwner(adopted) == FD_OWNER_EVENT);
+    CHECK(FD_EndProgram(program) == 0 && refusing_closes == 1);
+    FD_Release(&lease);
+    CHECK(FD_EndProgram(program_other) == 2);
+    CHECK(FD_GetOwner(adopted) == FD_OWNER_NONE);
+    ev_close(program_fds[0]);
+    CHECK(FD_Free(refused, 4) == 0);
+
+    /* an owner that does not ask for it, by flag or by version, is left alone */
+    for (i = 0; i < 2; i++)
+    {
+        CHECK(FD_SetOwnerHooks(4, i ? &old : &plain) == 0);
+        CHECK(FD_EnterProgram(program, NULL));
+        CHECK(FD_Reserve(50, 4, &object) == 0);
+        CHECK(FD_EnterProgram(0, NULL));
+        CHECK(FD_EndProgram(program) == 0 && refusing_closes == 1);
+        CHECK(FD_Free(50, 4) == 0);
+    }
+    CHECK(FD_SetOwnerHooks(4, NULL) == 0);
+
+    /* without memory for the task's storage nothing changes */
+    atomic_store(&fail_storage, 1);
+    before = 9;
+    CHECK(!FD_EnterProgram(program, &before) && before == 9);
+    atomic_store(&fail_storage, 0);
+    fd = event(0, 0);
+    CHECK(FD_EndProgram(program) == 0 && FD_GetOwner(fd) == FD_OWNER_EVENT);
+    ev_close(fd);
+
+    /* identities never repeat 0 */
+    registry.fd_LastProgram = ~0U;
+    CHECK(FD_NewProgram() == 1);
+    CHECK(atomic_load(&library_opens) == opens);
+    printf("case program-end done\n");
+}
+
 int main(void)
 {
     InitSemaphore(&registry.fd_Lock);
-    registry.fd_LibNode.lib_Version = 54;
+    registry.fd_LibNode.lib_Version = 55;
+    registry.fd_ProgramSlot = 3;
     registry.fd_OwnerHooks[FD_OWNER_BUFFER] = &fd_buffer_hooks;
     registry.fd_OwnerHooks[FD_OWNER_EVENT] = &fd_event_hooks;
     fixture_self = &registry.fd_LibNode;
@@ -414,6 +514,7 @@ int main(void)
     case_owner_without_poll();
     case_many_and_failures();
     case_all_disarmed();
+    case_program_end();
     CHECK(atomic_load(&library_opens) == 0);
     printf("READINESS_HOST result=%s failures=%d\n", failures ? "FAIL" : "PASS", failures);
     return failures != 0;

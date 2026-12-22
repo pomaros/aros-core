@@ -36,6 +36,7 @@ typedef const char *CONST_STRPTR; typedef char *STRPTR; typedef int BOOL;
 #define AROS_LIBFUNC_INIT
 #define AROS_LIBFUNC_EXIT
 #define AROS_LHA(type,name,reg) type name
+#define AROS_LH0(ret,name,bt,base,n,lib) ret name(bt base)
 #define AROS_LH1(ret,name,a,bt,base,n,lib) ret name(a,bt base)
 #define AROS_LH2(ret,name,a,b,bt,base,n,lib) ret name(a,b,bt base)
 #define AROS_LH3(ret,name,a,b,c,bt,base,n,lib) ret name(a,b,c,bt base)
@@ -98,6 +99,17 @@ static void *AllocVec(size_t size, int flags)
 }
 static void FreeVec(void *p) { if (p) { atomic_fetch_sub(&allocations, 1); free(p); } }
 #define CopyMem(a, b, n) memcpy((b), (a), (n))
+
+/* Task storage: one array per thread. */
+static _Thread_local IPTR task_storage[8];
+static atomic_int fail_storage;
+static IPTR GetTaskStorageSlot(LONG slot) { return task_storage[slot]; }
+static BOOL SetTaskStorageSlot(LONG slot, IPTR value)
+{
+    if (atomic_load(&fail_storage)) return FALSE;
+    task_storage[slot] = value;
+    return TRUE;
+}
 
 /* Tasks: one per thread, signal bits guarded by a mutex. */
 struct Task {

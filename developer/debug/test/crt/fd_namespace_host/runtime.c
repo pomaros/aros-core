@@ -49,7 +49,7 @@ static void Remove(struct Node *n) { n->ln_Pred->ln_Succ=n->ln_Succ;n->ln_Succ->
     for(n=(void *)(l)->mlh_Head;n->node.mln_Succ && ((next=(void *)n->node.mln_Succ),1);n=next)
 struct Task { struct Node tc_Node; ULONG id; };
 struct Process { struct Task task; BPTR pr_CLI; };
-struct Library { int alive; };
+struct Library { int alive,lib_Version; };
 struct __fd_namespace;
 typedef int64_t QUAD;
 struct PosixCIntBase {
@@ -58,6 +58,8 @@ struct PosixCIntBase {
     int flags;
     struct PosixCIntBase *fd_owner;
     struct __fd_namespace *fd_namespace;
+    ULONG fd_program_before;
+    BOOL fd_program_entered;
     struct Library *PosixCUserGroupBase,*PosixCDOS64Base;
     void *internalpool;
 };
@@ -96,7 +98,7 @@ void FreeVec(void *p) {
 }
 static struct Library *OpenLibrary(const char *name,int version) {
     assert(!strcmp(name,"fd.library")&&version==51);
-    struct Library *lib=AllocVec(sizeof(*lib),0);assert(lib);lib->alive=1;return lib;
+    struct Library *lib=AllocVec(sizeof(*lib),0);assert(lib);lib->alive=1;lib->lib_Version=55;return lib;
 }
 void CloseLibrary(struct Library *lib) {
     assert(lib->alive);assert(atomic_load(&active_records)==0 && atomic_load(&closed_blocks)==3);
@@ -135,6 +137,24 @@ static void __releasefcb(fcb *file) {
     assert(!__atomic_sub_fetch(&file->opencount,1,__ATOMIC_ACQ_REL));
     atomic_fetch_add(&closed_blocks,1);FreeVec(file);
 }
+/* Which program each task works for, and the one end of it. */
+static _Thread_local ULONG working_for;
+static atomic_int programs,entered,ended;
+/* The library must still be open at each of these calls. */
+#define FD_NewProgram() new_program(FDBase)
+#define FD_EnterProgram(a,b) enter(FDBase,a,b)
+#define FD_EndProgram(a) end_program(FDBase,a)
+static ULONG new_program(struct Library *lib) { assert(lib->alive);return 70+(ULONG)atomic_fetch_add(&programs,1); }
+static BOOL enter(struct Library *lib,ULONG program,ULONG *previous) {
+    assert(lib->alive);
+    if(previous)*previous=working_for;
+    atomic_fetch_add(&entered,program?1:-1);working_for=program;return TRUE;
+}
+static ULONG end_program(struct Library *lib,ULONG program) {
+    assert(lib->alive);
+    assert(program==70 && !working_for && !atomic_load(&entered) && !atomic_load(&closed_blocks));
+    atomic_fetch_add(&ended,1);return 0;
+}
 /* DISPOSE */
 /* CAPTURE_SPACE */
 void __posixc_mman_release_namespace(struct __fd_namespace *s) { assert(s); }
@@ -160,6 +180,7 @@ static int __init_stdfiles(struct PosixCIntBase *base) {
     }
     return TRUE;
 }
+/* ENTER_PROGRAM */
 /* INIT_FD */
 /* EXIT_FD */
 /* OPTIONAL_CLOSE */
@@ -174,7 +195,7 @@ static void *worker(void *data) {
     assert(__init_fd(&base));
     __fd_namespace_drop(admitted_space);admitted_space=NULL;
     struct __fd_namespace *space=__fd_namespace_current();
-    assert(space && space->process_id==42);
+    assert(space && space->process_id==42 && working_for==70 && !atomic_load(&ended));
     if(task.id==101)assert(space && space->process_id==42 && owner_pid(owner_namespace())==42);
     __fdesc_lock();assert(space->array[2]->fdflags==2);__fdesc_unlock();
     assert(space->registry->alive);
@@ -193,6 +214,7 @@ int main(void) {
     assert(atomic_load(&pools_freed)==1 && !atomic_load(&live_allocations));
     atomic_store(&pools_freed,0);
     creator->internalpool=malloc(8);assert(__init_fd(creator));assert(__fdlib_available(creator));
+    assert(working_for==70);
     struct reclock *record=AllocVec(sizeof(*record),MEMF_PUBLIC|MEMF_CLEAR);
     record->owner=creator->fd_namespace;AddTail((struct List *)&reclock_list,(struct Node *)record);
     atomic_store(&active_records,1);
@@ -207,6 +229,7 @@ int main(void) {
     assert(atomic_load(&closed_registry)==0 && atomic_load(&active_records)==1 && atomic_load(&pools_freed)==1);
     atomic_store(&go,1);for(int n=0;n<8;n++)assert(!pthread_join(threads[n],NULL));
     assert(atomic_load(&closed_registry)==1 && !atomic_load(&active_records));
+    assert(atomic_load(&programs)==1 && atomic_load(&ended)==1 && !working_for);
     assert(atomic_load(&closed_blocks)==3 && atomic_load(&pools_freed)==9);
     assert(!atomic_load(&live_allocations));assert(!pthread_mutex_destroy(&reclock_sem.mutex));
     puts("PASS: actual POSIXC table attach/exit, eight workers admitted after creator base/Task/pool free, stable lock PID and final owner/registry disposal");

@@ -24,6 +24,7 @@ struct __fd_namespace {
        one fd.library reference of its own (__getfdslot()), which close()
        and the table's disposal release. */
     BOOL registry_tried;
+    ULONG program;  /* fd.library's identity of the process, or 0 */
     struct SignalSemaphore map_guard;
     struct __posixc_map *maps;
     struct __posixc_children *children; /* posix_spawn() children, lazily */

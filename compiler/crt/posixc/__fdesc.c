@@ -876,6 +876,13 @@ static void finalize_namespace(struct __fd_namespace *space)
     __posixc_reclock_release_namespace(space);
     __posixc_children_release_namespace(space);
     __posixc_sig_release_namespace(space);
+    /* The sockets and event counters it left open. Its own files go with
+       the table. */
+    if (space->program)
+    {
+        struct Library *FDBase = space->registry;
+        FD_EndProgram(space->program);
+    }
 }
 
 void __fd_namespace_drop(struct __fd_namespace *space)
@@ -1029,6 +1036,24 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
     return 1;
 }
 
+/* The descriptors other libraries make in this task belong to the program
+   the table is of, whose end closes them (finalize_namespace()). A new
+   table is a new program. Without fd.library 55, or memory, they stay open
+   until they are closed. */
+static void enter_program(struct PosixCIntBase *PosixCBase, BOOL new)
+{
+    struct __fd_namespace *space = PosixCBase->fd_namespace;
+    struct Library *FDBase;
+
+    if (!__fdlib_available(PosixCBase) || space->registry->lib_Version < 55)
+        return;
+    FDBase = space->registry;
+    if (new)
+        space->program = FD_NewProgram();
+    PosixCBase->fd_program_entered =
+        FD_EnterProgram(space->program, &PosixCBase->fd_program_before);
+}
+
 int __init_fd(struct PosixCIntBase *PosixCBase)
 {
     BOOL pending;
@@ -1036,11 +1061,17 @@ int __init_fd(struct PosixCIntBase *PosixCBase)
     struct Task *task = FindTask(NULL);
 
     PosixCBase->fd_owner = NULL;
+    PosixCBase->fd_program_entered = FALSE;
     PosixCBase->fcb_holds = NULL;
     PosixCBase->fcb_holds_count = PosixCBase->fcb_holds_size = 0;
     PosixCBase->fd_namespace = __cwd_admission_namespace(&pending);
     if (pending)
-        return PosixCBase->fd_namespace != NULL;
+    {
+        if (!PosixCBase->fd_namespace)
+            return FALSE;
+        enter_program(PosixCBase, FALSE);
+        return TRUE;
+    }
 
     /* Only ordinary independent opens consult native parent state. Admitted
        workers already own their captured table before this Task exists. */
@@ -1049,6 +1080,7 @@ int __init_fd(struct PosixCIntBase *PosixCBase)
     PosixCBase->fd_namespace = __fd_namespace_create(GetETaskID(task));
     if (!PosixCBase->fd_namespace)
         return FALSE;
+    enter_program(PosixCBase, TRUE);
 
     if (pPosixCBase && (pPosixCBase->flags & (VFORK_PARENT | EXEC_PARENT)))
     {
@@ -1082,6 +1114,12 @@ void __exit_fd(struct PosixCIntBase *PosixCBase)
 {
     struct __fd_namespace *space = PosixCBase->fd_namespace;
     PosixCBase->fd_namespace = NULL;
+    if (space && PosixCBase->fd_program_entered)
+    {
+        struct Library *FDBase = space->registry;
+        FD_EnterProgram(PosixCBase->fd_program_before, NULL);
+        PosixCBase->fd_program_entered = FALSE;
+    }
     __fd_namespace_drop(space);
     FreeVec(PosixCBase->fcb_holds);
     PosixCBase->fcb_holds = NULL;

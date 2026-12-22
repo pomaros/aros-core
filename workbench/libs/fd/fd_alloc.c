@@ -109,6 +109,7 @@ static fd_entry *fd_get_entry(struct fd_base *base, LONG fd)
             entry->references = 1;
             entry->owner = owner;
             entry->data = data;
+            entry->program = fd_current_program(FDBase);
             *outfd = fd;
             goto done;
         }
@@ -186,6 +187,7 @@ static fd_entry *fd_get_entry(struct fd_base *base, LONG fd)
     entry->references = 1;
     entry->owner = owner;
     entry->data = data;
+    entry->program = fd_current_program(FDBase);
 
  done:
     ReleaseSemaphore(&FDBase->fd_Lock);

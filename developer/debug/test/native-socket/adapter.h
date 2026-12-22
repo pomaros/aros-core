@@ -10,6 +10,9 @@ static struct fd_base registry;
 #define FD_RetireOwner(a,b,c,d,e,f) FD_RetireOwner(a,b,c,d,e,f,&registry)
 #define FD_GetData(a) FD_GetData(a,&registry)
 #define FD_GetOwner(a) FD_GetOwner(a,&registry)
+#define FD_NewProgram() FD_NewProgram(&registry)
+#define FD_EnterProgram(a,b) FD_EnterProgram(a,b,&registry)
+#define FD_EndProgram(a) FD_EndProgram(a,&registry)
 static struct Library *FDBase=&registry.fd_LibNode;
 static struct Library master={10,1},*MasterSocketBase=&master;
 static struct SignalSemaphore syscall_semaphore,baselist_semaphore,api_semaphore;

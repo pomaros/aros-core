@@ -11,7 +11,9 @@
     events 0), two pipe read ends in one poll(), and pidfd_open().
     Descriptor references across posix_spawn(): many spawns that inherit a
     pipe leave no number behind, and dup2() onto an inherited number in the
-    child leaves the parent's number alone. A console (CON:) waited on by
+    child leaves the parent's number alone. The end of a program that leaves
+    event counters and bsdsocket native sockets open closes them, also when
+    one of its threads is still inside a call on one. A console (CON:) waited on by
     two tasks at once, and WaitForChar() beside a poll(), with a line typed
     through input.device.
 
@@ -51,6 +53,8 @@
 #include <unistd.h>
 
 #include <proto/socket.h>
+#include <bsdsocket/native.h>
+#include <aros/libcall.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -898,6 +902,115 @@ static int socket_pair(int *server, int *client, int *listener)
     return 0;
 }
 
+/* --- what a program leaves open when it ends --- */
+
+static LONG native_socket_call(struct aros_socket_request *r)
+{
+    r->version = AROS_SOCKET_ABI;
+    return AROS_LC2(LONG, NativeSocket,
+        AROS_LCA(struct aros_socket_request *, r, A0),
+        AROS_LCA(ULONG, sizeof(*r), D0),
+        struct Library *, SocketBase, AROS_SOCKET_VECTOR, BSDSocket);
+}
+
+static volatile int child_reading;
+static void *child_reader(void *arg)
+{
+    char buf[4];
+    struct aros_socket_request r = { .operation = AROS_SOCKET_RECV,
+        .fd = *(int *)arg, .buffer = buf, .length = sizeof(buf) };
+    child_reading = 1;
+    native_socket_call(&r);
+    return NULL;
+}
+
+/* The program that ends: an event counter, a connected native socket and its
+   clone open, and with "blocked" a thread waiting for data on it. */
+static int child_leave(const char *how, int port)
+{
+    struct sockaddr_in a;
+    ULONG len = sizeof(a);
+    struct aros_socket_request create = { .operation = AROS_SOCKET_CREATE,
+        .arg0 = AF_INET, .arg1 = SOCK_STREAM };
+    struct aros_socket_request connection = { .operation = AROS_SOCKET_CONNECT,
+        .address = &a, .address_length = &len };
+    struct aros_socket_request clone = { .operation = AROS_SOCKET_CLONE, .arg0 = 3 };
+    static int fd;
+    pthread_t t;
+
+    if (!(SocketBase = OpenLibrary("bsdsocket.library", 4)) || eventfd(0, 0) < 0)
+        return 1;
+    if (native_socket_call(&create)) return 2;
+    fd = clone.fd = connection.fd = create.result;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (native_socket_call(&connection)) return 3;
+    if (native_socket_call(&clone)) return 4;
+    if (!strcmp(how, "blocked")) {
+        if (pthread_create(&t, NULL, child_reader, &fd)) return 5;
+        while (!child_reading) usleep(1000);
+        usleep(100000);
+    }
+    return 0;
+}
+
+static int registered(fd_owner_t owner)
+{
+    int i, n = 0;
+    for (i = 0; i < 4096; i++)
+        n += FD_GetOwner(i) == owner;
+    return n;
+}
+
+static void case_program_end(const char *how)
+{
+    char name[32], port[16], buf[4];
+    char *args[] = { self, "child-leave", (char *)how, port, NULL };
+    struct sockaddr_in a;
+    socklen_t len = sizeof(a);
+    int l, s, status = 0, events, sockets, i, left = -1;
+    short re = 0;
+    pid_t pid;
+
+    snprintf(name, sizeof(name), "program-end-%s", how);
+    if (!FDBase) { SKIP(name, "no fd.library"); return; }
+    if (!SocketBase) { SKIP(name, "no bsdsocket.library"); return; }
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if ((l = socket(AF_INET, SOCK_STREAM, 0)) < 0 || bind(l, (struct sockaddr *)&a, sizeof(a)) ||
+        listen(l, 2) || getsockname(l, (struct sockaddr *)&a, &len))
+        { SKIP(name, "no loopback listener"); if (l >= 0) CloseSocket(l); return; }
+    snprintf(port, sizeof(port), "%d", ntohs(a.sin_port));
+    events = registered(FD_OWNER_EVENT);
+    sockets = registered(FD_OWNER_NATIVE_SOCKET);
+    if (posix_spawn(&pid, self, NULL, NULL, args, NULL) != 0)
+        { SKIP(name, "posix_spawn of %s failed", self); CloseSocket(l); return; }
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        { FAIL(name, "child status 0x%x", status); CloseSocket(l); return; }
+    /* its last task may end a moment after its status is there */
+    for (i = 0; i < 20 && left; i++) {
+        usleep(50000);
+        left = registered(FD_OWNER_EVENT) - events + registered(FD_OWNER_NATIVE_SOCKET) - sockets;
+    }
+    if (left)
+        FAIL(name, "%d of its 3 descriptors are still registered", left);
+    else if ((s = accept(l, NULL, NULL)) < 0)
+        FAIL(name, "accept errno %d", errno);
+    else {
+        /* the number is gone; so must be the connection */
+        if (poll1(s, POLLIN, 2000, &re) != 1 || recv(s, buf, sizeof(buf), 0) > 0)
+            FAIL(name, "its peer sees no end of the connection, revents %#x", re);
+        else
+            PASS(name);
+        CloseSocket(s);
+    }
+    CloseSocket(l);
+}
+
 static int case_sockets(void)
 {
     const char *name = "sockets-loopback";
@@ -944,6 +1057,8 @@ int main(int argc, char **argv)
         return 0;
     if (argc > 2 && !strcmp(argv[1], "child-dup2"))
         return child_dup2(atoi(argv[2]));
+    if (argc > 3 && !strcmp(argv[1], "child-leave"))
+        return child_leave(argv[2], atoi(argv[3]));
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     errno = 0;
@@ -969,6 +1084,8 @@ int main(int argc, char **argv)
     case_pidfd();
     case_spawn_inherit();
     case_spawn_dup2();
+    case_program_end("quiet");
+    case_program_end("blocked");
     case_console_two_tasks();
     case_console_waitforchar();
     if (con_fd >= 0) close(con_fd);

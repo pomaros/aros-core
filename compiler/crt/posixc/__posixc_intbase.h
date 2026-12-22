@@ -82,6 +82,9 @@ struct PosixCIntBase {
        descriptor table itself is retained independently in fd_namespace. */
     struct PosixCIntBase *fd_owner;
     struct __fd_namespace *fd_namespace;
+    /* What the task worked for before this base (FD_EnterProgram()). */
+    ULONG fd_program_before;
+    BOOL fd_program_entered;
     /* The open files this task's current operation holds (__fcb_hold()),
        so that if the task is frozen inside it (CRTThreadContextAbandon())
        its program can give their references back. Only this task changes

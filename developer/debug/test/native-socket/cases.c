@@ -146,6 +146,26 @@ int main(void){
  for(int i=0;i<4;i++)assert(!pthread_join(cloners[i],NULL));
  assert(__fdhook(replacement,__FDH_CLOSE,0,0,0,&error)==0);
  assert(!native_objects&&!contexts&&!fd_library_refs&&master.lib_OpenCnt==10);
+ /* The end of a program closes the sockets and the clones it left, also one
+    a task of it is still blocked on; those of no program stay. */
+ registry.fd_ProgramSlot=3;
+ LONG stays=call(AROS_SOCKET_CREATE,0,2,SOCK_STREAM,0);
+ ULONG program=FD_NewProgram(),working=1;
+ assert(FD_EnterProgram(program,&working)&&!working);
+ LONG left=call(AROS_SOCKET_CREATE,0,2,SOCK_STREAM,0);
+ call(AROS_SOCKET_CLONE,left,3,0,0);
+ call(AROS_SOCKET_CLONE,stays,3,0,0);
+ assert(FD_EnterProgram(working,NULL)&&native_objects==2);
+ atomic_store(&recv_entered,0);atomic_store(&release_recv,0);atomic_store(&pause_recv,1);
+ before=atomic_load(&destroyed_count);
+ assert(!pthread_create(&thread,NULL,reader,(void *)(intptr_t)left));
+ while(!atomic_load(&recv_entered)){}
+ assert(FD_EndProgram(program)==3&&FD_GetOwner(left)==FD_OWNER_NONE&&native_objects==2);
+ atomic_store(&release_recv,1);assert(!pthread_join(thread,NULL));
+ assert(atomic_load(&destroyed_count)==before+1&&native_objects==1);
+ assert(FD_GetOwner(stays)==FD_OWNER_NATIVE_SOCKET&&!FD_EndProgram(program));
+ call(AROS_SOCKET_CLOSE,stays,0,0,0);
+ assert(!native_objects&&!contexts&&master.lib_OpenCnt==10);
  /* Failure paths consume an unregistered socket and roll back allocations. */
  for(int failure=1;failure<=2;failure++){
   atomic_store(&fail_at,failure);

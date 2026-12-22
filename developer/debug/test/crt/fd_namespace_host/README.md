@@ -37,8 +37,10 @@ workers use the table independently. Process identity remains a scalar in the
 namespace; locks and the registry survive until the last worker closes.
 Allocation refusal and repeated rollback are checked.
 
-Four compiling ASan/UBSan and TSan controls remove capture retention, close the
-registry early, omit owner finalization or lose process identity. Each control
+Six compiling ASan/UBSan and TSan controls remove capture retention, close the
+registry early, omit owner finalization, lose process identity, omit the end of
+the program its tasks worked for in fd.library, or leave a task working for it
+after its base is closed. Each control
 must fail for its named cause, not a timeout. The obsolete parent-borrowing
 control is replaced by capture ownership: admitted workers never consult a
 creator base.

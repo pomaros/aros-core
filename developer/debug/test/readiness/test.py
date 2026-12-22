@@ -36,16 +36,16 @@ if out == ROOT or ROOT in out.parents:
 out.mkdir(parents=True, exist_ok=False)
 
 inputs = [FD / n for n in ('include/fd.h', 'fd_private.h', 'fd_alloc.c', 'fd_hooks.c',
-                           'fd_lease.c', 'fd_buffer.c', 'fd_event.c', 'fd_poll.c')]
+                           'fd_lease.c', 'fd_program.c', 'fd_buffer.c', 'fd_event.c', 'fd_poll.c')]
 inputs += [HERE / 'host-exec.h', HERE / 'cases.c', Path(__file__).resolve()]
 digest = {str(x.relative_to(ROOT)): hashlib.sha256(x.read_bytes()).hexdigest() for x in inputs}
 
 header = strip(FD / 'include/fd.h')
 # The library's prototypes take no base; the host build passes it explicitly.
-header = re.sub(r'^(?:LONG|void|APTR|fd_owner_t|const struct fd_hooks \*)\s*FD_\w+\([^;]*;', '',
+header = re.sub(r'^(?:LONG|ULONG|BOOL|void|APTR|fd_owner_t|const struct fd_hooks \*)\s*FD_\w+\([^;]*;', '',
                 header, flags=re.M)
 unit = (HERE / 'host-exec.h').read_text() + header + strip(FD / 'fd_private.h')
-unit += ''.join(strip(FD / n) for n in ('fd_alloc.c', 'fd_hooks.c', 'fd_lease.c'))
+unit += ''.join(strip(FD / n) for n in ('fd_alloc.c', 'fd_hooks.c', 'fd_lease.c', 'fd_program.c'))
 unit += '''static struct fd_base registry;
 #define FD_Alloc(a,b,c,d) FD_Alloc(a,b,c,d,&registry)
 #define FD_Reserve(a,b,c) FD_Reserve(a,b,c,&registry)
@@ -55,6 +55,10 @@ unit += '''static struct fd_base registry;
 #define FD_RetireOwner(a,b,c,d,e,f) FD_RetireOwner(a,b,c,d,e,f,&registry)
 #define FD_SetOwnerHooks(a,b) FD_SetOwnerHooks(a,b,&registry)
 #define FD_GetOwner(a) FD_GetOwner(a,&registry)
+#define FD_NewProgram() FD_NewProgram(&registry)
+#define FD_EnterProgram(a,b) FD_EnterProgram(a,b,&registry)
+#define FD_EndProgram(a) FD_EndProgram(a,&registry)
+#define FD_Adopt(a) FD_Adopt(a,&registry)
 '''
 for name in ('fd_buffer.c', 'fd_event.c', 'fd_poll.c'):
     unit += strip(FD / name)

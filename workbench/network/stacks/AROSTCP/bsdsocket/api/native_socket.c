@@ -259,7 +259,9 @@ static UWORD native_poll(APTR data,LONG fd,UWORD events,struct fd_poll_arm *arm)
 }
 static const struct fd_hooks native_hooks={FD_HOOKS_VERSION,
     native_read,native_write,native_close,NULL,native_ioctl,native_fcntl,NULL,native_dup,
-    native_poll};
+    native_poll,
+    /* nothing else ties these sockets to the program that made them */
+    FDHF_PROGRAM};
 
 BOOL native_socket_setup(void)
 {

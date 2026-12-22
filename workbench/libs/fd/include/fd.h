@@ -122,11 +122,18 @@ struct fd_hooks
        report readiness; FD_Poll() then fails with EOPNOTSUPP rather than
        inventing a state. */
     fd_poll_fn fdh_poll;
+    /* Version 3. */
+    ULONG   fdh_Flags;                                               /* FDHF_#? */
 };
+
+/* The end of the program a descriptor was made for closes it, through
+   fdh_close and from whatever task ends the program: see FD_EndProgram().
+   For an owner with nothing of its own that would close it then. */
+#define FDHF_PROGRAM 0x1
 
 /* Versions only append members. A consumer accepts any version >= 1 and
    reads a member only when fdh_Version says it is there. */
-#define FD_HOOKS_VERSION 2
+#define FD_HOOKS_VERSION 3
 
 /* An operation lease is zero-initialized, non-copyable and owned by one
    caller. Keep fd.library open until release. Its binding is coherent and
@@ -255,6 +262,37 @@ LONG FD_Poll(struct fd_pollsource *sources, ULONG count,
 #define FD_EVENT_NONBLOCK  0x2
 #define FD_EVENT_CLOEXEC   0x4
 LONG FD_CreateEvent(ULONG initval, ULONG flags, LONG *outfd);
+
+/*
+    Version 55. The program a descriptor belongs to.
+
+    POSIX exit() closes every descriptor of the process, and programs count
+    on it: they leave sockets and event counters open when they end. The
+    numbers here are the system's, so each one records the program whose task
+    made it (FD_Alloc(), FD_Reserve(), and all that build on them). A C
+    library names its program with FD_NewProgram(), makes each of the
+    program's tasks work for it with FD_EnterProgram(), and calls
+    FD_EndProgram() once none of them runs any more.
+
+    A task that entered no program makes descriptors that belong to none, and
+    those stay until they are closed. The same holds for the tasks a program
+    creates without its C library.
+
+    A number handed to another program still belongs to the one that made it.
+    The receiver keeps it past the giver's end with FD_Adopt().
+*/
+/* A new identity, never 0. */
+ULONG FD_NewProgram(void);
+/* The calling task works for program from now on, 0 for none. previous, when
+   not NULL, gets what it worked for, to be entered again when a program run
+   inside another one's task ends. FALSE, and no change, without memory. */
+BOOL FD_EnterProgram(ULONG program, ULONG *previous);
+/* Close the program's descriptors whose owner asks for it (FDHF_PROGRAM);
+   any task may call. Returns how many it closed. */
+ULONG FD_EndProgram(ULONG program);
+/* The descriptor belongs to the calling task's program from now on, or to
+   none if the task works for none. 0, or EBADF. */
+LONG FD_Adopt(LONG fd);
 
 LONG FD_Alloc(LONG startfd, fd_owner_t owner, APTR data, LONG *outfd);
 LONG FD_Reserve(LONG fd, fd_owner_t owner, APTR data);
