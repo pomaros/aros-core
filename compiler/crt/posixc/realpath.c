@@ -175,6 +175,19 @@ __realpath(const char *path, char *resolved_path, int count)
 
         /* Move past the '/' */
         path = slash + 1;
+    } else if ((slash = strchr(path, ':')) != NULL) {
+        /* "Volume:name" is absolute: the directory is the volume's root,
+           whose name keeps its colon */
+        len = slash + 1 - path;
+        if (len > PATH_MAX) {
+            errno = ENAMETOOLONG;
+            return NULL;
+        }
+        memcpy(buf, path, len);
+        buf[len] = '\0';
+        if (chdir(buf) == -1)
+            return NULL;
+        path = slash + 1;
     } else {
         /* No directory part: use current directory */
         if (chdir(".") == -1)

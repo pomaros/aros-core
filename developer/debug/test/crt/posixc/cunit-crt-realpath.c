@@ -68,6 +68,18 @@ void test_realpath_dotdot(void)
     CU_ASSERT(strcmp(resolved, "/tmp") == 0);
 }
 
+/* A name that does not exist yet, on a named volume, stays on that volume.
+ */
+void test_realpath_volume(void)
+{
+    char volume[PATH_MAX], resolved[PATH_MAX];
+
+    CU_ASSERT_FATAL(realpath("T:", volume) != NULL);
+    strcat(volume, "/realpath-new");
+    CU_ASSERT(realpath("T:realpath-new", resolved) != NULL);
+    CU_ASSERT(strcmp(resolved, volume) == 0);
+}
+
 int main(void)
 {
     CU_pSuite pSuite = NULL;
@@ -87,7 +99,8 @@ int main(void)
     if (
         (NULL == CU_add_test(pSuite, "test of posix realpath(\"/tmp\")", test_realpath_basic)) ||
         (NULL == CU_add_test(pSuite, "test of posix realpath(\"/tmp/<symlink>\")", test_realpath_symlink)) ||
-        (NULL == CU_add_test(pSuite, "test of posix realpath(\"/tmp/../tmp\")", test_realpath_dotdot)))
+        (NULL == CU_add_test(pSuite, "test of posix realpath(\"/tmp/../tmp\")", test_realpath_dotdot)) ||
+        (NULL == CU_add_test(pSuite, "test of posix realpath(\"T:<new name>\")", test_realpath_volume)))
     {
         CU_cleanup_registry();
         return CU_get_error();
