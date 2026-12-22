@@ -55,6 +55,9 @@
         return EOF;
 
     fn = FILE2FILENODE (stream);
+    /* Of an ended base: part of it (__stdio_orphan()) */
+    if (!fn->Node.mln_Succ)
+        return 0;
 
     /* internalpool is shared with the fd machinery and exec pools are
        not thread-safe; the stdio_files list is equally unguarded. */

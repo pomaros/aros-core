@@ -64,6 +64,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
 
 static char *self;
 static int passed, failed;
@@ -297,14 +298,18 @@ static int child(const char *kind, const char *how, const char *tag)
     }
     if (!strcmp(how, "heldthread"))
     {
-        struct PosixCBase *held = NULL;
+        struct PosixCBase *held = NULL, *other = NULL;
 
-        if (pthread_create(&t, NULL, loader, &held) || pthread_join(t, NULL) || !held)
+        if (pthread_create(&t, NULL, loader, &held) || pthread_join(t, NULL) || !held ||
+            pthread_create(&t, NULL, loader, &other) || pthread_join(t, NULL) || !other)
         {
             printf("[XFD] child: the loading thread failed\n");
             return 1;
         }
+        /* each library's are its own: their state, and their end */
         if (fileno(held->_stdin) != 0 || fileno(held->_stdout) != 1 || fileno(held->_stderr) != 2 ||
+            fwide(other->_stdout, -1) >= 0 || fwide(held->_stdout, 0) != 0 ||
+            fclose(other->_stderr) || fcntl(2, F_GETFD) != -1 ||
             fputs("[XFD] child: the library writes\n", held->_stdout) == EOF)
         {
             printf("[XFD] child: the library lost its standard streams\n");

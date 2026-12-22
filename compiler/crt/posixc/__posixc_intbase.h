@@ -26,6 +26,7 @@
 #include <pwd.h>
 
 #include "__posixc_signal.h"
+#include "__stdio.h"
 
 /* Some private structs */
 struct __random_state;
@@ -160,6 +161,11 @@ struct PosixCIntBase {
        during it and held at its end (see PROGRAM_ENDED, THREAD_ENDED) */
     ULONG program_opens;
     ULONG program_held;
+
+    /* __stdio.c, at the end likewise: the standard streams once the base has
+       ended while a library holds it. In no list and in no pool: their
+       node's mln_Succ is NULL, and fclose() leaves them. */
+    FILENODE ended_streams[3];
 };
 
 /* Select the calling Task's live runtime binding, including nested opens. */

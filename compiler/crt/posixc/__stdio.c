@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -160,20 +161,22 @@ int __init_stdio(struct PosixCIntBase *PosixCIntBase)
 /* A library that holds an ended base (__fdesc.c, __fd_program_close()) names
    its standard streams through it. The base's own went with its pool. A FILE
    only says which descriptor it is for, and that is looked up in the calling
-   task's table: these serve every ended base. */
+   task's table: the base itself holds new ones, for as long as it is held. */
 void __stdio_orphan(struct PosixCIntBase *PosixCIntBase)
 {
-    static FILENODE streams[] =
-    {
-        { .File = { .flags = __POSIXC_STDIO_READ, .fd = STDIN_FILENO } },
-        { .File = { .flags = __POSIXC_STDIO_WRITE | __POSIXC_STDIO_APPEND, .fd = STDOUT_FILENO } },
-        { .File = { .flags = __POSIXC_STDIO_WRITE | __POSIXC_STDIO_APPEND, .fd = STDERR_FILENO } },
-    };
     struct PosixCBase *PosixCBase = (struct PosixCBase *)PosixCIntBase;
+    FILENODE *fn = PosixCIntBase->ended_streams;
+    int fd;
 
-    PosixCBase->_stdin  = FILENODE2FILE(&streams[0]);
-    PosixCBase->_stdout = FILENODE2FILE(&streams[1]);
-    PosixCBase->_stderr = FILENODE2FILE(&streams[2]);
+    memset(fn, 0, sizeof(PosixCIntBase->ended_streams));
+    for (fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
+    {
+        fn[fd].File.fd = fd;
+        fn[fd].File.flags = __oflags2sflags(fd == STDIN_FILENO ? O_RDONLY : O_WRONLY | O_APPEND);
+    }
+    PosixCBase->_stdin  = FILENODE2FILE(&fn[STDIN_FILENO]);
+    PosixCBase->_stdout = FILENODE2FILE(&fn[STDOUT_FILENO]);
+    PosixCBase->_stderr = FILENODE2FILE(&fn[STDERR_FILENO]);
 }
 
 ADD2OPENLIB(__init_stdio, 5);
