@@ -2849,7 +2849,12 @@ void __pthread_TaskExit(int returncode)
         return;
     thread = GetThreadId(GET_THIS_TASK);
     if (thread != 0 && thread < PTHREAD_THREADS_MAX)
+    {
+        // the program ends: this thread's destructors do not run, or do not
+        // go on if it was ending already (RunDestructors())
+        GetThreadInfo(thread)->stopped = TRUE;
         pthread_exit(PTHREAD_CANCELED);
+    }
 }
 #endif
 

@@ -109,6 +109,11 @@ typedef struct
     void *arg;
 } CleanupHandler;
 
+// ThreadInfo.ending: running its code, its destructors, or past them
+#define THREAD_RUNNING 0
+#define THREAD_DESTRUCTORS 1
+#define THREAD_DESTRUCTED 2
+
 typedef struct
 {
     void *(*start)(void *);
@@ -126,6 +131,13 @@ typedef struct
     int canceltype;
     int canceled;
     int detached;
+    // how far the worker's end is (THREAD_*), the destructor it runs then
+    // (key number plus one) and the pass over the keys
+    int ending;
+    int tlskey;
+    int tlspass;
+    // the program ends the worker (__pthread_TaskExit()): no destructors
+    BOOL stopped;
     // the mutex of the condition wait that is acting on a cancellation
     pthread_mutex_t *condmutex;
 #ifdef __AROS__

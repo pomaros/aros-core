@@ -57,12 +57,62 @@ static void ReleaseAdmission(struct PThreadAdmission *admit)
 
 #endif
 
+/*
+ * Destroy all non-NULL TLS key values. Since the destructors can set the keys
+ * themselves, we have to do multiple iterations. Not when the program's exit
+ * ends the thread: as with POSIX exit() it just ends, its destructors may
+ * wait for the code it was stopped in.
+ *
+ * A destructor can end the thread again: the program exits meanwhile and the
+ * C library stops the thread at its next call (__pthread_TaskExit()), or it
+ * calls pthread_exit() itself. The thread then comes back here through its
+ * jump point. The destructor it left is not run again, what it was given is
+ * half destroyed, and tls_sem is still held.
+ */
+static void RunDestructors(ThreadInfo *inf)
+{
+    int i;
+    int foundkey = TRUE;
+
+    if (inf->ending == THREAD_DESTRUCTED)
+        return;
+    if (inf->ending == THREAD_RUNNING)
+    {
+        // nothing cancels a thread that is ending
+        inf->cancelstate = PTHREAD_CANCEL_DISABLE;
+        ObtainSemaphoreShared(&tls_sem);
+        inf->ending = THREAD_DESTRUCTORS;
+    }
+    else if (inf->tlskey)
+    {
+        inf->tlsvalues[inf->tlskey - 1] = NULL;
+        inf->tlspass++;
+    }
+
+    for (; !inf->stopped && !__pthread_exiting && foundkey && inf->tlspass < PTHREAD_DESTRUCTOR_ITERATIONS; inf->tlspass++)
+    {
+        foundkey = FALSE;
+        for (i = 0; i < PTHREAD_KEYS_MAX; i++)
+        {
+            if (tlskeys[i].used && tlskeys[i].destructor && inf->tlsvalues[i])
+            {
+                void *oldvalue = inf->tlsvalues[i];
+                inf->tlsvalues[i] = NULL;
+                inf->tlskey = i + 1;
+                tlskeys[i].destructor(oldvalue);
+                inf->tlskey = 0;
+                foundkey = TRUE;
+            }
+        }
+    }
+    inf->ending = THREAD_DESTRUCTED;
+    ReleaseSemaphore(&tls_sem);
+}
+
 static void StarterFunc(void)
 {
     ThreadInfo *inf;
     struct Task *waiter;
-    int i, j;
-    int foundkey = TRUE;
     BOOL tracked = FALSE;
 #ifdef USE_ASYNC_CANCEL
     APTR oldexcept;
@@ -180,26 +230,7 @@ static void StarterFunc(void)
     inf->task->tc_ExceptCode = oldexcept;
 #endif
 
-    // destroy all non-NULL TLS key values
-    // since the destructors can set the keys themselves, we have to do multiple iterations
-    // (not when cancelled by the program's exit: as with POSIX exit() the thread
-    // just ends, its destructors may wait for the code it was cancelled in)
-    ObtainSemaphoreShared(&tls_sem);
-    for (j = 0; !__pthread_exiting && foundkey && j < PTHREAD_DESTRUCTOR_ITERATIONS; j++)
-    {
-        foundkey = FALSE;
-        for (i = 0; i < PTHREAD_KEYS_MAX; i++)
-        {
-            if (tlskeys[i].used && tlskeys[i].destructor && inf->tlsvalues[i])
-            {
-                void *oldvalue = inf->tlsvalues[i];
-                inf->tlsvalues[i] = NULL;
-                tlskeys[i].destructor(oldvalue);
-                foundkey = TRUE;
-            }
-        }
-    }
-    ReleaseSemaphore(&tls_sem);
+    RunDestructors(inf);
 
     // release the C runtime base(s) acquired above, after all user code
     // (including TLS destructors) has run, in reverse admission order

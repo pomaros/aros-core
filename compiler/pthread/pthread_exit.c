@@ -79,6 +79,8 @@
 
     inf = GetSelfInfo();
     inf->ret = value_ptr;
+    // as POSIX has it: a cancellation must not cut a clean-up handler short
+    inf->cancelstate = PTHREAD_CANCEL_DISABLE;
 
     // execute the clean-up handlers
     while ((handler = (CleanupHandler *)RemTail((struct List *)&inf->cleanup)))
