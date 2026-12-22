@@ -69,3 +69,47 @@ task retirement. A coherent guest workload must prove two-CPU peer and
 controller wake, cancellation and suspension while parked, simultaneous
 wake/expiry, progress while native tasks idle and full retained-state drain
 on close.
+
+## Apple SMP placement experiment
+
+The host fixture exercises the three runtime policies using the same two
+switch-outs. It checks a successful handoff, an idle CPU losing the race,
+priority, affinity, saved contexts, wake ordering, exceptions, suspension,
+CPU availability, stale samples, ID collisions, policy changes and timing
+boundaries. It models list ownership and IPIs. It cannot measure M1 latency.
+
+Build the standalone command with the native AROS_BUILD and AROS_CROSSTOOLS
+environment variables set. Run `./build-placement /new/path/Placement`.
+The kernel and command need the same placement.h. The kernel defaults to
+`off` at boot. Run `Placement` without arguments for a snapshot. Use a single
+controller and return to `Placement off` even if a measurement fails.
+
+| Command | Effect |
+| --- | --- |
+| `Placement off` | Keep normal dispatch order and stop sampling. |
+| `Placement observe` | Count opportunities while keeping dispatch order. |
+| `Placement pair` | Also offer a long-running head to an eligible idle CPU of higher nominal capacity and run its short peer locally. |
+
+A sample measures elapsed microseconds since dispatch, including interrupts.
+A long interval is at least 1000 us, a short one below 500 us. Only the two
+first ready tasks at equal priority qualify and both samples must be at most
+16 ms old. These are experimental cutoffs. The 256 slots hold IDs and timing
+hints only. Collisions discard hints. An offer changes order once per sample
+and never binds or reserves a CPU. A target that becomes busy may miss it.
+
+Take two snapshots without changing policy between them. Compare deltas
+within one boot and epoch. Counters are cumulative and sampled independently.
+An offer counts as landed only when the original head is dispatched on the
+target. Another CPU counts as missed. Eviction, cancellation, policy changes
+and pending work can leave offers unmatched. A mode change invalidates prior
+hints, but an in-flight dispatch can finish. Allow a warm-up before sampling.
+
+On one stable image, start at a fixed frequency with ScaleBench and a
+Chromium scroll alone. Compare off, observe and pair in rotating order with
+repeated runs. Check candidates before interpreting a null result. Repeat
+with Zed and Ferail separately and together only after the graphics lock
+issue has cleared. Keep startup timing, page, viewport and cache state
+comparable. Save callback intervals, wake delays, throughput, temperature,
+crash logs and close/reopen outcomes. Reject gains that regress responsiveness
+or correctness. The rated capacity is a hint and may not predict throughput
+at the chosen frequency.

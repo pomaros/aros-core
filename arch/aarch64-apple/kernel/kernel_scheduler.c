@@ -21,6 +21,11 @@ extern void AROSAppleReadTaskName(const char *, char *, uint32_t);
 static int wake_target(struct Task *);
 #define CORE_SCHEDULER_WAKE_TARGET(task) wake_target(task)
 static int idle_cpu_for(struct Task *,unsigned);
+#include <aros/apple/placement.h>
+static void placement_sample(struct Task *, unsigned);
+static struct Task *placement_dispatch(struct Task *, unsigned, int *);
+#define CORE_SCHEDULER_SAMPLE(task,cpu) placement_sample(task,cpu)
+#define CORE_SCHEDULER_PLACE(task,cpu,kick) placement_dispatch(task,cpu,kick)
 #define CORE_SCHEDULER_LEFT_TARGET(task,cpu) idle_cpu_for(task,(unsigned)(cpu))
 #define CORE_SCHEDULER_KICK(cpu) krnIPIPost((unsigned)(cpu),IPI_SCHEDULE)
 #define CORE_SCHEDULER_TIME_US() AROSAppleSMPTimeUS()
@@ -82,6 +87,100 @@ static int idle_cpu_for(struct Task *task,unsigned self)
     }
     return best<AROS_APPLE_SMP_MAX_CPUS ? (int)best : -1;
 }
+/* A bounded hint, never a task reference. All accesses to the samples
+ * hold TaskRunning for writing. Collisions discard a hint. */
+struct AROSApplePlacement AROSApplePlacementControl = {
+    .version = AROS_PLACEMENT_VERSION, .size = sizeof(struct AROSApplePlacement)
+};
+struct PlacementSample {
+    uint64_t at;
+    uint32_t id, policy, duration;
+    int target;
+};
+static struct PlacementSample recent[256];
+
+static inline unsigned placement_policy(void)
+{
+    return __atomic_load_n(&AROSApplePlacementControl.policy, __ATOMIC_ACQUIRE);
+}
+
+/* One writer at a time under TaskRunning, readers in the diagnostic. */
+static inline void placement_count(uint64_t *value)
+{
+    __atomic_store_n(value, __atomic_load_n(value, __ATOMIC_RELAXED)+1, __ATOMIC_RELAXED);
+}
+
+static inline uint32_t placement_id(struct Task *t)
+{
+    return GetIntETask(t) ? t->tc_UnionETask.tc_ETask->et_UniqueID : 0;
+}
+
+static void placement_sample(struct Task *task, unsigned cpu)
+{
+    unsigned policy=placement_policy(), mode=policy&AROS_PLACE_MASK;
+    if ((mode!=AROS_PLACE_OBSERVE && mode!=AROS_PLACE_PAIR) ||
+        cpu>=32 || !core_dispatched_us[cpu]) return;
+    uint32_t id=placement_id(task);
+    if (!id) return;
+    uint64_t now=CORE_SCHEDULER_TIME_US(), start=core_dispatched_us[cpu];
+    if (now<start) return;
+    uint64_t elapsed=now-start;
+    recent[id%256]=(struct PlacementSample){
+        now,id,policy,elapsed>UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed,-1
+    };
+    placement_count(&AROSApplePlacementControl.samples);
+    if (elapsed>=1000) placement_count(&AROSApplePlacementControl.long_runs);
+}
+
+static struct PlacementSample *placement_lookup(struct Task *t, unsigned policy)
+{
+    uint32_t id=placement_id(t);
+    struct PlacementSample *s=&recent[id%256];
+    return id && s->id==id && s->policy==policy ? s : NULL;
+}
+
+static int placement_protected(struct Task *t)
+{
+    return (t->tc_Flags&TF_EXCEPT) || resume_cpu(t)>=0 ||
+        (__atomic_load_n(&GetIntETask(t)->iet_FreezeFlags,__ATOMIC_ACQUIRE) &
+         (IETF_WOKEN|IETF_FREEZE_PENDING));
+}
+
+/* Offer a long-running head once, only when we can keep working locally.
+ * No reservations. If the target loses the race, the head remains first.
+ * Only consider two adjacent, ordinary ready tasks of equal priority. */
+static struct Task *placement_dispatch(struct Task *head,unsigned cpu,int *kick)
+{
+    unsigned policy=placement_policy(), mode=policy&AROS_PLACE_MASK;
+    if (mode!=AROS_PLACE_OBSERVE && mode!=AROS_PLACE_PAIR) return head;
+    struct PlacementSample *a=placement_lookup(head,policy);
+    if (!a) return head;
+    if (a->target>=0) {
+        placement_count((unsigned)a->target==cpu ? &AROSApplePlacementControl.landed :
+                        &AROSApplePlacementControl.missed);
+        a->id=0;
+        return head;
+    }
+    if (a->duration<1000 || head!=(struct Task *)GetHead(&SysBase->TaskReady) ||
+        placement_protected(head)) return head;
+    struct Task *peer=(struct Task *)GetSucc(head);
+    if (!peer || peer->tc_Node.ln_Pri!=head->tc_Node.ln_Pri) return head;
+    struct PlacementSample *b=placement_lookup(peer,policy);
+    if (!b || b->target>=0 || b->duration>=500 || placement_protected(peer) ||
+        !core_AffinityMatch(peer,1U<<cpu) || restricted_park(peer,FALSE)) return head;
+    uint64_t now=CORE_SCHEDULER_TIME_US();
+    if (now-a->at>16000 || now-b->at>16000) return head;
+    int dest=idle_cpu_for(head,cpu);
+    if (dest<0 || AROSCPUCapacity((unsigned)dest)<=AROSCPUCapacity(cpu)) return head;
+    placement_count(&AROSApplePlacementControl.candidates);
+    if (mode==AROS_PLACE_OBSERVE) return head;
+    a->target=dest;
+    *kick=dest;
+    placement_count(&AROSApplePlacementControl.offers);
+    core_Trace(STALL_OFFER,head,dest,0);
+    return peer;
+}
+
 /* Called with the ready list locked, the task just queued there. */
 static int wake_target(struct Task *task)
 {

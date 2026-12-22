@@ -394,6 +394,11 @@ void core_Switch(void)
         newState = TS_FROZEN;
     }
 
+#ifdef CORE_SCHEDULER_SAMPLE
+    if (newState == TS_READY || newState == TS_WAIT)
+        CORE_SCHEDULER_SAMPLE(task, cpunum);
+#endif
+
     switch (newState)
     {
         case TS_READY:
@@ -521,6 +526,9 @@ struct Task *core_Dispatch(void)
                 KrnSpinUnLock(&PrivExecBase(SysBase)->TaskWaitSpinLock);
                 continue;
             }
+#endif
+#ifdef CORE_SCHEDULER_PLACE
+            newtask = CORE_SCHEDULER_PLACE(newtask, cpunum, &kick);
 #endif
             Remove(&newtask->tc_Node);
             if (GetIntETask(newtask))

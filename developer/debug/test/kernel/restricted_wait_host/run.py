@@ -38,6 +38,11 @@ def main():
  variants=[('actual',actual,None,None)]
  # (name, production text, replacement, assertion that must fail, function)
  controls=[
+ ('observe-moves','if (mode==AROS_PLACE_OBSERVE) return head;', '', 'cpus[0].this==&ctl && c->candidates==1 && !c->offers','pair_policy'),
+ ('pair-expired','now-a->at>16000 || now-b->at>16000','now-a->at>32000 || now-b->at>32000','cpus[0].this==&ctl && !c->candidates && !c->offers','pair_policy'),
+ ('pair-priority','!peer || peer->tc_Node.ln_Pri!=head->tc_Node.ln_Pri','!peer','cpus[0].this==&ctl && !c->candidates && !c->offers','pair_policy'),
+ ('pair-bypass-woken','(IETF_WOKEN|IETF_FREEZE_PENDING)','IETF_FREEZE_PENDING','cpus[0].this==&ctl && !c->candidates && !c->offers','pair_policy'),
+ ('pair-no-affinity','!core_AffinityMatch(peer,1U<<cpu) || restricted_park(peer,FALSE)','restricted_park(peer,FALSE)','cpus[0].this==&ctl && !c->candidates && !c->offers','pair_policy'),
  ('early-expiry','now<r->wait_deadline','0', 'task.tc_State==TS_WAIT && !slot.wait_result && timed_waiters==1','timeouts'),
  ('late-wake-wins','r_wait_clock()>=r->wait_deadline','r_wait_clock()>r->wait_deadline','frame.x[0]==2 && slot.wake_generation==1 && !timed_waiters','timeouts'),
  ('deadline-count-leak','__atomic_sub_fetch(&timed_waiters,1,__ATOMIC_RELEASE);','(void)0;', 'task.tc_State==TS_READY && slot.wait_result==2 && slot.wait_pending && !timed_waiters','timeouts'),
@@ -77,7 +82,7 @@ def main():
  # The Wait list lock is also given back only where it was taken.
  v=dict((n,b) for n,b,*_ in variants);assert v['unlocked-wait-list'].count(unpark_unlocks)==1
  variants=[(n,b.replace(unpark_unlocks,unpark_unlocks.replace('            KrnSpinUnLock(&PrivExecBase(base)->TaskWaitSpinLock);\n','')) if n=='unlocked-wait-list' else b,x,f) for n,b,x,f in variants]
- out.mkdir(parents=True);inputs=[source,generic,restricted,tasks,platform,etask,tls,HERE/'test.c',Path(__file__),ROOT/'arch/aarch64-apple/include/aros/apple/restricted.h']
+ out.mkdir(parents=True);inputs=[source,generic,ROOT/'arch/aarch64-apple/include/aros/apple/placement.h',restricted,tasks,platform,etask,tls,HERE/'test.c',Path(__file__),ROOT/'arch/aarch64-apple/include/aros/apple/restricted.h']
  hashes={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
  result={'result':'FAIL','scope':__doc__,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'dirty_inputs':bool(subprocess.check_output(['git','status','--porcelain','--']+[str(p) for p in inputs],cwd=ROOT)),'inputs':hashes,'records':[]}
  try:

@@ -33,7 +33,7 @@ struct List;
 struct Node { struct Node *ln_Succ,*ln_Pred;UBYTE ln_Type;BYTE ln_Pri;const char *ln_Name;struct List *host_list; };
 struct List { struct Node *lh_Head,*lh_Tail,*lh_TailPred;UBYTE lh_Type; };
 struct ExceptionContext { uint64_t saved_x18;int resume_cpu; };
-struct ETask { struct ExceptionContext *et_RegFrame; };
+struct ETask { ULONG et_UniqueID;struct ExceptionContext *et_RegFrame; };
 struct IntETask { struct ETask iet_ETask;UBYTE iet_FreezeFlags;ULONG iet_FrozenState;int iet_CpuNumber;IPTR iet_CpuAffinity;ULONG iet_QuantumLeft;BOOL iet_Evict; };
 struct Task {
  struct Node tc_Node;UBYTE tc_Flags,tc_State;BYTE tc_IDNestCnt;
@@ -544,8 +544,61 @@ static void timeouts(void)
  fake_now=200;on(0);AROSAppleRestrictedExpireWaits();assert(!timed_waiters && !slot.wait_pending && !slot.wait_deadline);
  consistent();restricted_slots=NULL;
 }
+/* Two actual switch-outs, long on E0 and short on E1. P3 is idle. */
+static void pair_ready(unsigned mode)
+{
+ reset();
+ memset(recent,0,sizeof(recent));
+ AROSApplePlacementControl=(struct AROSApplePlacement){.policy=mode};
+ iet_ctl.iet_ETask.et_UniqueID=11;iet_task.iet_ETask.et_UniqueID=12;
+ aff_cpu0=9;fast_mask=8;
+ core_dispatched_us[0]=1000;core_dispatched_us[1]=3900;
+ host_us=4000;switch_away();on(1);switch_away();cpus[1].this=NULL;cpus[1].idle=1;on(0);
+ assert(ready_is(2,&ctl,&task));
+ consistent();
+}
+static void pair_policy(void)
+{
+ struct AROSApplePlacement *c=&AROSApplePlacementControl;
+ pair_ready(AROS_PLACE_OFF);dispatch();
+ assert(cpus[0].this==&ctl && !c->samples && !c->offers);
+ pair_ready(AROS_PLACE_OBSERVE);dispatch();
+ assert(cpus[0].this==&ctl && c->candidates==1 && !c->offers);
+ pair_ready(AROS_PLACE_PAIR);dispatch();
+ assert(c->samples==2 && c->long_runs==1 && c->candidates==1 && c->offers==1);
+ assert(cpus[0].this==&task && posted[3]==1 && posted_total()==1 && ready_is(1,&ctl));
+ deliver(3);assert(cpus[3].this==&ctl && c->landed==1 && !c->missed);
+ /* A late IPI cannot make the E core skip the same task twice. */
+ pair_ready(AROS_PLACE_PAIR);dispatch();host_us+=100;kswitch();
+ assert(cpus[0].this==&ctl && c->offers==1 && c->missed==1);
+ for (int i=0;i<16;++i) {
+  pair_ready(AROS_PLACE_PAIR);
+  switch (i) {
+   case 0:aff_cpu0=1;break;
+   case 1:aff_task=2;break;
+   case 2:task.tc_Node.ln_Pri=-1;break;
+   case 3:iet_ctl.iet_FreezeFlags=IETF_WOKEN;break;
+   case 4:iet_task.iet_FreezeFlags=IETF_WOKEN;break;
+   case 5:context.resume_cpu=0;break;
+   case 6:execution.park_flags=AROS_TASK_PARK_SUSPEND;break;
+   case 7:online&=~8U;break;
+   case 8:place(&busy3,TS_RUN,3);break;
+   case 9:fast_mask=0;break;
+   case 10:host_us+=16001;break;
+   case 11:c->policy+=4;break;
+   case 12:iet_task.iet_ETask.et_UniqueID+=256;break;
+   case 13:task.tc_Flags|=TF_EXCEPT;break;
+   case 14:recent[12].duration=500;break;
+   case 15:recent[11].duration=999;break;
+  }
+  dispatch();assert(cpus[0].this==&ctl && !c->candidates && !c->offers);
+  consistent();
+ }
+ c->policy=AROS_PLACE_OFF;
+}
 int main(void)
 {
  interleavings();placement();kicks();wake_placement();native_signal();ownership();generations();suspension();timeouts();
+ pair_policy();
  puts("PASS wait scheduler interleavings");
 }

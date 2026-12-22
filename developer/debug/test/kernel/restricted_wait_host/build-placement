@@ -1,0 +1,17 @@
+#!/bin/sh
+# Licensed under the AROS Public License (APL) Version 1.1.
+set -eu
+[ "$#" -eq 1 ] && [ ! -e "$1" ] || { echo "usage: build-placement <new executable path>" >&2; exit 64; }
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+core=$(CDPATH= cd -- "$here/../../../../.." && pwd)
+sdk="${AROS_BUILD:?set AROS_BUILD to the native SDK build directory}/bin/apple-aarch64"
+ct="${AROS_CROSSTOOLS:?set AROS_CROSSTOOLS to the cross toolchain directory}"
+dev="$sdk/AROS/Developer"
+COMPILER_PATH="$AROS_BUILD/bin/darwin-aarch64/tools:$ct/bin" "$ct/bin/clang" \
+    --target=aarch64-unknown-aros -mcmodel=large -fno-pic -fno-pie -mno-outline-atomics \
+    -O2 -std=gnu11 -Wall -Wextra -Werror -I"$core/arch/aarch64-apple/include" \
+    -isystem "$dev/include" -isystem "$sdk/gen/include" -isystem "$dev/include/aros/stdc" \
+    -nostartfiles -nodefaultlibs -L "$dev/lib" -L "$ct/lib/generic" \
+    "$dev/lib/startup.o" "$here/Placement.c" -o "$1" \
+    -Wl,--start-group -lsvc -lstdc -lstdcio -ldos -lexec -laros -lautoinit -llibinit \
+    -lutility -lamiga -larossupport -Wl,--end-group -lclang_rt.builtins-aarch64
