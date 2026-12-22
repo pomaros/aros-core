@@ -24,103 +24,96 @@
 #include <proto/kernel.h>
 #endif
 
-static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHook)
-{
+/*
+ * The pre-launch hook runs before the task can. task.resource registers every
+ * task from it, also one that does not preempt its creator, and RemTask()
+ * takes the task out again.
+ */
 #if defined(__AROSEXEC_SMP__)
-    int cpunum = KrnGetCPUNumber();
+static void TaskLaunch(struct Task *task, struct Hook *plHook)
+{
+    struct IntETask *iet = IntETask(task->tc_UnionETask.tc_ETask);
+    struct Task *current;
+    BYTE pri = task->tc_Node.ln_Pri;
+    BOOL here = TRUE;
+    ULONG mask[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }; // CPU mask large enough for 256 CPUs...
+
     /* Context and task fields are complete before another CPU can find it. */
     Exec_PublishTask(task, SysBase);
-#else
-    Disable();
-#endif
-
-    /* Add the new task to the ready list. */
-#if !defined(__AROSEXEC_SMP__)
-    task->tc_State = TS_READY;
-    Enqueue(&SysBase->TaskReady, &task->tc_Node);
-#else
-    task->tc_State = TS_INVALID;
-    krnSysCallReschedTask(task, TS_READY);
-#endif
 
     /*
-        Determine if a task switch is necessary. (If the new task has a
-        higher priority than the current one and the current one
-        is still active.) If the current task isn't of type TS_RUN it
-        is already gone.
-    */
-    if (
-#if defined(__AROSEXEC_SMP__)
-        (!(PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) || (IntETask(task->tc_UnionETask.tc_ETask) && KrnCPUInMask(cpunum, IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuAffinity))))
+     * Once the task is ready another CPU can run it, and it can end and be
+     * freed, before this CPU goes on. All that is needed of it is taken
+     * first. A hook called later registered a task that was already gone,
+     * and LockTaskList() handed out its freed memory from then on.
+     */
+    if ((PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) && iet &&
+        !KrnCPUInMask(KrnGetCPUNumber(), iet->iet_CpuAffinity))
     {
-        parent = GET_THIS_TASK;
-        /*
-         * The task is launchable on this CPU, so run the pre-launch hook
-         * now - before the Reschedule() below can let it run. It must be
-         * called on this path and not only when we reschedule:
-         * task.resource registers the task with itself from this hook, and
-         * a task that does not preempt its creator (same CPU, priority not
-         * higher) took neither branch that called it. Such tasks were
-         * therefore never registered, leaving them absent from
-         * LockTaskList() - and so from SysMon and TaskList - for their
-         * whole lifetime.
-         */
-        if (plHook)
+        int cpu, count = KrnGetCPUCount();
+
+        here = FALSE;
+        for (cpu = 0; cpu < count; cpu++)
         {
-            DADDTASK("TaskLaunch: Calling pre-launch hook\n");
-            CALLHOOKPKT(plHook, task, 0);
+            if (KrnCPUInMask(cpu, iet->iet_CpuAffinity))
+                KrnGetCPUMask(cpu, mask);
         }
-        if (
-#endif
-        parent && task->tc_Node.ln_Pri > parent->tc_Node.ln_Pri &&
-        parent->tc_State == TS_RUN)
+    }
+
+    task->tc_State = TS_INVALID;
+    if (plHook)
+    {
+        DADDTASK("TaskLaunch: Calling pre-launch hook\n");
+        CALLHOOKPKT(plHook, task, 0);
+    }
+    krnSysCallReschedTask(task, TS_READY);
+
+    if (!here)
+    {
+        DADDTASK("TaskLaunch: this CPU is not in its mask\n");
+        KrnScheduleCPU(mask);
+        return;
+    }
+
+    /*
+        A task switch is necessary if the new task has a higher priority
+        than the current one and the current one is still active. If it
+        isn't of type TS_RUN it is already gone.
+    */
+    current = GET_THIS_TASK;
+    if (current && pri > current->tc_Node.ln_Pri && current->tc_State == TS_RUN)
     {
         DADDTASK("TaskLaunch: Rescheduling...\n");
-#if !defined(__AROSEXEC_SMP__)
-        if (plHook)
-        {
-            DADDTASK("TaskLaunch: Calling pre-launch hook\n");
-            CALLHOOKPKT(plHook, task, 0);
-        }
-#endif
         /* Reschedule() will take care about disabled task switching automatically */
         Reschedule();
     }
-#if defined(__AROSEXEC_SMP__)
-    }
-    else if (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity)
-    {
-        //bug("[Exec] AddTask: CPU #%d not in mask [%08x:%08x]\n", cpunum, KrnGetCPUMask(cpunum), IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuAffinity);
-        DADDTASK("TaskLaunch: CPU #%d not in mask\n", cpunum);
-        if (IntETask(task->tc_UnionETask.tc_ETask))
-        {
-            if (plHook)
-            {
-                DADDTASK("TaskLaunch: Calling pre-launch hook\n");
-                CALLHOOKPKT(plHook, task, 0);
-            }
-            KrnScheduleCPU(IntETask(task->tc_UnionETask.tc_ETask)->iet_CpuAffinity);
-        }
-        
-    }
-    else
-    {
-       bug("[Exec] TaskLaunch: Unable to Launch on the selected CPU\n");
-        // TODO: Free up all the task data ..
-        krnSysCallReschedTask(task, TS_REMOVED);
-        if (GetETask(task))
-            KrnDeleteContext(GetETask(task)->et_RegFrame);
-        CleanupETask(task);
-        task = NULL;
-    }
+}
 #else
-    else if (plHook)
+static void TaskLaunch(struct Task *task, struct Hook *plHook)
+{
+    struct Task *current = GET_THIS_TASK;
+
+    Disable();
+    if (plHook)
     {
+        DADDTASK("TaskLaunch: Calling pre-launch hook\n");
         CALLHOOKPKT(plHook, task, 0);
     }
+
+    /* Add the new task to the ready list. */
+    task->tc_State = TS_READY;
+    Enqueue(&SysBase->TaskReady, &task->tc_Node);
+
+    /* As above */
+    if (current && task->tc_Node.ln_Pri > current->tc_Node.ln_Pri && current->tc_State == TS_RUN)
+    {
+        DADDTASK("TaskLaunch: Rescheduling...\n");
+        /* Reschedule() will take care about disabled task switching automatically */
+        Reschedule();
+    }
     Enable();
-#endif
 }
+#endif
 
 /*****************************************************************************
 
@@ -348,7 +341,7 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
 
     DADDTASK("NewAddTask: launching task ...");
 
-    TaskLaunch(parent, task, plHook);
+    TaskLaunch(task, plHook);
 
     DADDTASK("NewAddTask: task 0x%p launched", task);
 
