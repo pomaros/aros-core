@@ -32,6 +32,15 @@
     AROSAppleExecSMPAPIGet()->external_exit_fence(task)
 #define EXEC_WAKE_ROUTE(first,iet) \
     AROSAppleExecSMPAPIGet()->wake_route(first,(iet)->iet_CpuAffinity,(iet)->iet_CpuNumber)
+/* An excluded owner must save the context before an idle destination
+ * can take the task. The scheduler offers it once it is ready. */
+#define EXEC_AFFINITY_RESCHEDULE(owner,mask) do { \
+    unsigned owner_cpu = (unsigned)(owner); \
+    if (owner_cpu < 32) { \
+        uint32_t owner_mask = 1U << owner_cpu; \
+        KrnScheduleCPU(&owner_mask); \
+    } \
+} while (0)
 /* Signal() asks no halted CPU to wake a task. */
 #define EXEC_CPU_ONLINE(cpu) \
     ((AROSAppleExecSMPAPIGet()->online_mask() >> (cpu)) & 1U)

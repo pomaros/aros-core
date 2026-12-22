@@ -32,12 +32,24 @@ def main():
  actual+='static int payload(struct Restricted *r,struct AROSAppleRuntimeFrame *frame,struct Task *task,struct ExceptionContext *context,unsigned svc) { unsigned cpu=payload_cpu;switch(svc) {\n'
  start=r.index('        case AROS_RESTRICTED_THREAD_INFO:');end=r.index('        case AROS_RESTRICTED_YIELD:',start)
  actual+=r[start:end]+'default:return 0;} }\n'
+ setters=[ROOT/'rom/task'/f'{name}.c' for name in ('SetTaskAffinity','SetTaskChildAffinity')]
+ platform_smp=ROOT/'arch/aarch64-apple/exec/exec_platform_smp.h'
+ adapter=read(platform_smp)
+ actual+=adapter[adapter.index('#define EXEC_AFFINITY_RESCHEDULE'):adapter.index('} while (0)',adapter.index('#define EXEC_AFFINITY_RESCHEDULE'))+len('} while (0)')]+'\n'
+ actual+=read(HERE/'affinity.inc')
+ for setter in setters:
+  body=read(setter).split('    AROS_LIBFUNC_INIT',1)[1].split('    AROS_LIBFUNC_EXIT',1)[0]
+  actual+='static BOOL '+setter.stem+'(struct Task *task, APTR affinity) {\n'+body+'}\n'
  unpark_locks='            KrnSpinLock(&PrivExecBase(base)->TaskReadySpinLock,NULL,SPINLOCK_MODE_WRITE);\n            KrnSpinLock(&PrivExecBase(base)->TaskWaitSpinLock,NULL,SPINLOCK_MODE_WRITE);\n            if (task->tc_State==TS_WAIT) {'
  unpark_unlocks='            KrnSpinUnLock(&PrivExecBase(base)->TaskWaitSpinLock);\n            KrnSpinUnLock(&PrivExecBase(base)->TaskReadySpinLock);\n        }\n    }\n    ok=1;'
  woken='/* It waited: before the ready tasks of its priority */\n                core_EnqueueWoken(task);'
  variants=[('actual',actual,None,None)]
  # (name, production text, replacement, assertion that must fail, function)
  controls=[
+ ('wake-before-migrate','EXEC_AFFINITY_RESCHEDULE(owner, cur);','KrnScheduleCPU(cur);','posted[1]==1 && !posted[3]','live_affinity'),
+ ('keep-excluded-owner','!core_AffinityMatch(task, cpumask)','FALSE','cpus[1].idle && task.tc_State==TS_READY && posted[3]==1','live_affinity'),
+ ('lose-sole-migrant','if (!newtask && departing)','if (FALSE && departing)','cpus[1].idle && task.tc_State==TS_READY && posted[3]==1','live_affinity'),
+ ('affinity-halted-only','#define EXEC_CPU_ONLINE(cpu) ((online >> (cpu)) & 1U)','#define EXEC_CPU_ONLINE(cpu) 1','!SetTaskAffinity(&task,&target) && aff_task==0xb','live_affinity'),
  ('observe-moves','if (mode==AROS_PLACE_OBSERVE) return head;', '', 'cpus[0].this==&ctl && c->candidates==1 && !c->offers','pair_policy'),
  ('pair-expired','now-a->at>16000 || now-b->at>16000','now-a->at>32000 || now-b->at>32000','cpus[0].this==&ctl && !c->candidates && !c->offers','pair_policy'),
  ('pair-priority','!peer || peer->tc_Node.ln_Pri!=head->tc_Node.ln_Pri','!peer','cpus[0].this==&ctl && !c->candidates && !c->offers','pair_policy'),
@@ -82,7 +94,7 @@ def main():
  # The Wait list lock is also given back only where it was taken.
  v=dict((n,b) for n,b,*_ in variants);assert v['unlocked-wait-list'].count(unpark_unlocks)==1
  variants=[(n,b.replace(unpark_unlocks,unpark_unlocks.replace('            KrnSpinUnLock(&PrivExecBase(base)->TaskWaitSpinLock);\n','')) if n=='unlocked-wait-list' else b,x,f) for n,b,x,f in variants]
- out.mkdir(parents=True);inputs=[source,generic,ROOT/'arch/aarch64-apple/include/aros/apple/placement.h',restricted,tasks,platform,etask,tls,HERE/'test.c',Path(__file__),ROOT/'arch/aarch64-apple/include/aros/apple/restricted.h']
+ out.mkdir(parents=True);inputs=[*setters,platform_smp,HERE/'affinity.inc',source,generic,ROOT/'arch/aarch64-apple/include/aros/apple/placement.h',restricted,tasks,platform,etask,tls,HERE/'test.c',Path(__file__),ROOT/'arch/aarch64-apple/include/aros/apple/restricted.h']
  hashes={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
  result={'result':'FAIL','scope':__doc__,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'dirty_inputs':bool(subprocess.check_output(['git','status','--porcelain','--']+[str(p) for p in inputs],cwd=ROOT)),'inputs':hashes,'records':[]}
  try:

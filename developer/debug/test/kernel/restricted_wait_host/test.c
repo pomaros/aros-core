@@ -34,7 +34,7 @@ struct Node { struct Node *ln_Succ,*ln_Pred;UBYTE ln_Type;BYTE ln_Pri;const char
 struct List { struct Node *lh_Head,*lh_Tail,*lh_TailPred;UBYTE lh_Type; };
 struct ExceptionContext { uint64_t saved_x18;int resume_cpu; };
 struct ETask { ULONG et_UniqueID;struct ExceptionContext *et_RegFrame; };
-struct IntETask { struct ETask iet_ETask;UBYTE iet_FreezeFlags;ULONG iet_FrozenState;int iet_CpuNumber;IPTR iet_CpuAffinity;ULONG iet_QuantumLeft;BOOL iet_Evict; };
+struct IntETask { struct ETask iet_ETask;UBYTE iet_FreezeFlags;ULONG iet_FrozenState;int iet_CpuNumber;APTR iet_CpuAffinity,iet_SpareAffinity,iet_ChildAffinity;ULONG iet_QuantumLeft;BOOL iet_Evict; };
 struct Task {
  struct Node tc_Node;UBYTE tc_Flags,tc_State;BYTE tc_IDNestCnt;
  ULONG tc_SigWait,tc_SigRecvd,tc_SigExcept;APTR tc_SPReg,tc_SPLower,tc_SPUpper;void *tc_Switch;
@@ -193,7 +193,7 @@ static char stack[64];
 static void make(struct Task *t,struct IntETask *iet,struct ExceptionContext *c,int pri,uint32_t *aff)
 {
  memset(t,0,sizeof(*t));memset(iet,0,sizeof(*iet));
- iet->iet_ETask.et_RegFrame=c;iet->iet_CpuAffinity=(IPTR)aff;iet->iet_CpuNumber=-1;
+ iet->iet_ETask.et_RegFrame=c;iet->iet_CpuAffinity=aff;iet->iet_CpuNumber=-1;
  t->tc_UnionETask.tc_ETask=&iet->iet_ETask;t->tc_Flags=TF_ETASK;t->tc_Node.ln_Pri=(BYTE)pri;
  t->tc_SPLower=stack;t->tc_SPReg=stack+32;t->tc_SPUpper=stack+63;t->tc_IDNestCnt=-1;
 }
@@ -596,9 +596,57 @@ static void pair_policy(void)
  }
  c->policy=AROS_PLACE_OFF;
 }
+static void live_affinity(void)
+{
+ uint32_t target=8;
+ /* CPU 0 moves the only runnable task on CPU 1 to idle CPU 3. */
+ reset();
+ assert(SetTaskAffinity(&task,&target));
+ assert(posted[1]==1 && !posted[3]);
+ deliver(1);
+ assert(cpus[1].idle && task.tc_State==TS_READY && posted[3]==1);
+ deliver(3);
+ assert(cpus[3].this==&task && iet_task.iet_CpuNumber==3);
+ /* The UI may set its own mask after it starts its workers. */
+ reset();
+ assert(SetTaskAffinity(NULL,&target) && posted[0]==1 && !posted[3]);
+ deliver(0);assert(cpus[0].idle && posted[3]==1);
+ deliver(3);assert(cpus[3].this==&ctl && iet_ctl.iet_CpuNumber==3);
+ /* A mask widened again before delivery cancels the need to leave. */
+ reset();assert(SetTaskAffinity(&task,&target));
+ assert(SetTaskAffinity(&task,(APTR)TASKAFFINITY_ANY));
+ deliver(1);assert(cpus[1].this==&task && !posted[3]);
+ /* No kick for an allowed owner, nor for an ordinary waiter. */
+ reset();target=10;
+ assert(SetTaskAffinity(&task,&target) && !posted_total());
+ target=8;park_task();
+ assert(SetTaskAffinity(&task,&target) && !posted_total());
+ assert(AROSAppleRestrictedSetWait(&task,&context,0) && posted[3]==1);
+ deliver(3);assert(cpus[3].this==&task);
+ /* An eligible local replacement still triggers exactly one offer. */
+ reset();place(&busy,TS_READY,-1);
+ assert(SetTaskAffinity(&task,&target));deliver(1);
+ assert(cpus[1].this==&busy && posted[3]==1 && posted_total()==2);
+ deliver(3);assert(cpus[3].this==&task);
+ /* A saved local scheduler context takes precedence until it unwinds. */
+ reset();context.resume_cpu=1;
+ assert(SetTaskAffinity(&task,&target));deliver(1);
+ assert(cpus[1].this==&task && task.tc_State==TS_RUN && !posted[3]);
+ /* A hole inside the CPU range is not a usable mask. */
+ reset();online=0xb;target=4;
+ assert(!SetTaskAffinity(&task,&target) && aff_task==0xb);
+ assert(!SetTaskChildAffinity(&task,&target) && !iet_task.iet_ChildAffinity);
+ target=12;
+ assert(SetTaskChildAffinity(&task,&target));
+ assert(*(uint32_t *)iet_task.iet_ChildAffinity==12);
+ assert(SetTaskChildAffinity(&task,NULL));
+ assert(SetTaskAffinity(&task,&target));
+ deliver(1);assert(!posted[2] && posted[3]==1);deliver(3);
+}
 int main(void)
 {
  interleavings();placement();kicks();wake_placement();native_signal();ownership();generations();suspension();timeouts();
  pair_policy();
+ live_affinity();
  puts("PASS wait scheduler interleavings");
 }

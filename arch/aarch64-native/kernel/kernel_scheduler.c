@@ -228,6 +228,14 @@ BOOL core_Schedule(void)
     else if ((task->tc_State == TS_RUN) && CORE_SCHEDULER_PARK(task, FALSE))
         corereschedule = TRUE;
 #endif
+#ifdef CORE_SCHEDULER_LEFT_TARGET
+    /* The owner was excluded while running. Even with an empty ready
+     * list it must save and publish the task for its new CPU. A saved
+     * scheduler context still resumes locally via core_AffinityMatch. */
+    else if (task->tc_State == TS_RUN && GetIntETask(task) &&
+             !core_AffinityMatch(task, cpumask))
+        corereschedule = TRUE;
+#endif
     /* If task has pending exception, reschedule it so that the dispatcher may handle the exception */
     else if (!(task->tc_Flags & TF_EXCEPT))
     {
@@ -471,6 +479,7 @@ struct Task *core_Dispatch(void)
     struct Task *task = GET_THIS_TASK;
     BOOL fromReady = FALSE;
 #ifdef CORE_SCHEDULER_LEFT_TARGET
+    struct Task *departing = NULL;
     /* An idle CPU to tell about a task left on TaskReady, or -1 */
     int kick = -1;
 #endif
@@ -540,8 +549,22 @@ struct Task *core_Dispatch(void)
             fromReady = TRUE;
             break;
         }
+#ifdef CORE_SCHEDULER_LEFT_TARGET
+        else if (newtask == task)
+            departing = newtask;
+#endif
     }
 
+#ifdef CORE_SCHEDULER_LEFT_TARGET
+    /* If we are going idle, only offer the task we just relinquished.
+     * Its ready-list membership was checked under both locks above. */
+    if (!newtask && departing)
+    {
+        kick = CORE_SCHEDULER_LEFT_TARGET(departing, cpunum);
+        if (kick >= 0)
+            core_Trace(STALL_OFFER, departing, kick, 0);
+    }
+#endif
 #ifdef CORE_SCHEDULER_LEFT_TARGET
     /*
      * Several tasks may have been woken for this CPU to take, and it takes

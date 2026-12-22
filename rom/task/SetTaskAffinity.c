@@ -70,6 +70,7 @@
     struct IntETask *iet;
     APTR cur, fresh = NULL;
     BOOL any = ((IPTR)affinity == TASKAFFINITY_ANY);
+    IPTR owner = 0;
     BOOL kick = FALSE;
     int i, count;
 
@@ -86,7 +87,11 @@
     if (!any)
     {
         for (i = 0; i < count; i++)
-            if (KrnCPUInMask(i, affinity))
+            if (KrnCPUInMask(i, affinity)
+#ifdef EXEC_CPU_ONLINE
+                && EXEC_CPU_ONLINE(i)
+#endif
+               )
                 break;
 
         if (i == count)
@@ -155,9 +160,11 @@
             cur = (APTR)iet->iet_CpuAffinity;
     }
 
-    if ((IPTR)cur != TASKAFFINITY_ANY && task->tc_State == TS_RUN &&
-        !KrnCPUInMask(iet->iet_CpuNumber, cur))
-        kick = TRUE;
+    if ((IPTR)cur != TASKAFFINITY_ANY && task->tc_State == TS_RUN)
+    {
+        owner = iet->iet_CpuNumber;
+        kick = !KrnCPUInMask(owner, cur);
+    }
 
     EXEC_SPINLOCK_UNLOCK(&iet->iet_TaskLock);
     Enable();
@@ -167,7 +174,13 @@
         KrnFreeCPUMask(fresh);
 
     if (kick)
+    {
+#ifdef EXEC_AFFINITY_RESCHEDULE
+        EXEC_AFFINITY_RESCHEDULE(owner, cur);
+#else
         KrnScheduleCPU(cur);
+#endif
+    }
 
     return TRUE;
 #else

@@ -90,7 +90,11 @@
     if (affinity && (IPTR)affinity != TASKAFFINITY_ANY)
     {
         for (i = 0; i < count; i++)
-            if (KrnCPUInMask(i, affinity))
+            if (KrnCPUInMask(i, affinity)
+#ifdef EXEC_CPU_ONLINE
+                && EXEC_CPU_ONLINE(i)
+#endif
+               )
                 break;
 
         if (i == count)

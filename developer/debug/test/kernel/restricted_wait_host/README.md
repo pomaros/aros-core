@@ -113,3 +113,16 @@ comparable. Save callback intervals, wake delays, throughput, temperature,
 crash logs and close/reopen outcomes. Reject gains that regress responsiveness
 or correctness. The rated capacity is a hint and may not predict throughput
 at the chosen frequency.
+
+## Changes to a running task's CPU mask
+
+The fixture also runs the two task.resource affinity setters and Apple's
+reschedule adapter. A running task whose owner is excluded must first leave
+that CPU, even if the ready list is empty. The owner saves the context,
+publishes the task and offers it to an eligible idle CPU. The model delivers
+each IPI explicitly, including the case where a task changes its own mask.
+It covers local replacements, widening the mask before the interrupt,
+temporary saved-context pinning, parked tasks and masks with offline holes.
+A mask covering only a halted CPU must fail for both tasks and their children.
+The fixture simulates interrupts and CPU availability. On hardware also run
+the migration and concurrent mask changes in developer/debug/test/smp/smpaffinity.c.
