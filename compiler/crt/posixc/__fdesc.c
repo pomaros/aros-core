@@ -341,8 +341,9 @@ int __getfirstfd(register int startfd)
     struct Library *FDBase =
         __fdlib_available(PosixCBase) ? __fd_space(PosixCBase)->registry : NULL;
 
-    while ((startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) ||
-           (FDBase && FD_Check(startfd) != 0))
+    while (startfd >= 0 && startfd < INT_MAX &&
+           ((startfd < FD_SLOTS(PosixCBase) && FD_ARRAY(PosixCBase)[startfd]) ||
+            (FDBase && FD_Check(startfd) != 0)))
         startfd++;
 
     FD_UNLOCK(PosixCBase);
@@ -354,6 +355,7 @@ static int __getfdslot_from(int wanted_fd, int startfd, BOOL held)
 {
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
+    const BOOL first_free = wanted_fd == __FD_FIRSTFREE;
     LONG error;
 
     /* Hold the table guard across the grow/close below: the realloc+free
@@ -362,8 +364,16 @@ static int __getfdslot_from(int wanted_fd, int startfd, BOOL held)
        recursive SignalSemaphore permits. */
     FD_LOCK(PosixCBase);
 
-    if (wanted_fd == __FD_FIRSTFREE)
+select_slot:
+    if (first_free)
         wanted_fd = __getfirstfd(startfd);
+
+    if (wanted_fd == INT_MAX)
+    {
+        FD_UNLOCK(PosixCBase);
+        __set_errno(PosixCBase, EMFILE);
+        return -1;
+    }
 
     if (wanted_fd>=FD_SLOTS(PosixCBase))
     {
@@ -430,14 +440,26 @@ static int __getfdslot_from(int wanted_fd, int startfd, BOOL held)
            reserved. */
         int tries = 2;
 
-        do {
-            /* the other table may let the number go in between: try once
-               more the other way */
-            if (FD_GetOwner(wanted_fd) == FD_OWNER_POSIXC)
-                error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
-            else
-                error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-        } while (error && --tries);
+        if (first_free) {
+            /* The guard protects our table only. A socket, an event or
+               another POSIX table can win the number after FD_Check().
+               A fresh open must never retain that winner's reservation.
+               No local descriptor has been published or closed here. */
+            error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
+            if (error == EBUSY) {
+                startfd = wanted_fd + 1;
+                goto select_slot;
+            }
+        } else {
+            do {
+                /* The other table may let the number go in between:
+                   try once more the other way for an explicit number. */
+                if (FD_GetOwner(wanted_fd) == FD_OWNER_POSIXC)
+                    error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
+                else
+                    error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
+            } while (error && --tries);
+        }
         if (error) {
             FD_UNLOCK(PosixCBase);
             __set_errno(PosixCBase, error);
