@@ -1888,6 +1888,23 @@ static void wanderer_launcher_entry(void)
     AROSAppleRuntimeReturnEL1(0);
 }
 
+/* Runs once DOS is up. Out of line: the compiler may copy the tag list with
+   memcpy(), which the caller, checked as pre-Exec code, must not contain. */
+static __attribute__((noinline)) struct Process *wanderer_launcher_start(void)
+{
+    return CreateNewProcTags(
+        NP_Entry, (IPTR)wanderer_launcher_entry,
+        NP_Name, (IPTR)"Wanderer G4 launcher",
+        /* the desktop and what it starts, as the Initial CLI's */
+        NP_Affinity, TASKAFFINITY_ANY,
+        NP_Priority, -1,
+        NP_StackSize, AROS_STACKSIZE,
+        NP_Input, (IPTR)BNULL,
+        NP_Output, (IPTR)BNULL,
+        NP_Error, (IPTR)BNULL,
+        TAG_DONE);
+}
+
 static int install_dos_observer(void)
 {
     IPTR *old_list = SysBase->ResModules;
@@ -2690,17 +2707,7 @@ AROS_UFH3S(APTR, dos_takeover_observer,
                 proof->detail = UINT32_C(0x52b);
                 AROSAppleRuntimeReturnEL1(0);
             }
-            wanderer_launcher_process = CreateNewProcTags(
-                NP_Entry, (IPTR)wanderer_launcher_entry,
-                NP_Name, (IPTR)"Wanderer G4 launcher",
-                /* the desktop and what it starts, as the Initial CLI's */
-                NP_Affinity, TASKAFFINITY_ANY,
-                NP_Priority, -1,
-                NP_StackSize, AROS_STACKSIZE,
-                NP_Input, (IPTR)BNULL,
-                NP_Output, (IPTR)BNULL,
-                NP_Error, (IPTR)BNULL,
-                TAG_DONE);
+            wanderer_launcher_process = wanderer_launcher_start();
 
             if (wanderer_launcher_process != NULL) {
                 proof->status = 2;
