@@ -406,7 +406,7 @@ static void leave(struct __posixc_sigproc *proc, struct __posixc_sigthread *thr)
     if (thr->task == proc->main)
     {
         proc->main_exiting = TRUE;
-        if (proc->dying == DYING_SIGNAL)
+        if (__atomic_load_n(&proc->dying, __ATOMIC_ACQUIRE) == DYING_SIGNAL)
         {
             int sig = proc->termsig;
 
@@ -440,10 +440,11 @@ static void ending(struct __posixc_sigproc *proc, int how, int sig,
     ObtainSemaphore(&proc->lock);
     if (!proc->dying)
     {
-        proc->dying = how;
         proc->termsig = sig;
         proc->exitnormal = normal;
         proc->exitcode = code;
+        /* last: leave() reads them without the lock once it sees this */
+        __atomic_store_n(&proc->dying, how, __ATOMIC_RELEASE);
     }
     wake_all(proc, FindTask(NULL));
     ReleaseSemaphore(&proc->lock);
@@ -568,6 +569,13 @@ int __posixc_sig_deliver(void)
         }
 
         ObtainSemaphore(&proc->lock);
+        /* The process may have started to end while this thread waited for
+           the lock, by the very signal it came for. */
+        if (proc->dying)
+        {
+            ReleaseSemaphore(&proc->lock);
+            continue;
+        }
         avail = (proc->pending | thr->pending) & ~blocked(base);
         if (!avail)
         {
