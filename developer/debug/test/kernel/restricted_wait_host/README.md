@@ -129,8 +129,11 @@ the migration and concurrent mask changes in developer/debug/test/smp/smpaffinit
 
 ## Large native executable mappings on Apple SMP
 
-Keep both scheduling policies off. On one boot compare one candidate at
-a time to `Placement rx off`, the initial setting. Return to off afterwards.
+Keep both scheduling policies off. Record the initial mode with
+`Placement rx` before changing it. The current kernel starts in `pace`.
+Earlier RX2 images started in `off`. On one boot compare one candidate at
+a time to `Placement rx off`. Restore the recorded mode after the series.
+Use `Placement rx off` to revert to per-page publication if needed.
 Only read/execute requests for at least 1 MiB wholly inside the code window
 qualify. Each call samples the policy once and retains the normal descriptor,
 cache and alias checks. Each leaf still uses break-before-make. Invalidation
