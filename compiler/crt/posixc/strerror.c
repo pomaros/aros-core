@@ -45,7 +45,7 @@ static const char * _errstrings[];
 {
     char *s;
     
-    s = (char *)_errstrings[MIN(n, __POSIXC_ELAST+1)];
+    s = n < 0 ? NULL : (char *)_errstrings[MIN(n, __POSIXC_ELAST+1)];
 
     return (s != NULL ? s : __stdc_strerror(n));
 } /* strerror */
@@ -217,7 +217,7 @@ static const char * _errstrings[__POSIXC_ELAST+2] =
 ******************************************************************************/
 {
     const char *msg;
-    int n = MIN(errnum, __POSIXC_ELAST + 1);
+    int n = errnum < 0 ? __POSIXC_ELAST + 1 : MIN(errnum, __POSIXC_ELAST + 1);
 
     msg = _errstrings[n];
 
