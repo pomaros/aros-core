@@ -8,6 +8,8 @@ import tempfile
 root = Path(__file__).resolve().parents[5]
 source = (root / "compiler/crt/posixc/__fdesc.c").read_text()
 selector = source[source.index("int __getfirstfd("):source.index("int __dupfd(")]
+start = source.index("if (a==F_DUPFD && hooks->fdh_dup")
+legacy = source[start:source.index("break;\n    }\n    retired=",start)]
 pre = r"""
 #include <assert.h>
 #include <limits.h>
@@ -59,6 +61,22 @@ static int reserve(struct Library *l,int n,int owner) {
 }
 """
 post = r"""
+/* The old socket owner only accepts an exact number. */
+#define F_DUPFD 1
+#define FD_OWNER_BSDSOCKET 2
+static int socket_dup(void *data,int fd,int target,LONG *error) {
+    assert(!depth && data==&lib && fd==1);
+    if(lib.owner[target]){*error=EBUSY;return -1;}
+    lib.owner[target]=FD_OWNER_BSDSOCKET;
+    return 0;
+}
+static int legacy_dup(unsigned b,int owner,LONG *error) {
+    struct {void *data;int owner;} lease={&lib,owner};
+    struct dispatch {int (*fdh_dup)(void *,int,int,LONG *);} h={socket_dup}, *hooks=&h;
+    int a=F_DUPFD,fd=1,result=-1;
+    LEGACY_DUP
+    return result;
+}
 static void reset(void) {
     assert(!depth && !closes);
     free(runtime.array);memset(&lib,0,sizeof lib);
@@ -67,6 +85,12 @@ static void reset(void) {
     winner=2;losers=retains=fail_alloc=fail_registry=0;
 }
 int main(void) {
+    LONG error=0;
+    reset();losers=2;
+    assert(legacy_dup(3,FD_OWNER_BSDSOCKET,&error)==5 && !error);
+    reset();losers=1;
+    assert(legacy_dup(3,4,&error)==-1 && error==EBUSY);
+    reset();assert(legacy_dup((unsigned)-1,FD_OWNER_BSDSOCKET,&error)==-1 && error==EINVAL);
     reset();losers=2;
     assert(__getfdslot(__FD_FIRSTFREE)==5);
     assert(!retains && lib.refs[3]==1 && lib.refs[4]==1 && lib.refs[5]==1);
@@ -93,7 +117,7 @@ int main(void) {
 """
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)/"selector.c"
-    path.write_text(pre + selector + post)
+    path.write_text(pre + selector + post.replace("LEGACY_DUP",legacy))
     exe = path.with_suffix("")
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", path, "-o", exe], check=True)

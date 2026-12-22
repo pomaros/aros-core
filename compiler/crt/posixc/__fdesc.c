@@ -516,9 +516,19 @@ int __dupfd(int oldfd, int minimum, int flags)
     if (slot > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         LONG allocated;
         FDBase = __fd_space(PosixCBase)->registry;
-        error = FD_Alloc(slot, FD_OWNER_POSIXC, NULL, &allocated);
-        if (error) goto free_copy;
-        slot = allocated;
+        for (;;) {
+            if (slot == INT_MAX) { error = EMFILE; goto free_copy; }
+            error = FD_Alloc(slot, FD_OWNER_POSIXC, NULL, &allocated);
+            if (error) goto free_copy;
+            slot = allocated;
+            /* The global search may have skipped ahead to a number
+               still present locally. Never close that entry with the
+               new reservation in place. */
+            if (slot >= FD_SLOTS(PosixCBase) || !FD_ARRAY(PosixCBase)[slot])
+                break;
+            FD_Free(slot, FD_OWNER_POSIXC);
+            slot = __getfirstfd(slot + 1);
+        }
         reserved = 1;
     }
     if (slot == INT_MAX || __getfdslot_from(slot, 0, reserved) < 0) {
@@ -1270,10 +1280,17 @@ SIPTR __fdhook(int fd, int operation, IPTR a, IPTR b, IPTR c, LONG *error)
         } else if (a==F_SETFL && hooks->fdh_ioctl) {
             int nonblock=(b & O_NONBLOCK)!=0;
             *error=0;result=hooks->fdh_ioctl(lease.data,fd,FIONBIO,&nonblock,error);
-        } else if (a==F_DUPFD && hooks->fdh_dup && (SIPTR)b>=0) {
+        } else if (a==F_DUPFD && hooks->fdh_dup && b<INT_MAX) {
             LONG target=__getfirstfd(b);
-            *error=0; result=hooks->fdh_dup(lease.data,fd,target,error);
-            if (result>=0) result=target;
+            for (;;) {
+                if (target==INT_MAX) { *error=EMFILE; break; }
+                *error=0; result=hooks->fdh_dup(lease.data,fd,target,error);
+                if (result>=0) { result=target; break; }
+                /* Legacy bsdsocket.library reserves the exact target in
+                   its hook. Another owner can win after __getfirstfd. */
+                if (*error!=EBUSY || lease.owner!=FD_OWNER_BSDSOCKET) break;
+                target=__getfirstfd(target+1);
+            }
         } else *error=EINVAL;
         break;
     }

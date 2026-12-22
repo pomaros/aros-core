@@ -68,6 +68,8 @@ static void ReleaseSemaphore(struct SignalSemaphore *s) { if(metadata_original &
 /* FCB_RETAIN */
 #define SLOTS 16
 static fdesc *table[SLOTS];
+#define FD_ARRAY(b) table
+#define FD_SLOTS(b) SLOTS
 static struct SignalSemaphore table_guard, reclock_sem;
 static _Thread_local int table_depth;
 static struct PosixCIntBase base;

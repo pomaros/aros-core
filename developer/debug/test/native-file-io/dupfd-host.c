@@ -26,6 +26,8 @@ static struct PosixCIntBase base;
 static pthread_mutex_t table_lock;
 static fcb control;
 static fdesc original, *table[128];
+#define FD_ARRAY(b) table
+#define FD_SLOTS(b) 128
 static int registry[128], fail_copy, fail_reserve, fail_grow, copies;
 static struct PosixCIntBase *__cwd_runtime_base(void) { return &base; }
 #define FD_LOCK(b) ((void)(b), pthread_mutex_lock(&table_lock))
@@ -47,7 +49,11 @@ static LONG test_alloc(LONG start, LONG *out) {
 #define FD_Alloc(start,owner,data,out) ((void)(FDBase), test_alloc((start),(out)))
 static LONG test_free(int fd) { assert(fd>=3 && fd<128 && registry[fd]); registry[fd]=0; return 0; }
 #define FD_Free(fd,owner) ((void)(FDBase), test_free(fd))
-static int __getfdslot(int slot) { assert(slot>=0 && slot<128 && !table[slot]); return fail_grow ? -1 : slot; }
+static int __getfdslot_from(int slot, int start, BOOL held) {
+    assert(!start && held==(slot>STDERR_FILENO));
+    assert(slot>=0 && slot<128 && !table[slot]);
+    return fail_grow ? -1 : slot;
+}
 static void __setfdesc(int fd,fdesc *p) { assert(!table[fd]); table[fd]=p; }
 #include "production-fcb-retain.c"
 /* The original descriptor is retained throughout this fixture. Final handle
@@ -91,6 +97,12 @@ int main(void) {
     assert(__dupfd(7,20,0)==-1 && errno==EOVERFLOW); control.opencount=1;
     registry[20]=1; int fd=__dupfd(7,20,FD_CLOEXEC);
     assert(fd==21 && original.fdflags==FD_CLOEXEC); release_copy(fd); registry[20]=0;
+    /* A concurrent registry claim advances allocation to an occupied
+       local slot. It must survive and keep its original flags. */
+    registry[20]=1; table[21]=&original;
+    fd=__dupfd(7,20,0);
+    assert(fd==22 && !registry[21] && table[21]==&original);
+    release_copy(fd); table[21]=NULL; registry[20]=0;
     fd=__dupfd(7,0,0); assert(fd==0 && table[fd]->fdflags==0); release_copy(fd);
     pthread_t threads[8];
     for(int i=0;i<8;++i) assert(!pthread_create(&threads[i],NULL,worker,NULL));
