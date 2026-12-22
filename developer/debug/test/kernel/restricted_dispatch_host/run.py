@@ -26,6 +26,8 @@ def main():
  actual+=c[start:end]+'}\n'
  variants=[('actual',actual,None)]
  for name,old,new,assertion in [
+  ('uncleared-call','r->call_active=0;','','!slot.call_active && !armed'),
+  ('lost-step','regs->spsr |= (uint64_t)context->cpsr & TASK_SPSR_STEP;','regs->spsr |= 0;', 'armed==&slot && (f.spsr&TASK_SPSR_STEP) && !exceptions'),
   ('missing-close-check','    AROSAppleRestrictedCheckStack(regs, task);','', 'slot.result.status==-5 && execution.root==0'),
   ('stale-interrupt-masks','    cpu_ApplyTaskMasks(&regs->spsr, task->tc_IDNestCnt);','', '!(f.spsr&0xc0) && AROSAppleKernelLastDispatchSPSR==f.spsr'),
   ('stale-stack-pointer','(APTR)(uintptr_t)regs->sp','(APTR)(uintptr_t)context->sp','f.elr==slot.native.elr && f.sp==slot.native.sp && task.tc_SPReg==(void *)(uintptr_t)slot.native.sp'),
@@ -43,7 +45,8 @@ def main():
    run=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1',UBSAN_OPTIONS='halt_on_error=1'))
    (dest/'run.log').write_text(run.stdout+run.stderr);result['records'].append({'name':name,'exit':run.returncode})
    if assertion:
-    prefix='Assertion failed: ('+assertion+'), function cancelled, file '
+    function_name='dispatch_hooks' if name=='lost-step' else 'cancelled'
+    prefix='Assertion failed: ('+assertion+'), function '+function_name+', file '
     if run.returncode!=-6 or len(run.stderr.splitlines())!=1 or not run.stderr.startswith(prefix):raise RuntimeError(name+' did not fail intended assertion')
    elif run.returncode or run.stderr or 'PASS dispatch' not in run.stdout:raise RuntimeError('baseline failed')
   if hashes!={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}:raise RuntimeError('inputs changed')

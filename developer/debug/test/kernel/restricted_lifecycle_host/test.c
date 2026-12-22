@@ -2,6 +2,7 @@
  * Licensed under the AROS Public License (APL) Version 1.1. */
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
 #include <aros/apple/restricted.h>
@@ -37,10 +38,16 @@ static int AROSRestrictedSpaceClose(struct AROSRestrictedSpace *s)
 struct AROSRestrictedService { unsigned drained,closes; };
 static int AROSRestrictedServiceClose(struct AROSRestrictedService *s)
 { ++s->closes;return s->drained; }
-struct AROSRestrictedSharedBacking { uintptr_t *pages; size_t count,views; unsigned closing; };
+struct AROSRestrictedSharedBacking { uintptr_t *pages; size_t count,views; unsigned closing,native_pending,access_ceiling;uintptr_t native_view; };
+struct KrnMappingObject {
+    uintptr_t start;
+    size_t length,page_count,chunk_offset,chunk_pages;
+    struct KrnMappingPage *pages,**chunks;
+};
 struct AROSRestrictedRegion {
     struct AROSRestrictedSpace *space; unsigned drained;
-    struct { uintptr_t start;size_t length; } mapping;
+    struct KrnMappingObject mapping;
+    size_t shared_first;
     struct AROSRestrictedSharedBacking *shared;
 };
 static int AROSRestrictedSharedInitialize(struct AROSRestrictedSharedBacking *b,uintptr_t *pages,size_t count)
@@ -49,7 +56,16 @@ static int AROSRestrictedSharedClose(struct AROSRestrictedSharedBacking *b)
 { b->closing=1;if (b->views) return 0;b->pages=NULL;return 1; }
 static int AROSRestrictedRegionAttachShared(struct AROSRestrictedRegion *r,struct AROSRestrictedSharedBacking *b)
 { if (r->shared || b->closing) return 0;r->shared=b;++b->views;return 1; }
+/* Shared I/O and native views are outside this lifecycle model. */
+#define AROSRestrictedSharedViewBegin(...) (abort(),0)
+#define AROSRestrictedSharedViewCommit(...) (abort(),0)
+#define AROSRestrictedSharedViewAbort(...) (abort(),0)
+#define AROSRestrictedSharedViewEnd(...) (abort(),0)
+#define AROSRestrictedSharedRead(...) (abort(),0)
+#define AROSRestrictedSharedWrite(...) (abort(),0)
+#define AROSRestrictedRegionAttachSharedAt(...) (abort(),0)
 struct RestrictedShared {
+    unsigned dma,dma_access;
     struct RestrictedShared *next;
     struct AROSRestrictedSharedBacking backing;
     void *owner_context,*releaser_context;
@@ -65,10 +81,13 @@ static int AROSRestrictedRegionDetach(struct AROSRestrictedRegion *r)
 { if (!r->drained) return 0;r->space=NULL;return 1; }
 struct KrnMappingPage { uintptr_t physical; };
 struct RestrictedAllocation { struct RestrictedAllocation *next; struct AROSRestrictedRegion region;
-    size_t count;uintptr_t *backing;struct KrnMappingPage *pages; };
+    size_t count,chunk_pages;uintptr_t **backing; };
 enum RestrictedState { R_FREE,R_ALLOCATING,R_LIVE,R_REAPING };
 struct RestrictedTableChunk { struct RestrictedTableChunk *next; void *pages; size_t count,used; };
+static uintptr_t released_root;
+static void r_asid_release(uintptr_t root) { released_root=root; }
 struct RestrictedDomain {
+    uintptr_t root;
     struct RestrictedDomain *next;
     size_t storage_bytes;
     struct AROSRestrictedSpace space;
@@ -82,7 +101,7 @@ struct RestrictedDomain {
     struct RestrictedAllocation *allocations;
 };
 struct Restricted {
-    struct Restricted *next;
+    struct Restricted *next,*index_next;
     size_t storage_bytes;
     struct RestrictedDomain *domain;
     enum RestrictedState state;
@@ -90,7 +109,7 @@ struct Restricted {
     uint64_t cookie;
     struct Task *owner;
     void *owner_context;
-    unsigned abandoned, fault_active, snapshot_data,wait_pending,wait_result,suspend_count;
+    unsigned abandoned, fault_active, exception_active, snapshot_data,wait_pending,wait_result,suspend_count;
     uint64_t wait_deadline;
     void *stack,*fault_stack,*tls;
     uint64_t stack_address,fault_address,tls_address;
@@ -106,6 +125,11 @@ struct RestrictedPublication {
 };
 static struct Restricted thread_storage[R_THREADS];
 static struct Restricted *restricted_slots;
+#define R_SLOT_INDEX 512U
+static struct Restricted *slot_index[R_SLOT_INDEX];
+/* No extra user mappings beyond the owned stacks in these fixtures. */
+#define AROSRestrictedSpacePageIdentity(...) 0
+#define AROSRestrictedSpaceFaultIdentity(...) 0
 static struct RestrictedDomain *restricted_domains;
 static struct RestrictedDomain domain_storage[64];
 static uint64_t owners_retired,owners_reaped,timed_waiters;
@@ -175,6 +199,7 @@ static uint64_t managed_create(void)
 static void managed_tests(void)
 {
     memset(thread_storage,0,sizeof(thread_storage));restricted_slots=NULL;
+    memset(slot_index,0,sizeof(slot_index));
     memset(domain_storage,0,sizeof(domain_storage));restricted_domains=NULL;
     uint64_t handle=managed_create();struct RestrictedDomain *d=r_domain_lookup(handle);
     uintptr_t status;
@@ -213,8 +238,10 @@ static void managed_tests(void)
     allocation.region.drained=1;
     assert(domain_call(R_DOMAIN_CLOSE,handle,&context,&status)==(uintptr_t)d && status==1);
     assert(!r_domain_lookup(handle) && d->state==R_REAPING);
-    assert(!domain_call(R_DOMAIN_RELEASED,(uintptr_t)d,&foreign,NULL));
+    d->root=0xa000;released_root=0;
+    assert(!domain_call(R_DOMAIN_RELEASED,(uintptr_t)d,&foreign,NULL) && !released_root);
     assert(domain_call(R_DOMAIN_RELEASED,(uintptr_t)d,&context,NULL) && d->state==R_FREE);
+    assert(released_root==0xa000);
     uint64_t next=managed_create();assert(next!=handle && !r_domain_lookup(handle));
     assert(!call(R_CLAIM,handle,&owner,&context));
     assert(!domain_call(R_DOMAIN_CLOSE,handle,&context,&status) && status==UINTPTR_MAX);
@@ -357,6 +384,7 @@ static void variable_stacks(void)
     assert(life.pages==21);
     assert(r_thread_addresses(&b,&d) && b.stack_address==a.stack_address+a.address_span);
     assert(r_thread_addresses(&b,&other_domain) && b.stack_address==a.stack_address);
+    assert(!r_stack_sp(&a,a.stack_address));
     assert(r_stack_sp(&a,a.stack_address+a.stack_bytes));
     assert(!r_stack_sp(&a,a.stack_address+a.stack_bytes+16));
     r_stack_bounds(&a,0);assert((uintptr_t)owner.tc_SPUpper==a.stack_address+a.stack_bytes);
@@ -390,17 +418,20 @@ static void code_images(void)
     assert(!r_code_pc(&r,AROS_RESTRICTED_CODE+1));
     uintptr_t backing=(uintptr_t)image;
     struct KrnMappingPage page={.physical=backing};
-    struct RestrictedAllocation allocation={.count=1,.backing=&backing,.pages=&page,
-        .region={.mapping={.start=AROS_RESTRICTED_DYNAMIC_BASE,.length=R_PAGE}}};
+    uintptr_t *chunks[]={NULL,&backing};
+    struct KrnMappingPage *pages[]={NULL,&page};
+    struct RestrictedAllocation allocation={.count=1,.backing=chunks,.chunk_pages=1,
+        .region={.mapping={.start=AROS_RESTRICTED_DYNAMIC_BASE,.length=R_PAGE,
+            .page_count=1,.chunks=pages,.chunk_pages=1,.chunk_offset=1}}};
     d.allocations=&allocation;
     assert(r_execution_alias(&d,AROS_RESTRICTED_DYNAMIC_BASE+16,32)==image+16);
     assert(!r_execution_alias(&d,AROS_RESTRICTED_DYNAMIC_BASE+R_PAGE-16,32));
     page.physical=0;assert(!r_execution_alias(&d,AROS_RESTRICTED_DYNAMIC_BASE,R_PAGE));
-    page.physical=backing;uintptr_t shared_page=backing;
-    struct AROSRestrictedSharedBacking shared={.pages=&shared_page,.count=1};
-    allocation.region.shared=&shared;
+    page.physical=backing;uintptr_t shared_pages[]={0,backing};
+    struct AROSRestrictedSharedBacking shared={.pages=shared_pages,.count=2};
+    allocation.region.shared_first=1;allocation.region.shared=&shared;
     assert(r_execution_alias(&d,AROS_RESTRICTED_DYNAMIC_BASE,R_PAGE)==image);
-    shared_page+=R_PAGE;assert(!r_execution_alias(&d,AROS_RESTRICTED_DYNAMIC_BASE,R_PAGE));
+    shared_pages[1]+=R_PAGE;assert(!r_execution_alias(&d,AROS_RESTRICTED_DYNAMIC_BASE,R_PAGE));
     d.allocations=NULL;
     restricted_domains=&d;
     struct AROSRestrictedLifetime life;assert(call(R_LIFETIME,(uintptr_t)&life,&owner,&context));
@@ -450,6 +481,7 @@ int main(void)
     assert(thread_storage[0].state==R_REAPING);
     assert(thread_storage[1].domain==&domain_storage[1]);
     memset(thread_storage,0,sizeof(thread_storage));restricted_slots=NULL;
+    memset(slot_index,0,sizeof(slot_index));
     memset(domain_storage,0,sizeof(domain_storage));restricted_domains=NULL;
 
     domain_storage[0]=(struct RestrictedDomain){.state=R_LIVE,
@@ -477,6 +509,7 @@ int main(void)
     unmap_allowed=1;
     assert(r_close(&thread_storage[0]) && domain_storage[0].state==R_REAPING);
     memset(thread_storage,0,sizeof(thread_storage));restricted_slots=NULL;
+    memset(slot_index,0,sizeof(slot_index));
     memset(domain_storage,0,sizeof(domain_storage));restricted_domains=NULL;
 
     struct Restricted *slots[R_DOMAINS];
@@ -531,6 +564,7 @@ int main(void)
         assert(slots[i]->state==R_REAPING && slots[i]->domain->threads==2);
         slots[i]->domain->threads=1;
         assert(call(R_RELEASED,(uintptr_t)slots[i],&owner,&context));
+        assert(restricted_slots!=slots[i] && !r_slot((uintptr_t)slots[i]));
         assert(!call(R_RELEASED,(uintptr_t)slots[i],&owner,&context));
         /* Reuse only after release acknowledgement, never while freeing. */
         assert(call(R_CLAIM,0,&owner,&context)==(uintptr_t)slots[i]);
