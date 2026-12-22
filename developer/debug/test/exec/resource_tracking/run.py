@@ -48,7 +48,7 @@ if r.returncode: raise SystemExit(r.returncode)
 if r.stderr: raise SystemExit('Unexpected stderr (including sanitizer diagnostics)')
 result = json.loads(r.stdout)
 assert result['status'] == 'PASS'
-for case in ['clean_exit', 'close_failure_consumed', 'transfer', 'signal_identity',
+for case in ['dos_version_guard', 'clean_exit', 'close_failure_consumed', 'transfer', 'signal_identity',
              'wrong_context_rejected', 'raw_task_dos_transfer_rejected', 'backing_dependency', 'cycles_quarantined',
              'mutation_abort_quarantined', 'pending_port_quarantined',
              'remote_metadata_retained', 'remote_during_cleanup_retained']:

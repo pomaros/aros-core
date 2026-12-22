@@ -47,7 +47,7 @@ struct ETask { IPTR *et_Reserved[2]; struct RTContext *iet_RT; };
 struct Task { struct Node tc_Node; ULONG tc_SigAlloc; union { struct ETask *tc_ETask; } tc_UnionETask; int alive,notified,dos_live; };
 struct SignalSemaphore { struct Task *ss_Owner; int ss_NestCount; };
 struct MsgPort { struct Task *mp_SigTask; ULONG mp_Flags,mp_SigBit; struct List mp_MsgList; };
-struct Library { unsigned lib_NegSize; }; struct DosLibrary { int dummy; }; struct KernelBase { int dummy; };
+struct Library { unsigned lib_NegSize, lib_Version; }; struct DosLibrary { int dummy; }; struct KernelBase { int dummy; };
 struct TaskListEntry { struct Node tle_Node; struct Task *tle_Task; };
 struct TaskResBase { struct Library trb_LibNode; struct KernelBase *trb_KernelBase; struct MinList trb_RTContexts,trb_RTRecords,trb_RTPins,trb_NotifyHooks,trb_NewTasks,trb_TaskList,trb_LockedLists; IPTR trb_RTNext; ULONG trb_RTReclaimed[8],trb_RTCloseErrors; int trb_RemTask; };
 struct ExecBase { struct TaskResBase *lb_TaskResBase; };
@@ -88,14 +88,15 @@ static void taskres_NotifyTasks(struct TaskResBase *b,int action,struct Task *t,
 static int entry_removed;
 static void task_RemoveEntry(struct Task *t,struct TaskResBase *b) { (void)b; assert(t->notified && !entry_removed); entry_removed=1; }
 static void original_rem(struct Task *t,struct ExecBase *b) { assert(idnest==-1 && tdnest==-1); assert(t->notified && entry_removed); entry_removed=0; t->alive=0; }
-static void *OpenResource(const char *n) { return &base; }
+static unsigned missing, prepare_calls;
+static void *OpenResource(const char *n) { return missing ? NULL : &base; }
 #define Close(h) ((void)DOSBase, Close(h))
 #define UnLock(h) ((void)DOSBase, UnLock(h))
 /* PUBLIC_HEADER */
 #define KernelBase TaskResBase->trb_KernelBase
 /* PRODUCTION_API */
 #undef KernelBase
-#define TaskResourceControl(r) rt_api(r,TaskResBase)
+#define TaskResourceControl(r) (assert((r)->action == RT_PREPARE_EXIT), ++prepare_calls, rt_api(r,TaskResBase))
 /* PRODUCTION_REMTASK */
 static void process_exit(void) {
     /* PRODUCTION_DOS_EXIT */
@@ -107,7 +108,7 @@ static IPTR adopt(ULONG type,void *object,IPTR aux) { struct RTRequest r={.size=
 static struct RTStats stats(void) { struct RTStats s; struct RTRequest r={.size=sizeof(r),.action=RT_STATS,.stats=&s}; assert(rt_api(&r,&base)); return s; }
 static struct Task tasks[32]; static struct ETask etasks[32]; static unsigned nexttask;
 static struct Task *task(void) { assert(nexttask<32); struct Task *t=&tasks[nexttask]; t->tc_UnionETask.tc_ETask=&etasks[nexttask++]; t->tc_Node.ln_Type=NT_PROCESS; t->alive=t->dos_live=1; return t; }
-static void initialize(void) { memset(&base,0,sizeof(base)); base.trb_LibNode.lib_NegSize=22*LIB_VECTSIZE; base.trb_KernelBase=(void*)1; base.trb_RTNext=1; base.trb_RemTask=1; NEWLIST(&base.trb_RTContexts); NEWLIST(&base.trb_RTRecords); NEWLIST(&base.trb_RTPins); NEWLIST(&base.trb_NotifyHooks); NEWLIST(&base.trb_NewTasks); NEWLIST(&base.trb_TaskList); NEWLIST(&base.trb_LockedLists); static struct MinNode notify; AddHead((void*)&base.trb_NotifyHooks,(void*)&notify); }
+static void initialize(void) { memset(&base,0,sizeof(base)); base.trb_KernelBase=(void*)1; base.trb_RTNext=1; base.trb_RemTask=1; NEWLIST(&base.trb_RTContexts); NEWLIST(&base.trb_RTRecords); NEWLIST(&base.trb_RTPins); NEWLIST(&base.trb_NotifyHooks); NEWLIST(&base.trb_NewTasks); NEWLIST(&base.trb_TaskList); NEWLIST(&base.trb_LockedLists); static struct MinNode notify; AddHead((void*)&base.trb_NotifyHooks,(void*)&notify); }
 static struct Handle *handle(int kind,int fail) { struct Handle *h=AllocMem(sizeof(*h),1); h->kind=kind; h->fail=fail; if(kind==1)files++;else locks++; return h; }
 static struct MsgPort *port(void) { struct MsgPort *p=AllocMem(sizeof(*p),1); p->mp_SigTask=current; p->mp_SigBit=7; current->tc_SigAlloc|=1u<<7; NEWLIST(&p->mp_MsgList); ports++; return p; }
 static void assert_clean(void) { struct RTStats s=stats(); assert(!s.records&&!s.contexts&&!s.leases); assert(!outstanding()&&!files&&!locks&&!ports&&!library_refs); }
@@ -123,6 +124,15 @@ static void remote_during_cleanup(void) {
 }
 int main(void) {
     current=task(); initialize(); struct Task *monitor=task();
+    /* A resource need not report a vector table size. An older version
+     * must be skipped even if it happens to have a large table. */
+    missing=1; process_exit(); assert(!prepare_calls);
+    missing=0; base.trb_LibNode.lib_Version=1;
+    base.trb_LibNode.lib_NegSize=22*LIB_VECTSIZE;
+    current=task(); process_exit(); assert(!prepare_calls);
+    base.trb_LibNode.lib_NegSize=0;
+    base.trb_LibNode.lib_Version=2;
+    current=task();
     /* Real extracted DOS and RemTask paths, all seven resource kinds. */
     struct SignalSemaphore sem={current,1};
     assert(adopt(RT_MEM,AllocMem(64,1),64)); assert(adopt(RT_VEC,AllocMem(32,1),0));
@@ -130,8 +140,11 @@ int main(void) {
     assert(adopt(RT_LOCK,handle(2,0),0)); assert(adopt(RT_PORT,port(),0));
     current->tc_SigAlloc|=1u<<8; assert(adopt(RT_SIGNAL,(void*)8,0));
     during_close=reenter; process_exit(); assert(current->tc_SigAlloc==0); current=monitor; assert_clean(); assert(sem_releases==1);
+    assert(prepare_calls==1);
+    base.trb_LibNode.lib_Version=4;
     /* Close failure consumed the handle: no stale quarantine/recovery. */
     current=task(); IPTR failed=adopt(RT_FILE,handle(1,1),0); assert(failed); process_exit(); current=monitor;
+    assert(prepare_calls==2);
     assert(stats().close_errors==1); assert(!action(RT_RECOVER,failed,6)); assert_clean();
     /* Transfer preserves peer resource when former owner exits. */
     struct Task *a=task(),*b=task(); current=a; void *mem=AllocMem(23,1); IPTR h=adopt(RT_MEM,mem,23); assert(h&&action(RT_DISOWN,h,0));
@@ -196,6 +209,6 @@ int main(void) {
     /* Test teardown only: quarantines above are intentionally NOT RT reclaimed. */
     for(unsigned i=0;i<4096;i++) if(allocations[i].ptr) { free(allocations[i].ptr); allocations[i].ptr=NULL; free_count++; }
     assert(outstanding()==0);
-    printf("{\"status\":\"PASS\",\"clean_exit\":true,\"close_failure_consumed\":true,\"transfer\":true,\"raw_task_dos_transfer_rejected\":true,\"signal_identity\":true,\"wrong_context_rejected\":true,\"backing_dependency\":true,\"cycles_quarantined\":true,\"mutation_abort_quarantined\":true,\"pending_port_quarantined\":true,\"remote_metadata_retained\":true,\"remote_during_cleanup_retained\":true,\"omitted_registration_leaks\":%u,\"intentional_retained_allocations_before_test_teardown\":%u}\n",omitted_leaks,retained_allocations);
+    printf("{\"status\":\"PASS\",\"dos_version_guard\":true,\"clean_exit\":true,\"close_failure_consumed\":true,\"transfer\":true,\"raw_task_dos_transfer_rejected\":true,\"signal_identity\":true,\"wrong_context_rejected\":true,\"backing_dependency\":true,\"cycles_quarantined\":true,\"mutation_abort_quarantined\":true,\"pending_port_quarantined\":true,\"remote_metadata_retained\":true,\"remote_during_cleanup_retained\":true,\"omitted_registration_leaks\":%u,\"intentional_retained_allocations_before_test_teardown\":%u}\n",omitted_leaks,retained_allocations);
     return 0;
 }

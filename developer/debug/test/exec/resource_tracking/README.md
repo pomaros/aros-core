@@ -1,13 +1,16 @@
-# Cooperative resource ownership (`task.resource` 1.6)
+# Cooperative resource ownership (`task.resource`)
 
-`TaskResourceControl()` is vector 22, declared through `<proto/task.h>`;
-requests and counters are in `<resources/task_rt.h>`. Callers must check that
-`OpenResource("task.resource")` succeeds and its `struct Library.lib_NegSize`
-is at least `22 * LIB_VECTSIZE` before calling the new vector. Older resources
-remain usable by older clients; the DOS exit hook checks vector availability.
+`TaskResourceControl()` is vector 22, declared through `<proto/task.h>`.
+Requests and counters are in `<resources/task_rt.h>`. The DOS exit hook
+and pthread check that `OpenResource("task.resource")` succeeds and
+`lib_Version >= 2` before using the vector. The resource can leave
+`lib_NegSize` at zero. Version 1.6 includes the vector, but some earlier
+1.x builds lack it. The major version check conservatively skips all
+1.x builds. The fixture checks the missing resource, version 1 with a
+large table, and versions 2 and 4 with a zero table size.
 
-This is an opt-in ownership registry, not automatic tracking of every Exec or
-DOS allocation. `RT_ADOPT` asserts exclusive ownership of an independently
+The registry tracks resources that callers register explicitly.
+`RT_ADOPT` asserts exclusive ownership of an independently
 allocated `AllocMem` block (exact size), `AllocVec` block, one exclusively held
 semaphore acquisition (nest count one), private DOS file or lock, private
 `CreateMsgPort` port, or allocated signal bit. It must never register framework
