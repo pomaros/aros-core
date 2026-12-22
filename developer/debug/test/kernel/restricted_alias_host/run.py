@@ -31,7 +31,7 @@ def main():
         ('skip-deferred',actual.replace('if (change.pending) r_alias_invalidate_now(address);','')),
         ('skip-failed-deferred',actual.replace('if (change.pending)', 'if (ok && change.pending)')),
         ('skip-data-aliases',actual.replace('!AROSAppleRestrictedDataAliasesMatch(page,tcr,operation->permissions)','0')),
-        ('skip-native-data',actual.replace('!AArch64DataPageMatches(&ops,root,tcr,page,page,operation->permissions)','((void)ops,(void)root,0)'))])
+        ('skip-native-data',actual.replace('!AArch64DataPageMatches(&ops,root,tcr,page,physical,operation->permissions)','((void)physical,0)'))])
     expected={
         'skip-deferred':'invalidations==(i==0?2:1)',
         'skip-failed-deferred':'invalidations==1 && alias_invalidated==0x8000',

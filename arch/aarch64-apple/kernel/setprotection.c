@@ -143,6 +143,7 @@ static uintptr_t protect_one_page(void)
     } while (protection_operation.address < protection_operation.end);
     return 1;
 }
+/* On 0, operation->address is the first page that is not as asked. */
 static uintptr_t protection_unchanged(void)
 {
     struct AppleProtectionOperation *operation=&protection_operation;
@@ -152,10 +153,16 @@ static uintptr_t protection_unchanged(void)
     __asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));
     if ((operation->permissions&~11U) ||
         !(operation->permissions&AARCH64_PROTECT_READ)) return 0;
-    for (uintptr_t page=operation->address;page<operation->end;page+=AROS_APPLE_PAGE_SIZE)
-        if (!AROSApplePageArenaContains(page) ||
-            !AArch64DataPageMatches(&ops,root,tcr,page,page,operation->permissions) ||
-            !AROSAppleRestrictedDataAliasesMatch(page,tcr,operation->permissions)) return 0;
+    for (;operation->address<operation->end;operation->address+=AROS_APPLE_PAGE_SIZE) {
+        uintptr_t page=operation->address;
+        uint64_t physical=page;
+        /* Domains keep aliases of arena pages only (ProtectAliases). */
+        int window=AROSAppleCodeWindowContains((const void *)page,AROS_APPLE_PAGE_SIZE);
+        if (window ? !AArch64TranslateResident(&ops,root,tcr,page,&physical) :
+                !AROSApplePageArenaContains(page)) return 0;
+        if (!AArch64DataPageMatches(&ops,root,tcr,page,physical,operation->permissions)) return 0;
+        if (!window && !AROSAppleRestrictedDataAliasesMatch(page,tcr,operation->permissions)) return 0;
+    }
     return 1;
 }
 int AROSApplePageProtectArenaLocked(uintptr_t address,unsigned permissions)
@@ -261,6 +268,13 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
             while (batch_end < end && batch_end - start < 64 * AROS_APPLE_PAGE_SIZE &&
                     AROSApplePageArenaContains(batch_end))
                 batch_end += AROS_APPLE_PAGE_SIZE;
+        /* The pages a commit has just backed are readable and writable
+         * already: look at 64 of them at once. The first that differs is
+         * changed, alone, under a rendezvous, and the look goes on. */
+        else if (!(permissions & ~11U) && (permissions & AARCH64_PROTECT_READ) &&
+                AROSAppleCodeWindowContains((const void *)start, end - start))
+            batch_end = end - start < 64 * AROS_APPLE_PAGE_SIZE ? end :
+                start + 64 * AROS_APPLE_PAGE_SIZE;
         uint64_t *tables[2] = { NULL, NULL };
         unsigned attempt, used = 0, needs_tables = 0, index;
         uintptr_t done = 0;
@@ -288,6 +302,11 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
                     AROSAppleMemoryLockRelease(&AROSApplePageMapLock, saved);
                     done=1;break;
                 }
+                if (!AROSApplePageArenaContains(start)) {
+                    start = protection_operation.address;
+                    protection_operation.end = batch_end = start + AROS_APPLE_PAGE_SIZE;
+                }
+                protection_operation.address = start;
             }
             uint64_t token = AROSApplePageMutationBegin();
             protection_operation.tables[0] = tables[0];

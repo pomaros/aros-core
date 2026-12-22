@@ -39,7 +39,7 @@ static void synchronize_code_page(void *c,uint64_t p,size_t n) {
 """ + body[body.index("static uintptr_t protect_operation("):]
 for register, variable, value in [("ttbr0_el1","ttbr0","(uintptr_t)tables"),
                                   ("ttbr0_el1","root","(uintptr_t)tables"),
-                                  ("tcr_el1","tcr","16")]:
+                                  ("tcr_el1","tcr","TCR")]:
     body = body.replace(f'__asm__ volatile("mrs %0, {register}" : "=r"({variable}));',
                         f'{variable}={value};')
 assert "__asm__" not in body
@@ -51,6 +51,11 @@ pre = r"""
 #include "rxbatch.h"
 #include "code_window.h"
 #include "setprotection.c"
+#define leaf mapping_leaf
+#include "mapping.c"
+#undef leaf
+#define AF (UINT64_C(1)<<10)
+#define TCR (UINT64_C(16)|(UINT64_C(5)<<32)) /* 48-bit addresses, 4 KiB pages */
 #define __AROSEXEC_SMP__ 1
 #define MAP_Readable 0x100
 #define MAP_Writable 0x200
@@ -64,11 +69,10 @@ pre = r"""
 #define AROSAppleCodeWindowDecommit(o,p,n) 0
 #define AROSApplePageArenaContains(p) arena
 #define AROSAppleRestrictedDataAliasesMatch(p,t,f) 0
-#define AArch64DataPageMatches(o,r,t,p,v,f) ((void)(o),(void)(r),(void)(t),0)
 #define AROSAppleRestrictedProtectAliasesLocked(p,t,f) 1
 #define AROSApplePageTableAllocate(n) (assert(0),(void*)0)
 #define AROSApplePageFreeRaw(p,n) assert(0)
-#define AROSAppleRuntimeSupervisor(fn) (assert(held),fn())
+#define AROSAppleRuntimeSupervisor(fn) (assert(locked),fn())
 #define AROSAppleRuntimeLocal() (&local)
 typedef struct {int ThisTask,IDNestCnt,TDNestCnt;} tls_t;
 static tls_t tls;
@@ -89,7 +93,7 @@ static uint64_t AROSApplePageMutationBegin(void){
 static void AROSApplePageMutationEnd(uint64_t t){assert(locked && held && t==9);held=0;}
 static void AROSApplePageAllocatorRecordProtection(unsigned f){assert(f && !locked);++records;}
 static int AROSAppleRestrictedProtectAliases(uintptr_t p,uint64_t t,unsigned f){
-    assert(held && t==16 && f && p==base+aliases*4096);++aliases;return 1;
+    assert(held && t==TCR && f && p==base+aliases*4096);++aliases;return 1;
 }
 """
 post = r"""
@@ -102,7 +106,7 @@ static void reset(unsigned mode) {
     tables[1][0]=(uintptr_t)tables[2]|3;
     tables[2][0]=(uintptr_t)leaf|3;
     tables[2][1]=(uintptr_t)(leaf+512)|3;
-    for(unsigned i=0;i<1024;++i) leaf[i]=((i+1)*4096)|3|AP_USER|PXN|UXN;
+    for(unsigned i=0;i<1024;++i) leaf[i]=((i+1)*4096)|3|AF|AP_USER|PXN|UXN;
     locked=held=stops=fail_at=syncs=invalidations=aliases=records=arena=0;
     local.exec_tls=&tls;
     tls=(tls_t){1,-1,-1};
@@ -125,7 +129,7 @@ int main(void) {
         assert(control.elapsed_us==1+control.gaps*13 && !control.failures);
         for(unsigned i=0;i<1024;++i) {
             uint64_t perms=(i>=origin && i<origin+257)?AP_RO:(PXN|UXN);
-            assert(leaf[i]==(((i+1)*4096)|3|AP_USER|perms));
+            assert(leaf[i]==(((i+1)*4096)|3|AF|AP_USER|perms));
         }
     }
     for(unsigned guard=0;guard<6;++guard) {
@@ -159,6 +163,29 @@ int main(void) {
     tables[0][0]=tables[0][base>>39];base=origin*4096;
     assert(AROSApplePageProtect((void *)base,256*4096,RX));
     assert(stops==4 && !narrow && !control.ranges);
+    /* What a commit has just mapped is readable and writable already. */
+    const uint64_t rw=3|AF|AP_USER|PXN|UXN;
+    reset(7);
+    assert(AROSApplePageProtect((void *)base,257*4096,MAP_Readable|MAP_Writable));
+    assert(!stops && !invalidations && !aliases && records==1 && !held && !locked);
+    for(unsigned i=0;i<1024;++i) assert(leaf[i]==(((i+1)*4096)|rw));
+    /* One page that differs costs one stop, wherever it is. */
+    for(unsigned odd=0;odd<257;odd+=(odd==63 ? 1 : 63)) {
+        reset(7);leaf[origin+odd]|=AP_RO;
+        aliases=odd; /* the one page the engine may visit */
+        assert(AROSApplePageProtect((void *)base,257*4096,MAP_Readable|MAP_Writable));
+        assert(stops==1 && aliases==odd+1 && records==1 && !held && !locked);
+        for(unsigned i=0;i<1024;++i) assert(leaf[i]==(((i+1)*4096)|rw));
+    }
+    /* A page that leaves execution or loses writing changes, one by one. */
+    reset(7);
+    assert(AROSApplePageProtect((void *)base,65*4096,MAP_Readable));
+    assert(stops==65 && aliases==65);
+    for(unsigned i=0;i<65;++i) assert(leaf[origin+i]==(((origin+i+1)*4096)|rw|AP_RO));
+    reset(7);leaf[origin+3]=0;
+    assert(!AROSApplePageProtect((void *)base,8*4096,MAP_Readable|MAP_Writable));
+    assert(!records && !held && !locked);
+    puts("PASS data pages already as asked: no stop, one stop per page that differs");
     puts("PASS 257 RX pages, 6 modes, 257 vs 17 stops, TLB addresses, gap guards, failures and scope");
 }
 """

@@ -14,6 +14,9 @@ static unsigned map_lock,rendezvous,coordinator,calls,failed_root,native_fail,na
 static unsigned roots[4],policies[4];
 static unsigned preflight,query_calls,query_failed_root;
 static int AROSApplePageArenaContains(uintptr_t address) { return address>=0x8000 && address<0x10000; }
+/* rxbatch.py has the code window */
+#define AROSAppleCodeWindowContains(p,n) 0
+#define AArch64TranslateResident(o,r,t,v,p) ((void)(o),(void)(r),*(p)=0,0)
 static void r_coordinate(void) { assert(map_lock && (rendezvous || preflight) && !coordinator);coordinator=1; }
 static void r_uncoordinate(void) { assert(coordinator);coordinator=0; }
 static uint64_t *r_resolve(void *c,uint64_t p) { (void)c;(void)p;return NULL; }
@@ -122,10 +125,11 @@ int main(void)
     preflight=map_lock=1;rendezvous=0;coordinator=0;query_calls=0;
     protection_operation.address=0x8000;protection_operation.end=0xa000;protection_operation.permissions=11;
     assert(protection_unchanged() && query_calls==6 && !coordinator);
-    query_failed_root=2;query_calls=0;
+    query_failed_root=2;query_calls=0;protection_operation.address=0x8000;
     assert(!protection_unchanged() && query_calls==3 && !coordinator);
     query_failed_root=123;query_calls=0;
     assert(!protection_unchanged() && query_calls==1 && !coordinator);
+    assert(protection_operation.address==0x8000); /* the page that differs */
     query_failed_root=0;query_calls=0;protection_operation.permissions=29;
     assert(!protection_unchanged() && !query_calls && !coordinator);
     protection_operation.permissions=11;protection_operation.address=0x20000;protection_operation.end=0x21000;
