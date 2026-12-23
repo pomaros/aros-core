@@ -45,6 +45,7 @@
  */
 
 #include <aros/config.h>
+#include <aros/atomic.h>
 #include <aros/apple/runtime.h>
 #include <aros/apple/crashlog.h>
 #include <aros/apple/modulemap.h>
