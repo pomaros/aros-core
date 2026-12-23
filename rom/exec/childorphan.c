@@ -66,9 +66,7 @@
                 if (tid == 0L)
                 {
                         Forbid();
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
+                TASK_FAMILY_LOCK();
                 ForeachNode(&et->et_Children, child)
                 {
                         /*
@@ -78,18 +76,14 @@
                         child->et_Parent = NULL;
                 }
                 NEWLIST(&et->et_Children);
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
-#endif
+                TASK_FAMILY_UNLOCK();
                         Permit();
                 }
                 else
                 {
                         Forbid();
                 found = FALSE;
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
+                TASK_FAMILY_LOCK();
                 ForeachNode(&et->et_Children, child)
                 {
                         if (child->et_UniqueID == tid)
@@ -100,9 +94,7 @@
                                 break;
                         }
                 }
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
-#endif
+                TASK_FAMILY_UNLOCK();
                 if (!found)
                 {
                         Permit();

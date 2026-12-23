@@ -1071,12 +1071,10 @@ skip_native_entry:
         internal_ChildFree(me, DOSBase);
     }
 
-    /* Notify of the child's death.
+    /* The parent of a PRF_NOTIFYONDEATH process is told by RemTask(), once
+     * ChildWait() can find the process among the ended ones. It may be gone
+     * at this point, and the signal said nothing it could use yet.
      */
-    if (me->pr_Flags & PRF_NOTIFYONDEATH)
-    {
-        Signal(GetETask(me)->et_Parent, SIGF_CHILD);
-    }
 
     CloseLibrary((APTR)DOSBase);
 }

@@ -291,6 +291,7 @@ struct ExecBase *PrepareExecBase(struct MemHeader *mh, struct TagItem *msg)
 
 #if defined(__AROSEXEC_SMP__)
     EXEC_SPINLOCK_INIT(&PrivExecBase(SysBase)->TaskRegistrySpinLock);
+    EXEC_SPINLOCK_INIT(&PrivExecBase(SysBase)->TaskFamilySpinLock);
     NEWLIST(&PrivExecBase(SysBase)->TaskRegistry);
 
     EXEC_SPINLOCK_INIT(&PrivExecBase(SysBase)->TaskRunningSpinLock);

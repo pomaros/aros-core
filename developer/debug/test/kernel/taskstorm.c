@@ -1,13 +1,15 @@
 /* Copyright (C) 2026 John KNIPPER <code@jkn.me>
  * Licensed under the AROS Public License (APL) Version 1.1.
  *
- * taskstorm SECONDS WORKERS [MESSAGE]: short tasks that wait once, are woken by
+ * taskstorm SECONDS WORKERS [MESSAGE|FAMILY]: short tasks that wait once, are woken by
  * another CPU and end at once. The CPU a task was switched away from can still be in
  * its dispatcher when the task ends elsewhere; a kernel that then goes on with
  * the task runs it twice and stops (core_Dispatch, kernel_scheduler.c). The CPU
  * that woke the task can still be in Signal(), looking at a task that is gone
  * (RemTask, rom/exec/signal.c). With MESSAGE the task is sent a message, takes
- * it without waiting and ends, which can be before PutMsg() signals it.
+ * it without waiting and ends, which can be before PutMsg() signals it. With
+ * FAMILY the task that wakes it is its parent and ends at the same time: each
+ * of the two changes the list the other one is on (Exec_CleanupETask).
  *
  * Run it with fewer workers than CPUs too: a CPU goes on with its last task
  * only when it has nothing else to run. */
@@ -22,7 +24,7 @@
 #define MAX_WORKERS 64
 struct Call { struct Task *worker, *child; ULONG ready, done; struct MsgPort port; struct Message message; };
 static volatile LONG stop, running;
-static LONG messages;
+static LONG messages, family;
 static volatile ULONG counts[MAX_WORKERS], failed;
 
 static void port_init(struct MsgPort *port, struct Task *owner)
@@ -48,7 +50,29 @@ static void child(struct Call *call)
         Wait(SIGF_SINGLE);
     }
     /* The last use of the call, then straight to RemTask() */
-    Signal(call->worker, call->done);
+    if (!family)
+        Signal(call->worker, call->done);
+}
+
+/* Starts the child, wakes it and ends with it */
+static void parent(struct Call *call)
+{
+    struct Task *worker = call->worker, *mine;
+    ULONG done = call->done;
+
+    call->worker = FindTask(NULL);
+    SetSignal(0, call->ready);
+    if (NewCreateTask(TASKTAG_NAME, "storm child", TASKTAG_PC, child, TASKTAG_ARG1, call,
+            TASKTAG_STACKSIZE, 32768, TASKTAG_AFFINITY, TASKAFFINITY_ANY, TAG_DONE)) {
+        Wait(call->ready);
+        mine = call->child;
+        call->worker = worker;
+        Signal(mine, SIGF_SINGLE);
+    } else {
+        __atomic_add_fetch(&failed, 1, __ATOMIC_RELAXED);
+        call->worker = worker;
+    }
+    Signal(worker, done);
 }
 
 static void worker(IPTR index)
@@ -59,13 +83,17 @@ static void worker(IPTR index)
     call.done = 1UL << AllocSignal(-1);
     while (!stop) {
         SetSignal(0, call.ready | call.done);
-        if (!NewCreateTask(TASKTAG_NAME, "storm child", TASKTAG_PC, child, TASKTAG_ARG1, &call,
+        if (!NewCreateTask(TASKTAG_NAME, family ? "storm parent" : "storm child",
+                TASKTAG_PC, family ? parent : child, TASKTAG_ARG1, &call,
                 TASKTAG_STACKSIZE, 32768, TASKTAG_AFFINITY, TASKAFFINITY_ANY, TAG_DONE)) {
             __atomic_add_fetch(&failed, 1, __ATOMIC_RELAXED);
             break;
         }
-        Wait(call.ready);
-        if (messages) {
+        if (!family)
+            Wait(call.ready);
+        if (family)
+            ;
+        else if (messages) {
             memset(&call.message, 0, sizeof(call.message));
             call.message.mn_Length = sizeof(call.message);
             PutMsg(&call.port, &call.message);
@@ -84,7 +112,8 @@ int main(int argc, char **argv)
 
     if (!seconds || !workers || workers > MAX_WORKERS)
         return RETURN_ERROR;
-    messages = argc > 3;
+    messages = argc > 3 && (argv[3][0] | 32) == 'm';
+    family = argc > 3 && (argv[3][0] | 32) == 'f';
     running = workers;
     for (i = 0; i < workers; i++)
         if (!NewCreateTask(TASKTAG_NAME, "storm worker", TASKTAG_PC, worker, TASKTAG_ARG1, i,

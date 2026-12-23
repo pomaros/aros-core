@@ -56,9 +56,7 @@
     parent = ThisTask ? GetETask(ThisTask) : NULL;
     if (parent)
     {
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_LOCK(&IntETask(parent)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
+        TASK_FAMILY_LOCK();
         ForeachNode(&parent->et_Children, child)
         {
             if (child->et_UniqueID == tid)
@@ -68,9 +66,6 @@
                 break;
             }
         }
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_UNLOCK(&IntETask(parent)->iet_TaskLock);
-#endif
 
         if (et == NULL)
         {
@@ -90,6 +85,7 @@
             EXEC_SPINLOCK_UNLOCK(&parent->et_TaskMsgPort.mp_SpinLock);
 #endif
         }
+        TASK_FAMILY_UNLOCK();
     }
     if(et != NULL)
         ExpungeETask(et);

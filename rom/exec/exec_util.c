@@ -63,15 +63,7 @@
     thisET = GetETask(ThisTask);
     if (thisET != NULL)
     {
-#if defined(__AROSEXEC_SMP__)
-        /*
-         * The lock is also taken under Disable(). A reader that could be
-         * switched out while it holds it would keep such a writer on the
-         * same CPU waiting for ever.
-         */
-        Forbid();
-        EXEC_SPINLOCK_LOCK(&IntETask(thisET)->iet_TaskLock, NULL, SPINLOCK_MODE_READ);
-#endif
+        TASK_FAMILY_LOCK();
         ForeachNode (&thisET->et_Children, et)
         {
             if (et->et_UniqueID == id)
@@ -80,10 +72,7 @@
                 break;
             }
         }
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_UNLOCK(&IntETask(thisET)->iet_TaskLock);
-        Permit();
-#endif
+        TASK_FAMILY_UNLOCK();
         if (!retVal)
         {
 #if defined(__AROSEXEC_SMP__)
@@ -241,18 +230,14 @@ Exec_InitETask(struct Task *task, struct Task *parent, struct ExecBase *SysBase)
     D(bug("[EXEC:ETask] Init:     Task ID : %08x\n", et->et_UniqueID);)
 
     /* Finally if the parent task is an ETask, add myself as its child */
+    TASK_FAMILY_LOCK();
     if(et->et_Parent && ((struct Task*) et->et_Parent)->tc_Flags & TF_ETASK)
     {
         struct ETask * parentEtask = GetETask(et->et_Parent);
 
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_LOCK(&IntETask(parentEtask)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
         AddHead((struct List *)&parentEtask->et_Children, (struct Node *)et);
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_UNLOCK(&IntETask(parentEtask)->iet_TaskLock);
-#endif
     }
+    TASK_FAMILY_UNLOCK();
     Permit();
 
     D(bug("[EXEC:ETask] Init: Initialized\n");)
@@ -263,8 +248,8 @@ Exec_InitETask(struct Task *task, struct Task *parent, struct ExecBase *SysBase)
 void
 Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
 {
-    struct ETask *et, *child, *nextchild, *parent;
-    struct Node *tmpNode;
+    struct ETask *et, *child, *parent;
+    struct List ended;
     IPTR *slots;
     struct TaskStorageSave *saved, *nextsaved;
     BOOL expunge = TRUE;
@@ -274,6 +259,8 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
         return;
 
     D(bug("[EXEC:ETask] Cleanup: Task @ 0x%p, ETask @ 0x%p\n", task, et);)
+
+    NEWLIST(&ended);
 
 #if defined(__AROSEXEC_SMP__)
     /* Also covers NewAddTask's context/launch failure paths. */
@@ -325,70 +312,63 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
         KrnFreeCPUMask(IntETask(et)->iet_SpareAffinity);
 #endif
 
-#if defined(__AROSEXEC_SMP__)
-    EXEC_SPINLOCK_LOCK(&et->et_TaskMsgPort.mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
-    /* Clean up after all the children that the task didn't do itself. */
-    ForeachNodeSafe(&et->et_TaskMsgPort.mp_MsgList, child, tmpNode)
-    {
-        ExpungeETask(child);
-    }
-#if defined(__AROSEXEC_SMP__)
-    EXEC_SPINLOCK_UNLOCK(&et->et_TaskMsgPort.mp_SpinLock);
-#endif
+    TASK_FAMILY_LOCK();
 #if defined(__AROSEXEC_SMP__)
     /*
      * From here the ETask goes to the parent, which may free it at once on
      * another CPU, or is freed below. A self-removing task still runs and
      * traps into the kernel until it has switched away; the kernel must
-     * find no ETask through it rather than freed memory.
+     * find no ETask through it rather than freed memory. Under the family
+     * lock: a child that ends sees either a parent that still has its list,
+     * or the parent it was given to below.
      */
     __atomic_store_n(&task->tc_UnionETask.tc_ETask, NULL, __ATOMIC_RELEASE);
     task->tc_Flags &= ~TF_ETASK;
+    EXEC_SPINLOCK_LOCK(&et->et_TaskMsgPort.mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
 #endif
-    /* If we have an ETask parent, tell it we have exited. */
-    if(et->et_Parent != NULL)
-    {
-        parent = GetETask(et->et_Parent);
-
+    /* All the ended children that the task didn't free itself. No other
+       comes: a child finds this ETask through its task, or not at all. */
+    while ((child = (struct ETask *)REMHEAD(&et->et_TaskMsgPort.mp_MsgList)) != NULL)
+        ADDTAIL(&ended, (struct Node *)child);
 #if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
+    EXEC_SPINLOCK_UNLOCK(&et->et_TaskMsgPort.mp_SpinLock);
 #endif
-        /* Link children to our parent. */
-        ForeachNodeSafe(&et->et_Children, child, nextchild)
+
+    /* If we have an ETask parent, link our children to it. Without one
+       they are orphans. */
+    parent = et->et_Parent ? GetETask(et->et_Parent) : NULL;
+    while ((child = (struct ETask *)REMHEAD(&et->et_Children)) != NULL)
+    {
+        if (parent != NULL)
         {
             child->et_Parent = et->et_Parent;
-            //Forbid();
-            if (parent)
-            {
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_LOCK(&IntETask(parent)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
-                ADDTAIL(&parent->et_Children, child);
-#if defined(__AROSEXEC_SMP__)
-                EXEC_SPINLOCK_UNLOCK(&IntETask(parent)->iet_TaskLock);
-#endif
-            }
-            //Permit();
+            ADDTAIL(&parent->et_Children, (struct Node *)child);
         }
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
-#endif
-
-        /* Notify parent only if child was created with NP_NotifyOnDeath set
-           to TRUE */
-        if(parent != NULL)
+        else
         {
-            BOOL notify = (((struct Task *)task)->tc_Node.ln_Type == NT_PROCESS) &&
-                          (((struct Process*) task)->pr_Flags & PRF_NOTIFYONDEATH);
+            /* On no list, and never taken off one: it has no parent */
+            child->et_Parent = NULL;
+        }
+    }
 
+    if (parent != NULL)
+    {
+        /* Tell it we have exited, only if child was created with
+           NP_NotifyOnDeath set to TRUE */
+        BOOL notify = (((struct Task *)task)->tc_Node.ln_Type == NT_PROCESS) &&
+                      (((struct Process*) task)->pr_Flags & PRF_NOTIFYONDEATH);
+
+        /*
+         * Move the child from et_Children to the parent's message
+         * port in one step, so a concurrent ChildStatus/ChildFree
+         * scan cannot find it on neither list.
+         */
+        REMOVE(et);
+        if (notify)
+        {
 #if defined(__AROSEXEC_SMP__)
             /*
-             * Move the child from et_Children to the parent's message
-             * port in one step, so a concurrent ChildStatus/ChildFree
-             * scan cannot find it on neither list. Signal() afterwards,
-             * since it must not run under a spinlock.
-             *
+             * Signal() afterwards, since it must not run under a spinlock.
              * The parent can find the child without waiting, and end: what
              * the signal needs is read first and the parent is held until
              * it has it, as in PutMsg().
@@ -396,53 +376,35 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
             struct Task *sigtask, **held = NULL;
             ULONG sigset;
 
-            Disable();
-            EXEC_SPINLOCK_LOCK(&IntETask(parent)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
+            EXEC_SPINLOCK_LOCK(&parent->et_TaskMsgPort.mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
             sigtask = parent->et_TaskMsgPort.mp_SigTask;
             sigset = 1UL << parent->et_TaskMsgPort.mp_SigBit;
-            if (notify && sigtask)
+            if (sigtask)
                 held = WakeBegin(sigtask);
-            REMOVE(et);
-            if (notify)
-            {
-                EXEC_SPINLOCK_LOCK(&parent->et_TaskMsgPort.mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
-                ADDTAIL(&parent->et_TaskMsgPort.mp_MsgList, (struct Node *)et);
-                EXEC_SPINLOCK_UNLOCK(&parent->et_TaskMsgPort.mp_SpinLock);
-            }
-            EXEC_SPINLOCK_UNLOCK(&IntETask(parent)->iet_TaskLock);
+            ADDTAIL(&parent->et_TaskMsgPort.mp_MsgList, (struct Node *)et);
+            EXEC_SPINLOCK_UNLOCK(&parent->et_TaskMsgPort.mp_SpinLock);
 
-            if (notify)
+            /* Interrupts stay off from the hold to its end */
+            Disable();
+            TASK_FAMILY_UNLOCK();
+            if (sigtask)
             {
-                if (sigtask)
-                {
-                    Signal(sigtask, sigset);
-                    WakeEnd(held);
-                }
-                expunge = FALSE;
+                Signal(sigtask, sigset);
+                WakeEnd(held);
             }
             Enable();
 #else
-            REMOVE(et);
-            if (notify)
-            {
-                PutMsg(&parent->et_TaskMsgPort, (struct Message *)et);
-                expunge = FALSE;
-            }
+            PutMsg(&parent->et_TaskMsgPort, (struct Message *)et);
+            TASK_FAMILY_UNLOCK();
 #endif
+            expunge = FALSE;
         }
     }
-    else
-    {
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
-#endif
-        /* Orphan all our remaining children. */
-        ForeachNode(&et->et_Children, child)
-            child->et_Parent = NULL;
-#if defined(__AROSEXEC_SMP__)
-        EXEC_SPINLOCK_UNLOCK(&IntETask(et)->iet_TaskLock);
-#endif
-    }
+    if (expunge)
+        TASK_FAMILY_UNLOCK();
+
+    while ((child = (struct ETask *)REMHEAD(&ended)) != NULL)
+        ExpungeETask(child);
 
     if(expunge)
         ExpungeETask(et);

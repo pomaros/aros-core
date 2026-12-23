@@ -124,6 +124,9 @@ struct IntExecBase
     spinlock_t                  TaskWaitSpinLock;
 #endif
     struct SignalSemaphore      SemaphoreInitSem;               /* One initialization domain across tasks and linklibs          */
+#if defined(__AROSEXEC_SMP__)
+    spinlock_t                  TaskFamilySpinLock;             /* See TASK_FAMILY_LOCK()                                       */
+#endif
 };
 
 #define PrivExecBase(base)      ((struct IntExecBase *)(base))
@@ -135,6 +138,27 @@ struct IntExecBase
 #endif
 #if !defined(DEBUG_NOPRIVATEINLINE)
 #define DebugBase               PrivExecBase(SysBase)->DebugBase
+#endif
+
+/*
+ * Which task is whose parent: et_Parent, et_Children, and whether the task
+ * et_Parent points at still has an ETask. One lock for all tasks. A lock in
+ * each ETask cannot do it: a task that ends takes itself out of its
+ * parent's list while the parent, ending too on another CPU, hands that
+ * list to its own parent, and to lock the parent one has to know that it is
+ * still there. As long as the lock is held it is.
+ *
+ * It is taken before the lock of a message port or of an ETask, and nothing
+ * is allocated, freed or signalled under it. Without SMP Forbid() does.
+ */
+#if defined(__AROSEXEC_SMP__)
+#define TASK_FAMILY_LOCK() do { Disable(); \
+    EXEC_SPINLOCK_LOCK(&PrivExecBase(SysBase)->TaskFamilySpinLock, NULL, SPINLOCK_MODE_WRITE); } while (0)
+#define TASK_FAMILY_UNLOCK() do { \
+    EXEC_SPINLOCK_UNLOCK(&PrivExecBase(SysBase)->TaskFamilySpinLock); Enable(); } while (0)
+#else
+#define TASK_FAMILY_LOCK() Forbid()
+#define TASK_FAMILY_UNLOCK() Permit()
 #endif
 
 /* IntFlags */

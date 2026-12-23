@@ -58,9 +58,10 @@
     /*
      * Accessing other task's et_Reserved[ETASK_RSVD_SLOTID]. The parent can
      * be replacing its slot array on another CPU; it does that under its
-     * iet_TaskLock and frees the old array only afterwards.
+     * iet_TaskLock and frees the old array only afterwards. It can also be
+     * ending there: the family lock keeps it, and its lock, where they are.
      */
-    Forbid();
+    TASK_FAMILY_LOCK();
 
     if (et->et_Parent && GetETask(et->et_Parent))
     {
@@ -71,7 +72,7 @@
         task_SlotsUnlock(parent, TaskResBase);
     }
 
-    Permit();
+    TASK_FAMILY_UNLOCK();
 #endif
 
     D(bug("[TaskRes] %s: Returning $%p <Parent SlotID #%u>\n", __func__, result, slotid);)

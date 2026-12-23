@@ -25,14 +25,14 @@ struct List { struct ETask *head; };
 struct ETask {
     struct ETask *next;
     ULONG et_UniqueID;
-    int et_Result1, iet_TaskLock;
+    int et_Result1;
     struct List et_Children;
     struct { int mp_SpinLock; struct List mp_MsgList; } et_TaskMsgPort;
 };
 struct Task { int tc_Flags; struct { struct ETask *tc_ETask; } tc_UnionETask; };
 static struct ETask parent, active, exited, end;
 static struct Task task;
-static int locks, forbidden, waits, frees, missing_task;
+static int family, locks, forbidden, waits, frees, missing_task;
 #define GET_THIS_TASK (missing_task ? NULL : &task)
 #define ForeachNode(list, item) for ((item)=(list)->head; (item)->next; (item)=(item)->next)
 static void Forbid(void) { assert(!forbidden++); }
@@ -40,15 +40,17 @@ static void Permit(void) { assert(!locks && forbidden-- == 1); }
 static void lock(int *p)
 {
     assert(forbidden);
-    if (p == &parent.iet_TaskLock) assert(locks++ == 0);
+    if (p == &family) assert(locks++ == 0);
     else { assert(p == &parent.et_TaskMsgPort.mp_SpinLock); assert(locks++ == 1); }
 }
 static void unlock(int *p)
 {
-    if (p == &parent.iet_TaskLock) assert(locks-- == 1);
+    if (p == &family) assert(locks-- == 1);
     else { assert(p == &parent.et_TaskMsgPort.mp_SpinLock); assert(locks-- == 2); }
 }
 #define EXEC_SPINLOCK_LOCK(p,h,m) lock(p)
+#define TASK_FAMILY_LOCK() lock(&family)
+#define TASK_FAMILY_UNLOCK() unlock(&family)
 #define EXEC_SPINLOCK_UNLOCK(p) unlock(p)
 static struct Task *FindTask(void *unused) { (void)unused; return GET_THIS_TASK; }
 static struct ETask *GetETask(struct Task *t) { return t && (t->tc_Flags & TF_ETASK) ? &parent : NULL; }
