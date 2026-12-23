@@ -388,8 +388,20 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
              * port in one step, so a concurrent ChildStatus/ChildFree
              * scan cannot find it on neither list. Signal() afterwards,
              * since it must not run under a spinlock.
+             *
+             * The parent can find the child without waiting, and end: what
+             * the signal needs is read first and the parent is held until
+             * it has it, as in PutMsg().
              */
+            struct Task *sigtask, **held = NULL;
+            ULONG sigset;
+
+            Disable();
             EXEC_SPINLOCK_LOCK(&IntETask(parent)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
+            sigtask = parent->et_TaskMsgPort.mp_SigTask;
+            sigset = 1UL << parent->et_TaskMsgPort.mp_SigBit;
+            if (notify && sigtask)
+                held = WakeBegin(sigtask);
             REMOVE(et);
             if (notify)
             {
@@ -401,11 +413,14 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
 
             if (notify)
             {
-                if (parent->et_TaskMsgPort.mp_SigTask)
-                    Signal((struct Task *)parent->et_TaskMsgPort.mp_SigTask,
-                           1UL << parent->et_TaskMsgPort.mp_SigBit);
+                if (sigtask)
+                {
+                    Signal(sigtask, sigset);
+                    WakeEnd(held);
+                }
                 expunge = FALSE;
             }
+            Enable();
 #else
             REMOVE(et);
             if (notify)

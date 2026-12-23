@@ -55,10 +55,13 @@ static struct Task caller = { .tc_State = TS_RUN, .tc_Node = { 10 } };
 #define __AROS_ATOMIC_OR_B(value, bits) ((value) |= (bits))
 static void Disable(void) { ++disables; }
 static void Enable(void) { assert(disables); --disables; }
+static const char *bug_text;
+#define bug(...) (bug_text = #__VA_ARGS__)
 static int KrnGetCPUNumber(void) { return this_cpu; }
 static int KrnGetCPUCount(void) { return 8; }
 #define EXEC_CPU_ONLINE(cpu) (!(stopped & (1U << (cpu))))
 static int KrnCPUInMask(int cpu, void *mask) { return !!(*(uint32_t *)mask & (1U << cpu)); }
+static int note_of(struct Task *task);
 static void KrnGetCPUMask(int cpu, void *mask) { ((ULONG *)mask)[0] = 1UL << cpu; }
 static void Reschedule(void) { ++rescheduled; }
 /* Signal's own request to preempt for a higher priority (signal.c, above the
@@ -68,6 +71,7 @@ static void signal_Preempt(struct ExecBase *base) { (void)base; ++preempted; }
 #define FLAG_SCHEDSWITCH_SET (++switch_asked)
 static void krnSysCallReschedTask(struct Task *task, int state)
 {
+    assert(note_of(task) == this_cpu && "noted while woken");
     assert(this_cpu && !(stopped & (1U << this_cpu)));
     ++resched_task;
     task->tc_State = state;
@@ -77,6 +81,7 @@ static int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async, int narg
 {
     (void)kb;
     assert(async == 1 && nargs == 3 && !queued && disables);
+    assert(note_of((struct Task *)args[1]) == this_cpu && "noted while sent");
     unsigned long target=((ULONG *)cpu_mask)[0];
     assert(target && target<256 && !(target & (target-1)));
     queued_hook = *hook;
@@ -84,6 +89,19 @@ static int core_DoCallIPI(struct Hook *hook, void *cpu_mask, int async, int narg
     queued_cpu = __builtin_ctzl(target);
     ++queued;
     return 1;
+}
+
+#define WakeBegin(t) Exec_WakeBegin(t, SysBase)
+#define WakeEnd(h) Exec_WakeEnd(h)
+@WAKE@
+/* The CPU that has the task noted, -1 when none has. */
+static int note_of(struct Task *task)
+{
+    for (int cpu = 0; cpu < WAKE_CPUS; cpu++)
+        for (int i = 0; i < WAKE_HELD; i++)
+            if (signal_Waking[cpu].held[i] == task)
+                return cpu;
+    return -1;
 }
 
 void Exec_Signal(struct Task *task, ULONG signalSet, struct ExecBase *SysBase);
@@ -115,6 +133,7 @@ static void drain(void)
     queued_hook.h_Entry(&queued_args, NULL, NULL);
     this_cpu = sender;
     assert(!queued && !disables);
+    assert(note_of((struct Task *)queued_args.ih_Args[1]) == -1 && "note gone after the call");
 }
 
 static void reset(struct Task *task, int state, ULONG recvd, ULONG wait, ULONG except)
@@ -142,6 +161,7 @@ int main(void)
     reset(&task, TS_RUN, 0, 0, 0);
     Exec_Signal(&task, mask, &sys);
     assert(task.tc_SigRecvd == mask && !queued && !disables);
+    assert(note_of(&task) == -1 && "note gone after Signal");
 
     /* The same in Wait(), between its test and the switch: the bits are in
      * the task, and the owning CPU is asked to look. */
@@ -218,6 +238,29 @@ int main(void)
     reset(&task, TS_REMOVED, 0, mask, 0);
     Exec_Signal(&task, mask, &sys);
     assert(!queued && task.tc_SigRecvd == mask && !disables);
+
+    assert(note_of(&task) == -1);
+
+    /* What the removal of a task waits for: nothing when nobody wakes it,
+     * nothing from a CPU that halted, and a note nobody will ever take back
+     * is dropped and reported. A note within another one is a second one. */
+    {
+        struct ExecBase *SysBase = &sys;
+        struct Task gone = { 0 }, **outer, **inner;
+
+        Exec_WaitWakers(&task, SysBase);
+        outer = WakeBegin(&gone);
+        inner = WakeBegin(&task);
+        assert(outer != inner && note_of(&gone) == 0 && note_of(&task) == 0);
+        WakeEnd(inner);
+        assert(note_of(&gone) == 0 && note_of(&task) == -1);
+        stopped = 1;
+        Exec_WaitWakers(&gone, SysBase);
+        assert(note_of(&gone) == 0 && !bug_text);
+        stopped = 0;
+        Exec_WaitWakers(&gone, SysBase);
+        assert(note_of(&gone) == -1 && bug_text && "dead note dropped");
+    }
 
     /* The first CPU that may run the task has halted: the next one is asked. */
     stopped = 1U << 1;
@@ -300,6 +343,6 @@ int main(void)
     drain();
 #endif
 
-    puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, pending ordinary bits coalesced, pending exceptions forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks, a halted CPU passed over");
+    puts("signal-delivery PASS: publication before forward, no call to a running task outside Wait, pending ordinary bits coalesced, pending exceptions forwarded, delayed call without replay, wakeup, preempt and equal-priority request on the owning CPU, exception, terminal tasks, a halted CPU passed over, the task noted for as long as it is looked at");
     return 0;
 }

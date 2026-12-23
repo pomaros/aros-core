@@ -15,8 +15,13 @@ args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=False)
 source = (here.parents[4] / 'rom/exec/signal.c').read_text()
 callback = source[source.index('AROS_UFH3(IPTR, signal_hook,'):
-                  source.index('/*\n * Called from RemTask()')]
+                  source.index('/*\n * Called from RemTask() once the task is terminal, before its')]
 body = source[source.index('#if defined(__mc68000)'):]
+wake = source[source.index('#define WAKE_CPUS'):
+              source.index('/*\n * A task belongs to one CPU at a time')]
+patience = '#define WAKE_PATIENCE   0x10000000'
+assert wake.count(patience) == 1
+wake = wake.replace(patience, '#define WAKE_PATIENCE 1000')
 template = (here / 'host.c.in').read_text()
 publish = 'pending = __atomic_fetch_or(&task->tc_SigRecvd, signalSet, __ATOMIC_SEQ_CST);'
 late = '#if defined(__AROSEXEC_SMP__)\n    /*\n     * The state is read after the bits are set'
@@ -24,7 +29,8 @@ pending_only = 'if (signalSet && ((pending & signalSet) == signalSet))'
 shortcut = pending_only[:-1] + ' &&\n            !(signalSet & task->tc_SigExcept))'
 terminal = 'if ((state == TS_REMOVED) || (state == TS_TOMBSTONED) || (state == TS_INVALID))'
 equal = '(targetPri == thisTask->tc_Node.ln_Pri)'
-for needle in (publish, late, shortcut, terminal, equal):
+note, unnote = 'held = WakeBegin(task);', 'WakeEnd(held);'
+for needle in (publish, late, shortcut, terminal, equal, note, unnote):
     assert body.count(needle) == 1, needle
 assert callback.count('args[2] = 0;') == 1
 armed = '!__atomic_load_n(&iet->iet_WaitArmed, __ATOMIC_SEQ_CST) &&'
@@ -42,7 +48,10 @@ variants = {'production': body,
             # Treat a terminal task like any other.
             'forward-terminal': body.replace(terminal, 'if (0)'),
             # Wake an equal without asking the scheduler.
-            'equal-wake-silent': body.replace(equal, '0')}
+            'equal-wake-silent': body.replace(equal, '0'),
+            # Look at the task without saying so, or say so for ever.
+            'wake-unnoted': body.replace(note, 'held = NULL;'),
+            'wake-note-kept': body.replace(unnote, '(void)held;')}
 variants['skip-pending-exception'] = body.replace(shortcut, pending_only)
 callbacks = {name: callback for name in variants}
 callbacks['redeliver-cleared-bits'] = callback.replace('args[2] = 0;', 'args[2] = task->tc_SigRecvd;')
@@ -67,6 +76,8 @@ expected = {'skip-pending-exception': 'queued == 1 && task.tc_SigRecvd == mask &
             'forward-pending': '!queued && task.tc_SigRecvd == (mask | other)',
             'forward-terminal': '!queued && task.tc_SigRecvd == mask',
             'equal-wake-silent': 'preempted == 0 && switch_asked == 1',
+            'wake-unnoted': 'noted while sent',
+            'wake-note-kept': 'note gone after Signal',
             'interrupt-running': 'task.tc_SigRecvd == mask && !queued && !disables',
             'skip-armed': 'queued == 1 && !disables',
             'ask-halted': 'queued == 1 && queued_cpu == 2',
@@ -87,7 +98,7 @@ rows = []
 for name, tested in variants.items():
     file = args.output / (name + '.c')
     file.write_text(template.replace('@CALLBACK@', callbacks[name]).replace('@SIGNAL@', tested)
-                    .replace('@ROUTE@', routes.get(name, route)))
+                    .replace('@ROUTE@', routes.get(name, route)).replace('@WAKE@', wake))
     binary = file.with_suffix('')
     subprocess.run(['clang', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                     '-Wno-unused-parameter', '-Wno-unused-variable',
@@ -104,6 +115,6 @@ for name, tested in variants.items():
 record = {'result': 'PASS', 'checks': rows,
           'routing_sha256': hashlib.sha256(route.encode()).hexdigest(),
           'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
-          'scope': 'Actual Signal, signal_Forward and signal_hook, deterministic delayed IPI queue and Exec mocks; ASan/UBSan, no real inter-CPU/IRQ/guest scheduling proof'}
+          'scope': 'Actual Signal, signal_Forward, signal_hook and wake notes, deterministic delayed IPI queue and Exec mocks; ASan/UBSan, no real inter-CPU/IRQ/guest scheduling proof'}
 (args.output / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
 print('signal-delivery PASS:', rows)

@@ -140,8 +140,12 @@
         }
 
 #if defined(__AROSEXEC_SMP__)
-        /* Drop the Signal() calls still queued for this task on any CPU,
-         * before any of its memory is freed. */
+        /*
+         * A CPU that woke this task can still be looking at it, and send a
+         * call for it. Wait until it is done, then drop the Signal() calls
+         * queued for the task on any CPU, before any of its memory is freed.
+         */
+        WaitWakers(task);
         CancelSignalIPIs(task);
 #if defined(EXEC_EXTERNAL_EXIT_FENCE)
         /*

@@ -127,6 +127,17 @@ void Exec_UnregisterTask(struct Task *task, struct ExecBase *SysBase);
 struct Task *Exec_FindRegisteredTask(ULONG id, struct ExecBase *SysBase);
 void Exec_CancelSignalIPIs(struct Task *task, struct ExecBase *SysBase);
 #define CancelSignalIPIs(t) Exec_CancelSignalIPIs(t,SysBase)
+/*
+ * A CPU that is waking a task says so, and RemTask() frees nothing of the
+ * task until no CPU does (signal.c). Interrupts are off from the begin to
+ * the end, and the begin comes before the write that lets the task go on.
+ */
+struct Task **Exec_WakeBegin(struct Task *task, struct ExecBase *SysBase);
+void Exec_WakeEnd(struct Task **held);
+void Exec_WaitWakers(struct Task *task, struct ExecBase *SysBase);
+#define WakeBegin(t) Exec_WakeBegin(t,SysBase)
+#define WakeEnd(h) Exec_WakeEnd(h)
+#define WaitWakers(t) Exec_WaitWakers(t,SysBase)
 #endif
 
 STRPTR Alert_AddString(STRPTR dest, CONST_STRPTR src);

@@ -70,7 +70,7 @@
  * Add a message to the port's list and wake the owner.
  *
  * Messages may be sent from interrupts, so the list is protected with
- * Disable() for the local core and a spinlock on SMP. Two SMP rules
+ * Disable() for the local core and a spinlock on SMP. Three SMP rules
  * (a waiter that frees its port while the replier is still linking the
  * message leaves the replier faulting in AddTail):
  *  - the node type (NT_MESSAGE / NT_REPLYMSG) is published AFTER the node
@@ -81,6 +81,11 @@
  *    that is not on any list and free the port under the replier.
  *  - everything the signalling needs is read under the lock: once the
  *    message is visible the receiver may run, consume it and free the port.
+ *  - the receiver may also end before it is signalled: it can find the
+ *    message without waiting. Its task is held (WakeBegin) from before the
+ *    message is visible until Signal() is through with it. Interrupts stay
+ *    off that long, or this task could lose the CPU in between, for longer
+ *    than the receiver takes to end and its memory to get another use.
  * Type 0 leaves ln_Type alone (remtask.c / service.c rely on that).
  */
 void InternalPutMsgType(struct MsgPort *port, struct Message *message, UBYTE type, struct ExecBase *SysBase)
@@ -88,6 +93,9 @@ void InternalPutMsgType(struct MsgPort *port, struct Message *message, UBYTE typ
     UBYTE flags;
     BYTE  sigbit;
     APTR  sigtask;
+#if defined(__AROSEXEC_SMP__)
+    struct Task **held = NULL;
+#endif
 
     D(bug("[EXEC] PutMsg: Port @ 0x%p, Msg @ 0x%p\n", port, message);)
 
@@ -98,12 +106,23 @@ void InternalPutMsgType(struct MsgPort *port, struct Message *message, UBYTE typ
     flags   = port->mp_Flags;
     sigbit  = port->mp_SigBit;
     sigtask = port->mp_SigTask;
+#if defined(__AROSEXEC_SMP__)
+    if (sigtask && ((flags & PF_ACTION) == PA_SIGNAL))
+        held = WakeBegin(sigtask);
+#endif
     AddTail(&port->mp_MsgList, &message->mn_Node);
     if (type)
         __atomic_store_n(&message->mn_Node.ln_Type, type, __ATOMIC_RELEASE);
     D(bug("[EXEC] PutMsg: Port MsgList->lh_TailPred =  0x%p\n", port->mp_MsgList.lh_TailPred);)
 #if defined(__AROSEXEC_SMP__)
     EXEC_SPINLOCK_UNLOCK(&port->mp_SpinLock);
+    if (sigtask && ((flags & PF_ACTION) == PA_SIGNAL))
+    {
+        Signal((struct Task *)sigtask, (1 << sigbit));
+        WakeEnd(held);
+        Enable();
+        return;
+    }
 #endif
     Enable();
 

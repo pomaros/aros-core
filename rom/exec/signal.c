@@ -48,6 +48,97 @@ static void signal_Preempt(struct ExecBase *SysBase)
     }
 }
 
+/* A platform whose CPUs can stop says which ones still run. */
+#ifndef EXEC_CPU_ONLINE
+#define EXEC_CPU_ONLINE(cpu) 1
+#endif
+
+/*
+ * The tasks each CPU is waking at this moment.
+ *
+ * From the moment a task has its signal, or its message, it can run on
+ * another CPU, finish and be freed. The CPU that woke it still has to look
+ * at it: at its state, at the CPU it runs on, and at whether it is about to
+ * wait. So that CPU notes the task here first, and RemTask() waits until
+ * the note is gone before anything of the task is freed.
+ *
+ * No barrier is needed on this side. The note is written before the bits
+ * are set, or before the port is unlocked, and both are releases; the task
+ * takes its signal or its message with an acquire, so when it comes to
+ * RemTask() it sees the note.
+ *
+ * One CPU can wake several at once: PutMsg() notes the task before it calls
+ * Signal(), and a Signal() that waits for a free entry to send its call in
+ * carries out the calls that others have sent here meanwhile.
+ */
+#define WAKE_CPUS       256
+#define WAKE_HELD       8
+static struct
+{
+    struct Task *held[WAKE_HELD];
+} __attribute__((aligned(128))) signal_Waking[WAKE_CPUS];
+
+struct Task **Exec_WakeBegin(struct Task *task, struct ExecBase *SysBase)
+{
+    struct KernelBase *KernelBase = __kernelBase;
+    struct Task **held = signal_Waking[KrnGetCPUNumber()].held;
+    int i;
+
+    (void)SysBase;
+    for (i = 0; i < WAKE_HELD; i++)
+    {
+        if (__atomic_load_n(&held[i], __ATOMIC_RELAXED) == NULL)
+        {
+            __atomic_store_n(&held[i], task, __ATOMIC_RELAXED);
+            return &held[i];
+        }
+    }
+    return NULL;
+}
+
+void Exec_WakeEnd(struct Task **held)
+{
+    if (held != NULL)
+        __atomic_store_n(held, NULL, __ATOMIC_RELEASE);
+}
+
+/* Looks at a note before it is taken to be a dead one, about a second */
+#define WAKE_PATIENCE   0x10000000
+
+/*
+ * Called from RemTask() once the task is terminal. Whoever is waking it has
+ * its interrupts off and is done in a moment. Two never are, and touch
+ * nothing any more: a CPU that halted in the middle of it, and a task that
+ * crashed there, whose note this removes.
+ */
+void Exec_WaitWakers(struct Task *task, struct ExecBase *SysBase)
+{
+    struct KernelBase *KernelBase = __kernelBase;
+    int cpu, i, count = KrnGetCPUCount();
+
+    (void)SysBase;
+    for (cpu = 0; (cpu < count) && (cpu < WAKE_CPUS); cpu++)
+    {
+        for (i = 0; i < WAKE_HELD; i++)
+        {
+            struct Task **held = &signal_Waking[cpu].held[i];
+            ULONG looks = 0;
+
+            while ((__atomic_load_n(held, __ATOMIC_ACQUIRE) == task) && EXEC_CPU_ONLINE(cpu))
+            {
+                if (++looks == WAKE_PATIENCE)
+                {
+                    struct Task *dead = task;
+
+                    if (__atomic_compare_exchange_n(held, &dead, NULL, FALSE, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+                        bug("[Exec] CPU %d never finished waking task %p\n", cpu, task);
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /*
  * A task belongs to one CPU at a time, and its state is changed on that
  * CPU. A Signal() for a task that is running on another CPU, or that this
@@ -96,11 +187,6 @@ static inline BOOL signal_TargetBusy(struct Task *task)
     return !__atomic_load_n(&iet->iet_WaitArmed, __ATOMIC_SEQ_CST) &&
            !(task->tc_SigRecvd & task->tc_SigExcept);
 }
-
-/* A platform whose CPUs can stop says which ones still run. */
-#ifndef EXEC_CPU_ONLINE
-#define EXEC_CPU_ONLINE(cpu) 1
-#endif
 
 /*
  * A running CPU that may run the task, -1 without one. A call sent to a
@@ -356,6 +442,7 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
 
 #if defined(__AROSEXEC_SMP__)
     struct KernelBase *KernelBase = __kernelBase;
+    struct Task **held;
     ULONG pending;
     int cpunum;
 
@@ -367,6 +454,9 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
      */
     Disable();
     cpunum = KrnGetCPUNumber();
+
+    /* The task is looked at until the end, and can be gone by then */
+    held = WakeBegin(task);
 
     /*
         * # If current CPU number is not the task's CPU and the task is running now, send signal to that task
@@ -390,8 +480,7 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
     if ((state == TS_REMOVED) || (state == TS_TOMBSTONED) || (state == TS_INVALID))
     {
         __AROS_ATOMIC_OR_L(task->tc_SigRecvd, signalSet);
-        Enable();
-        return;
+        goto done;
     }
 
     /*
@@ -423,21 +512,18 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
         if (signalSet && ((pending & signalSet) == signalSet) &&
             !(signalSet & task->tc_SigExcept))
         {
-            Enable();
-            return;
+            goto done;
         }
 
         /* Running there, and not about to wait */
         if ((state == TS_RUN) && signal_TargetBusy(task))
         {
-            Enable();
-            return;
+            goto done;
         }
 
         if (signal_Forward(task, state, cpunum, SysBase))
         {
-            Enable();
-            return;
+            goto done;
         }
     }
 
@@ -468,14 +554,12 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
     {
         if (signal_TargetBusy(task))
         {
-            Enable();
-            return;
+            goto done;
         }
 
         if (signal_Forward(task, state, cpunum, SysBase))
         {
-            Enable();
-            return;
+            goto done;
         }
     }
 #else
@@ -504,10 +588,7 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
             D(bug("[Exec] %s: calling Reschedule to raise Exception for RUN Task\n", __func__);)
             /* Order a reschedule */
             Reschedule();
-            Enable();
-
-            /* All done. */
-            return;
+            goto done;
         }
     }
 
@@ -593,6 +674,10 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
 #endif
     }
 
+done:
+#if defined(__AROSEXEC_SMP__)
+    WakeEnd(held);
+#endif
     Enable();
 
     D(

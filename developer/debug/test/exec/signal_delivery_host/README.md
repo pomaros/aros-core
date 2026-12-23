@@ -20,15 +20,20 @@ preemption when the task outranks the running one and for the scheduler to
 decide when it has the running task's priority, that exception bits raise
 `TF_EXCEPT` on the owning CPU, and that a terminal task records its bits
 with no call sent after it, and that a CPU that has halted is passed over.
+It also checks that the task is noted (`Exec_WakeBegin`) at every point where
+`Signal()` still uses it, that the note is gone afterwards, and that the
+removal of a task (`Exec_WaitWakers`) waits for neither a halted CPU nor a
+note left by a crash.
 
-The first ten compiling mutants must fail their intended assertion. They cover publishing the
+The first twelve compiling mutants must fail their intended assertion. They cover publishing the
 bits only on the path that does not forward, a forwarded call that carries
 the bits it saw, forwarding although every ordinary bit was pending,
 skipping an already pending exception, forwarding to a
 terminal task, waking a task of the running task's priority without asking
 the scheduler, interrupting a running task that is not about to wait, and
 sending nothing to a task that is about to wait or that has exception bits
-pending, and asking a halted CPU.
+pending, asking a halted CPU, and waking a task without the note or without
+taking it back.
 
 The Exec locks and the IPI backend are deterministic host stubs. This is not
 an inter-CPU race, real interrupt, queue-exhaustion or guest scheduling proof.
