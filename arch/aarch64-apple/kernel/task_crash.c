@@ -692,6 +692,8 @@ static int crash_suspend(struct AROSAppleRuntimeFrame *frame,
     task->tc_State = TS_WAIT;
     Enqueue(&SysBase->TaskWait, &task->tc_Node);
 #if defined(__AROSEXEC_SMP__)
+    /* As core_Switch() does: the task is not this CPU's from here */
+    FLAG_SCHEDEVICT_SET;
     crash_unlock(&exec->TaskWaitSpinLock);
     crash_unlock(&exec->TaskRunningSpinLock);
 #endif

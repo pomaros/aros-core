@@ -453,6 +453,14 @@ void core_Switch(void)
             Enqueue(toList, &task->tc_Node);
             core_Trace(STALL_SWITCH, task, newState, FLAG_SCHEDQUANTUM_ISSET ? STALL_QUANTUM : 0);
         }
+        /*
+         * From here the task is the other CPUs' as well: one of them can run
+         * it, and it can end and be freed, before this CPU has dispatched
+         * another. core_Dispatch() must not look at it again. (A spinning
+         * task is this CPU's to try again.)
+         */
+        if (newState != TS_SPIN)
+            FLAG_SCHEDEVICT_SET;
         KrnSpinUnLock(toLock);
     }
     else
@@ -479,7 +487,7 @@ struct Task *core_Dispatch(void)
     struct Task *task = GET_THIS_TASK;
     BOOL fromReady = FALSE;
 #ifdef CORE_SCHEDULER_LEFT_TARGET
-    struct Task *departing = NULL;
+    struct Task *departing = NULL, *last = task;
     /* An idle CPU to tell about a task left on TaskReady, or -1 */
     int kick = -1;
 #endif
@@ -497,7 +505,8 @@ struct Task *core_Dispatch(void)
      * and other CPUs send their requests for it here, so they are told
      * where "here" is before they can see TS_RUN.
      */
-    /* An evicted task is not looked at again: its memory may be gone */
+    /* A task that has left this CPU is not looked at again: another one may
+     * run it, or its memory may be gone */
     if (FLAG_SCHEDEVICT_ISSET)
         task = NULL;
 
@@ -550,7 +559,8 @@ struct Task *core_Dispatch(void)
             break;
         }
 #ifdef CORE_SCHEDULER_LEFT_TARGET
-        else if (newtask == task)
+        /* The address alone is compared: this one is on the list */
+        else if (newtask == last)
             departing = newtask;
 #endif
     }
@@ -595,14 +605,16 @@ struct Task *core_Dispatch(void)
 
     /*
      * Nothing on TaskReady for this CPU: carry on with the outgoing task
-     * if it is still ours. A task that core_Switch() put on TaskReady or
-     * TaskWait is on a list other CPUs take from; if one of them runs it
-     * by now it is TS_RUN again, but with that CPU's number.
+     * if it is still ours. One that core_Switch() put on TaskReady or
+     * TaskWait is not (FLAG_SCHEDEVICT, above): another CPU may have run it
+     * since, and it can be in any state there. One that was found ending on
+     * the CPU that had taken it was resumed here a second time, on the
+     * stack it was using there. What is left is a task that never went on a
+     * list, one that is ending here, and one that spins.
      */
     if ((!newtask) && (task) && (task->tc_State != TS_WAIT) && (task->tc_State != TS_READY) &&
         (task->tc_State != TS_INVALID) && (task->tc_State != TS_FROZEN) &&
-        ((task->tc_State != TS_RUN) || !GetIntETask(task) ||
-         (GetIntETask(task)->iet_CpuNumber == cpunum)))
+        (!GetIntETask(task) || (GetIntETask(task)->iet_CpuNumber == cpunum)))
     {
         if (task->tc_State == TS_SPIN)
         {
@@ -617,6 +629,11 @@ struct Task *core_Dispatch(void)
                 task->tc_State = TS_RUN;
                 SET_THIS_TASK_LOCKED(task);
                 fromReady = TRUE;
+            }
+            else
+            {
+                /* Another CPU has sent it on in the meantime */
+                task = NULL;
             }
             KrnSpinUnLock(&PrivExecBase(SysBase)->TaskSpinningLock);
             KrnSpinUnLock(&PrivExecBase(SysBase)->TaskRunningSpinLock);
