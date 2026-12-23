@@ -436,6 +436,8 @@ int AROSAppleSMPTick(void)
 {
  ap_timer_arm();
  __atomic_add_fetch(&AROSSMPState.cpu[AROSCPUCurrentIndex()].ticks,1,__ATOMIC_RELAXED);
+ /* The boot CPU looks in its own timer; it may be the one that stopped. */
+ AROSAppleKernelRescueTick();
  scheduler_tick();
  return 1;
 }

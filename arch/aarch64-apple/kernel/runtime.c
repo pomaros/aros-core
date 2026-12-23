@@ -623,6 +623,10 @@ unhandled:
         if (AROSAppleRuntimeLocal()->proof == NULL)
             AROSAppleRuntimeHaltReport(frame);
         runtime_exception_report(frame, "[KI] runtime exception before recovery");
+        /* The boot CPU of a running system ends here too, and stage two's
+         * halt sends nothing: this is where its report leaves the machine. */
+        if (AROSAppleRuntimeLocal()->proof == NULL)
+            AROSAppleKernelRescueHalt();
         irq_mask_abort();
         AROSAppleRuntimeLocal()->transition_active = 0;
         frame->x[0] = 0;
