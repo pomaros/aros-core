@@ -45,9 +45,11 @@ static void Signal(struct Task *t, int sig) {
     if (t == &parent) { assert(sig == SIGF_PARENT); replies++; }
     else { assert(t == &worker && sig == SIGBREAKF_CTRL_C && threads_release); wakes++; }
 }
+static void Forbid(void) { assert(!"tracked"); }
 static void finish(void) {
     ThreadInfo *inf = &slot;
     struct Task *waiter;
+    const int tracked = 1;
     ObtainSemaphore(&thread_sem);
     @FINISH@
     assert(!waiter && !thread_sem);

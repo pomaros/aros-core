@@ -254,14 +254,16 @@ static void StarterFunc(void)
     }
     else
         ClearThreadInfo(inf);
-    ReleaseSemaphore(&thread_sem);
     // The joiner may end the program, and the program's end waits for our
     // process's removal (TrackThreadLife()). Untracked, only Forbid() holds
     // the joiner off until we are gone, and only on a single CPU.
     if (!tracked)
         Forbid();
+    // Signalled before the semaphore goes: a joiner that is awake for another
+    // reason sees finished as soon as it has it, returns, and may end too
     if (waiter)
         Signal(waiter, SIGF_PARENT);
+    ReleaseSemaphore(&thread_sem);
 }
 
 /****************************************************************************
