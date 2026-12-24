@@ -1566,6 +1566,7 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
     /* Each step leaves its number in the proof, so a run that never comes
      * back from here still says where it stopped. */
     proof->detail = UINT32_C(0x9a1);
+    hold_puts("[stage] 60 desktop\n");
     reveal_desktop();
     /* The architectural counter runs from the SoC's reset: the time to a
      * stable desktop, firmware and loader included, for boot-time checks. */
@@ -1927,6 +1928,8 @@ static void wanderer_launcher_entry(void)
     if (proof == NULL)
         AROSAppleRuntimeReturnEL1(0);
     proof->detail = UINT32_C(0x908);
+    /* Boot stages for the quiet panel (screen_log.c): DOS runs the Startup-Sequence. */
+    hold_puts("[stage] 40 dos\n");
     /*
      * The launcher exists at priority -1 from the moment the observer
      * created it, so the scheduler runs it the first time every other
@@ -1942,6 +1945,7 @@ static void wanderer_launcher_entry(void)
         AROSAppleRuntimeReturnEL1(0);
     }
     proof->detail = UINT32_C(0x909);
+    hold_puts("[stage] 50 startup\n");
     sys_lock = Lock("SYS:", SHARED_LOCK);
     proof->sys_lock = (uintptr_t)BADDR(sys_lock);
     if (sys_lock != BNULL) {

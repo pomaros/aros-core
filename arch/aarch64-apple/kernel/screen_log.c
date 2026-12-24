@@ -191,6 +191,126 @@ static int quiet_boot(void)
 
 static int forced; /* a halt report: draw whatever the boot arguments say */
 
+/*
+ * Boot stages on a quiet panel. A module that reaches a stage writes the log
+ * line "[stage] NN" (two decimal digits, at the start of a line); the line is
+ * in every evidence channel like any other, and here it lights one cell of a
+ * row of small pictures under the firmware's logo, so a boot that stops shows
+ * how far it came. The numbers continue stage two's checkpoints 04 to 25:
+ *
+ *   01-03  firmware, U-Boot, loader      (drawn by the loader itself)
+ *   04-05  kernel image loaded           06-11  boot contract and memory
+ *   12-15  Exec                          16-21  memory handed to Exec
+ *   22-25  resident modules              30-39  interrupts, storage, display
+ *   40-49  DOS and the boot volume       50-59  Startup-Sequence done
+ *   60     the desktop is ready
+ *
+ * The cell of the last stage reached is amber, the ones before it blue.
+ */
+#define STAGE_CELLS 12U
+#define STAGE_PIXEL 6U                  /* one sprite pixel on the panel */
+#define STAGE_SIZE (8U * STAGE_PIXEL)
+#define STAGE_GAP 24U
+#define STAGE_BELOW_CENTRE 200U         /* under a 256-pixel logo */
+
+static const uint8_t stage_first[STAGE_CELLS] = { 1, 2, 3, 4, 6, 12, 16, 22, 30, 40, 50, 60 };
+
+static const uint8_t stage_sprite[STAGE_CELLS][8] = {
+    { 0x5a, 0xff, 0x66, 0xe7, 0xe7, 0x66, 0xff, 0x5a }, /* chip: firmware */
+    { 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7e, 0x3c }, /* U: U-Boot */
+    { 0x18, 0x18, 0x18, 0xdb, 0x7e, 0x3c, 0x18, 0xff }, /* arrow into a tray: loader */
+    { 0x3c, 0x7e, 0xdb, 0xff, 0xff, 0xdb, 0x66, 0x3c }, /* face: the kernel is here */
+    { 0xff, 0x81, 0xbd, 0x81, 0xbd, 0x81, 0xbd, 0xff }, /* memory map */
+    { 0x18, 0x3c, 0x7e, 0xff, 0x18, 0x18, 0x18, 0x18 }, /* up arrow: Exec runs */
+    { 0xf0, 0xf0, 0xf0, 0xff, 0x0f, 0x0f, 0x0f, 0x0f }, /* blocks handed over */
+    { 0x77, 0x77, 0x77, 0x00, 0x77, 0x77, 0x77, 0x00 }, /* modules */
+    { 0x0c, 0x18, 0x30, 0x7e, 0x0c, 0x18, 0x30, 0x60 }, /* lightning: devices */
+    { 0xfe, 0x93, 0x93, 0x9f, 0x81, 0xbd, 0xbd, 0xff }, /* floppy: DOS */
+    { 0x7e, 0x42, 0x5a, 0x42, 0x5a, 0x42, 0x4e, 0x7c }, /* script: Startup-Sequence */
+    { 0xff, 0xff, 0x81, 0x81, 0x81, 0x81, 0x81, 0xff }, /* window: desktop */
+};
+
+static struct AROSAppleFramebufferInfo stage_screen;
+static int stage_state;     /* 0 unknown, 1 drawing, -1 off */
+static uint32_t stage_lit;  /* cells lit so far */
+
+static void stage_cell(uint32_t cell, uint32_t value)
+{
+    uint32_t width = STAGE_CELLS * STAGE_SIZE + (STAGE_CELLS - 1U) * STAGE_GAP;
+    uint32_t left = (stage_screen.width - width) / 2U + cell * (STAGE_SIZE + STAGE_GAP);
+    uint32_t top = stage_screen.height / 2U + STAGE_BELOW_CENTRE;
+    uint32_t sy, sx, py, px;
+
+    for (sy = 0; sy < 8U; ++sy)
+        for (sx = 0; sx < 8U; ++sx) {
+            if (!((stage_sprite[cell][sy] >> (7U - sx)) & 1U))
+                continue;
+            for (py = 0; py < STAGE_PIXEL; ++py) {
+                volatile uint32_t *line = (volatile uint32_t *)(uintptr_t)(
+                    stage_screen.physical_address +
+                    (uint64_t)(top + sy * STAGE_PIXEL + py) * stage_screen.pitch) +
+                    left + sx * STAGE_PIXEL;
+
+                for (px = 0; px < STAGE_PIXEL; ++px)
+                    line[px] = value;
+            }
+        }
+}
+
+static void stage_reached(uint32_t number)
+{
+    uint32_t cell = 0;
+    uint32_t index;
+
+    /* The log has the panel (a verbose boot or a halt report): no pictures. */
+    if (stage_state < 0 || screen_state > 0)
+        return;
+    if (stage_state == 0) {
+        stage_state = -1;
+        if (!AROSAppleKernelRetainedFramebuffer(&stage_screen) ||
+                stage_screen.physical_address == 0 || stage_screen.depth != 30U ||
+                stage_screen.pitch < stage_screen.width * 4U ||
+                stage_screen.width < STAGE_CELLS * (STAGE_SIZE + STAGE_GAP) ||
+                stage_screen.height / 2U < STAGE_BELOW_CENTRE + STAGE_SIZE + 8U)
+            return;
+        stage_state = 1;
+    }
+    while (cell + 1U < STAGE_CELLS && number >= stage_first[cell + 1U])
+        ++cell;
+    if (number < stage_first[0] || cell + 1U <= stage_lit)
+        return;
+    /* Every cell up to this one: the stages before the kernel never report here. */
+    for (index = 0; index < cell; ++index)
+        stage_cell(index, pixel_value(stage_screen.format, 0x7a, 0xa5, 0xff));
+    stage_cell(cell, pixel_value(stage_screen.format, 0xff, 0xb5, 0x47));
+    stage_lit = cell + 1U;
+}
+
+/* Follows the log one character at a time and finds "[stage] NN" lines. */
+static void stage_follow(int chr)
+{
+    static const char mark[] = "[stage] ";
+    enum { DIGITS = sizeof(mark) - 1U, COMPLETE = DIGITS + 2U, OTHER = ~0U };
+    static uint32_t column;     /* characters of the line that matched so far */
+    static uint32_t number;
+
+    if (chr == '\n' || chr == '\r') {
+        if (column == COMPLETE)
+            stage_reached(number);
+        column = 0;
+        number = 0;
+    } else if (column < DIGITS) {
+        column = chr == mark[column] ? column + 1U : OTHER;
+    } else if (column < COMPLETE) {
+        if (chr >= '0' && chr <= '9') {
+            number = number * 10U + (uint32_t)(chr - '0');
+            ++column;
+        } else
+            column = OTHER;
+    }
+    /* COMPLETE: the rest of the line is the stage's name, for readers of the log. */
+}
+
 static int screen_start(void)
 {
     if (screen_state != 0)
@@ -252,6 +372,7 @@ void AROSAppleKernelScreenLogPut(int chr)
         AROSAppleKernelScreenLogStop();
         return;
     }
+    stage_follow(chr);
     if (screen_state < 0 || (screen_state == 0 && !screen_start()))
         return;
     if (chr == '\n') {
@@ -271,6 +392,7 @@ void AROSAppleKernelScreenLogPut(int chr)
 void AROSAppleKernelScreenLogStop(void)
 {
     screen_state = -1;
+    stage_state = -1;
     AROSAppleKernelDebugDefer();
 }
 
