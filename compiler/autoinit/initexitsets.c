@@ -35,6 +35,20 @@ extern void *__eh_frame_start;
 void __attribute__((weak)) __register_frame(void *begin) {}
 void __attribute__((weak)) __deregister_frame(void *begin) {}
 
+/*
+ * LLVM's libunwind overrides these two instead. Its __register_frame() takes one
+ * FDE, where libgcc's takes a whole section, and complains about the CIE a section
+ * starts with.
+ */
+void __attribute__((weak)) __unw_add_dynamic_eh_frame_section(IPTR begin)
+{
+    __register_frame((void *)begin);
+}
+void __attribute__((weak)) __unw_remove_dynamic_eh_frame_section(IPTR begin)
+{
+    __deregister_frame((void *)begin);
+}
+
 THIS_PROGRAM_HANDLES_SYMBOLSET(LIBS)
 THIS_PROGRAM_HANDLES_SYMBOLSET(CTORS)
 THIS_PROGRAM_HANDLES_SYMBOLSET(DTORS)
@@ -55,7 +69,7 @@ static void __startup_initexit(struct ExecBase *SysBase)
 
     if (set_open_libraries())
     {
-        __register_frame(&__eh_frame_start);
+        __unw_add_dynamic_eh_frame_section((IPTR)&__eh_frame_start);
 
         if (set_call_funcs(SETNAME(INIT), 1, 1))
         {
@@ -72,7 +86,7 @@ static void __startup_initexit(struct ExecBase *SysBase)
         }
         set_call_funcs(SETNAME(EXIT), -1, 0);
 
-        __deregister_frame(&__eh_frame_start);
+        __unw_remove_dynamic_eh_frame_section((IPTR)&__eh_frame_start);
     }
     set_close_libraries();
     
