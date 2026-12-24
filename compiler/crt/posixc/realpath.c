@@ -226,7 +226,57 @@ __realpath(const char *path, char *resolved_path, int count)
     return resolved_path;
 }
 
-/* A lock names the object with links resolved, and fails if it is missing. */
+/* The path without its "." and "..": DOS has no name for the first and
+   writes the second as an empty component ("a/../b" is "a//b").
+   Returns 0 when the path holds neither. */
+static int
+__without_dots(const char *path, char *buf)
+{
+    const char *colon = strchr(path, ':');
+    const char *p = colon ? colon + 1 : path;
+    char *out = buf;
+    int found = 0, name = 0;
+
+    if (strlen(path) >= PATH_MAX)
+        return 0;
+    memcpy(out, path, p - path);
+    out += p - path;
+
+    for (;;)
+    {
+        size_t len = strcspn(p, "/");
+        int more = p[len] == '/';
+
+        if (len == 1 && p[0] == '.')
+            found = 1;
+        else if (len == 2 && p[0] == '.' && p[1] == '.')
+        {
+            found = 1;
+            name = 0;
+            *out++ = '/';
+        }
+        else if (len || more)
+        {
+            memcpy(out, p, len);
+            out += len;
+            name = len != 0;
+            if (more)
+                *out++ = '/';
+            else
+                name = 0;
+        }
+        if (!more)
+            break;
+        p += len + 1;
+    }
+    if (name)
+        out--;      /* "a/." is "a" */
+    *out = '\0';
+    return found;
+}
+
+/* A lock names the object with links resolved, and fails if it is missing.
+   An object really called "." or ".." comes first. */
 static char *
 __realpath_ados(const char *path, char *resolved_path)
 {
@@ -242,6 +292,8 @@ __realpath_ados(const char *path, char *resolved_path)
     }
 
     lock = Lock(path, SHARED_LOCK);
+    if (lock == BNULL && __without_dots(path, resolved_path))
+        lock = Lock(resolved_path, SHARED_LOCK);
     if (lock == BNULL) {
         errno = __stdc_ioerr2errno(IoErr());
         return NULL;
