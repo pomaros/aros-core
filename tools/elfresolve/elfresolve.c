@@ -43,7 +43,7 @@ enum { STT_FUNC = 2, STT_SECTION = 3, STT_TLS = 6, STT_IFUNC = 10 };
 enum { LORESERVE = 0xff00 };
 
 enum {
-    ABS64 = 257, ABS32, ABS16, PREL64, PREL32, PREL16,
+    NONE = 0, ABS64 = 257, ABS32, ABS16, PREL64, PREL32, PREL16,
     MOVW_G0 = 263, MOVW_G3 = 269,
     LD_PREL_LO19 = 273, ADR_PREL_LO21, ADR_PREL_PG_HI21, ADR_PREL_PG_HI21_NC,
     ADD_ABS_LO12_NC, LDST8_ABS_LO12_NC,
@@ -209,6 +209,7 @@ int main(int argc, char **argv)
             uint32_t index = in->info >> 32, type = (uint32_t)in->info, section;
             Rela r = *in;
             if (index >= count) die("relocation without a symbol");
+            if (type == NONE && (target->flags & ALLOC)) { applied++; continue; }
             section = sym[index].shndx;
             if ((target->flags & ALLOC) && target->type != NOBITS && section && section < LORESERVE &&
                 (sym[index].info & 15) != STT_TLS && (sym[index].info & 15) != STT_IFUNC) {
@@ -233,7 +234,7 @@ int main(int argc, char **argv)
                     r.info = (uint64_t)index << 32 | type;
                 }
             }
-            number[index] = 1;
+            if (index) number[index] = 1; /* no symbol stays no symbol */
             *to++ = r; kept++;
         }
         sh[i].size = (uint8_t *)to - (file + sh[i].offset);
@@ -263,7 +264,10 @@ int main(int argc, char **argv)
         for (i = 1; i < count; i++) {
             size_t len;
             int section = (sym[i].info & 15) == STT_SECTION;
-            if (!number[i] && !section) continue;
+            /* The loader makes as many TLS descriptors as there are symbols
+               in TLS sections. */
+            int tls = sym[i].shndx < n && (sh[sym[i].shndx].flags & TLS);
+            if (!number[i] && !section && !tls) continue;
             if (sym[i].name >= st->size) die("bad symbol name");
             len = strlen(names + sym[i].name);
             if (len && used + len + 1 <= room) {

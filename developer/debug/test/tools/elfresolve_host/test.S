@@ -45,10 +45,24 @@ last:   bl      first
         .globl  elsewhere
         .type   elsewhere, %function
 elsewhere: b    last
+        .reloc  ., R_AARCH64_NONE
+        .reloc  ., R_AARCH64_ABS64, 0x1234
+        .xword  0
         .data
         .globl  data
 data:   .xword  last, inner + 4, data + 16, missing
         .word   data - .
+        .section .tdata, "awT", %progbits
+        .type   mine, %tls_object
+mine:   .word   1
+        .type   unused, %tls_object
+unused: .word   2
+        .text
+        adrp    x0, :tlsdesc:mine
+        ldr     x1, [x0, :tlsdesc_lo12:mine]
+        add     x0, x0, :tlsdesc_lo12:mine
+        .tlsdesccall mine
+        blr     x1
         .bss
         .globl  room
 room:   .space  64

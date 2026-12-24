@@ -35,6 +35,8 @@ with tempfile.TemporaryDirectory() as d:
         ('reach', '!fits(distance, 26, 2)', '0'),
         ('drops-addend', 'r.addend += sym[index].value;', 'r.addend = sym[index].value;'),
         ('any-section', 'section == sh[i].info && apply', 'apply'),
+        ('tls', '!section && !tls)', '!section)'),
+        ('symbol-zero', 'if (index) number', 'number'),
         ('renumber', 'number[i] = at;', 'number[i] = at + 1;'),
     ):
         assert text.count(old) == 1, name

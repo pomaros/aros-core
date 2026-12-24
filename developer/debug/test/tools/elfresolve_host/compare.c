@@ -11,7 +11,7 @@ typedef struct { uint32_t name, type; uint64_t flags, addr, offset, size; uint32
 typedef struct { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t value, size; } Sym;
 typedef struct { uint64_t offset, info; int64_t addend; } Rela;
 typedef struct { uint64_t place, target; } Far;
-typedef struct { uint8_t **mem; Shdr *sh; unsigned n; Far *fars; size_t far, relocs; } Image;
+typedef struct { uint8_t **mem; Shdr *sh; unsigned n; Far *fars; size_t far, relocs, tls; } Image;
 static int bad(const char *what) { fprintf(stderr, "compare: %s\n", what); exit(1); }
 static uint64_t bits(int64_t v, int64_t reach, int align, const char *what)
 { if (v < -reach || v >= reach || (v & (align - 1))) bad(what); return (uint64_t)v; }
@@ -59,12 +59,17 @@ static Image load(const char *name)
                     *w &= 0xfc000000;
                 } else *w = (*w & 0xfc000000) | ((d >> 2) & 0x3ffffff);
                 break;
-            case 0: im.relocs--; break;
+            case 0: if (getenv("NAMED")) bad("empty relocation left"); break;
             case 562: case 563: case 564: case 569: /* TLS descriptors: the same variable at the same place */
                 im.fars[im.far++] = (Far){ P ^ (uint64_t)type << 48, S }; break;
             default: fprintf(stderr, "type %u\n", type); bad("relocation type");
             }
         }
+    }
+    /* LoadSeg() makes one TLS descriptor for each symbol in a TLS section. */
+    for (unsigned i = 0; i < im.n; i++) if (im.sh[i].type == 2) {
+        Sym *y = (Sym *)(b + im.sh[i].offset);
+        for (uint64_t n = im.sh[i].size / 24; n; n--, y++) if (y->shndx && y->shndx < im.n && (im.sh[y->shndx].flags & 0x400)) im.tls++;
     }
     return im;
 }
@@ -80,6 +85,7 @@ int main(int c, char **v)
         bytes += a.sh[i].size;
     }
     if (a.far != b.far || (a.far && memcmp(a.fars, b.fars, a.far * sizeof(Far)))) bad("far branches differ");
+    if (a.tls != b.tls) bad("TLS symbols differ");
     printf("same memory: %zu bytes, %zu far branches, relocations %zu -> %zu\n", bytes, a.far, a.relocs, b.relocs);
     return 0;
 }
