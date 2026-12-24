@@ -1450,6 +1450,77 @@ static int boot_assign_exists(const char *name)
 extern volatile uint32_t AROSAppleKernelIdleMode;
 extern volatile uint64_t AROSAppleKernelIdleEntries;
 
+/*
+ * A boot behind the curtain ("curtain" in the kernel arguments) has kept the
+ * firmware's logo on the panel while the desktop was drawn: the boot
+ * framebuffer driver owns the public port "boot.curtain" until somebody
+ * sends it a message. The desktop is up now: the boot volume's BootCurtain
+ * reveals it (on Apple hardware it slides down over the logo), and whatever
+ * that command did or failed to do, the curtain is open when this returns:
+ * no boot ends on a logo with a working desktop behind it.
+ */
+#define CURTAIN_PORT "boot.curtain"
+
+static int curtain_closed(void)
+{
+    int closed;
+
+    Forbid();
+    closed = FindPort(CURTAIN_PORT) != NULL;
+    Permit();
+    return closed;
+}
+
+static void reveal_desktop(void)
+{
+    static const char *const commands[] = { "SYS0:C/BootCurtain", "C:BootCurtain" };
+    struct Process *process;
+    struct MsgPort *reply;
+    struct MsgPort *port;
+    struct Message message;
+    APTR window;
+    unsigned index;
+
+    if (!curtain_closed())
+        return;
+    /* A volume that is not there must not raise a requester here. */
+    process = (struct Process *)FindTask(NULL);
+    window = process->pr_WindowPtr;
+    process->pr_WindowPtr = (APTR)-1;
+    for (index = 0; index < 2 && curtain_closed(); ++index) {
+        BPTR lock = Lock(commands[index], SHARED_LOCK);
+
+        if (lock == BNULL)
+            continue;
+        UnLock(lock);
+        SystemTags(commands[index],
+            SYS_Input, (IPTR)BNULL,
+            SYS_Output, (IPTR)BNULL,
+            SYS_Error, (IPTR)BNULL,
+            NP_StackSize, AROS_STACKSIZE * 2U,
+            TAG_DONE);
+    }
+    process->pr_WindowPtr = window;
+    reply = CreateMsgPort();
+    if (reply == NULL)
+        return;
+    hold_zero(&message, sizeof(message));
+    message.mn_ReplyPort = reply;
+    message.mn_Length = sizeof(message);
+    Forbid();
+    port = FindPort(CURTAIN_PORT);
+    if (port != NULL)
+        PutMsg(port, &message);
+    Permit();
+    if (port != NULL) {
+        WaitPort(reply);
+        GetMsg(reply);
+        hold_puts("[KI] curtain opened by the kernel\n");
+    } else
+        hold_puts("[KI] curtain opened\n");
+    DeleteMsgPort(reply);
+}
+
 static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
 {
     BPTR console;
@@ -1470,6 +1541,7 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
     /* Each step leaves its number in the proof, so a run that never comes
      * back from here still says where it stopped. */
     proof->detail = UINT32_C(0x9a1);
+    reveal_desktop();
     /* The architectural counter runs from the SoC's reset: the time to a
      * stable desktop, firmware and loader included, for boot-time checks. */
     hold_puts("[KI] desktop stable at ");

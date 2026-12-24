@@ -38,6 +38,7 @@ struct EFIFBGfx_staticdata
     struct HWData   	    data;
     struct SignalSemaphore  framebufferlock;
     struct SignalSemaphore  HW_acc;
+    struct MsgPort          *curtainport;       /* public while the curtain is closed */
     OOP_MethodID	    mid_Dispose;
     OOP_AttrBase	    attrBases[ATTRBASES_NUM];
 };

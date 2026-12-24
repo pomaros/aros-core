@@ -153,11 +153,51 @@ static void fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t value)
     }
 }
 
+/*
+ * The kernel argument "quiet" (a word of /chosen bootargs) keeps the boot
+ * log off the panel: the firmware's logo stays until the desktop is shown.
+ * The log still reaches every evidence channel, and a halt report takes the
+ * panel whatever the argument says.
+ */
+static int quiet_boot(void)
+{
+    static const char word[] = "quiet";
+    const void *fdt;
+    uint64_t fdt_size;
+    const uint8_t *value;
+    uint32_t length;
+    uint32_t index = 0;
+
+    if (!AROSAppleKernelRetainedDeviceTree(&fdt, &fdt_size) ||
+            !AROSAppleKernelChosenProperty(fdt, fdt_size, "bootargs", &value, &length))
+        return 0;
+    while (index < length && value[index] != 0) {
+        uint32_t start = index;
+        uint32_t match = 0;
+
+        while (index < length && value[index] != 0 && value[index] != ' ') {
+            if (match == index - start && match < sizeof(word) - 1U &&
+                    value[index] == (uint8_t)word[match])
+                ++match;
+            ++index;
+        }
+        if (match == sizeof(word) - 1U && index - start == match)
+            return 1;
+        while (index < length && value[index] == ' ')
+            ++index;
+    }
+    return 0;
+}
+
+static int forced; /* a halt report: draw whatever the boot arguments say */
+
 static int screen_start(void)
 {
     if (screen_state != 0)
         return screen_state > 0;
     screen_state = -1;
+    if (!forced && quiet_boot())
+        return 0;
     if (!AROSAppleKernelRetainedFramebuffer(&screen) ||
             screen.physical_address == 0 || screen.width < 64U ||
             screen.height < 64U || screen.pitch < screen.width * 4U ||
@@ -243,6 +283,7 @@ void AROSAppleKernelScreenLogStop(void)
  */
 void AROSAppleKernelScreenLogResume(void)
 {
+    forced = 1;
     if (screen_state < 0)
         screen_state = 0;
     AROSAppleKernelDebugWriteThrough();

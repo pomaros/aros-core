@@ -20,6 +20,7 @@
 #include <proto/exec.h>
 #include <proto/bootloader.h>
 #include <proto/kernel.h>
+#include <proto/openfirmware.h>
 #include <proto/utility.h>
 
 #include <ctype.h>
@@ -112,6 +113,7 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
     IPTR fb_pitch = 0;
     IPTR fb_format = KRN_FB_FORMAT_NONE;
     IPTR fb_size = 0;
+    BOOL cmdline = FALSE;
 
     D(bug("[BootLdr] Init\n"));
 
@@ -135,6 +137,7 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
 
         case KRN_CmdLine:
             GetCmdLine((char *)tag->ti_Data, BootLoaderBase);
+            cmdline = TRUE;
             break;
 
         case KRN_VBEModeInfo:
@@ -180,6 +183,25 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
         case KRN_FrameBufferSize:
             fb_size = tag->ti_Data;
             break;
+        }
+    }
+
+    /* A device-tree boot has no command line tag: its arguments are the
+     * bootargs property of /chosen. */
+    if (!cmdline)
+    {
+        APTR OpenFirmwareBase = OpenResource("openfirmware.resource");
+        APTR key = OpenFirmwareBase ? OF_OpenKey("/chosen") : NULL;
+
+        if (key)
+        {
+            APTR prop = OF_FindProperty(key, "bootargs");
+            ULONG len = prop ? OF_GetPropLen(prop) : 0;
+            char *value = prop ? OF_GetPropValue(prop) : NULL;
+
+            if (value && len > 1 && value[len - 1] == 0)
+                GetCmdLine(value, BootLoaderBase);
+            OF_CloseKey(key);
         }
     }
 

@@ -16,6 +16,8 @@
 #include <proto/exec.h>
 #include <proto/utility.h>
 
+#include <string.h>
+
 #include "efifbgfx_intern.h"
 #include "efifbgfx_hidd.h"
 
@@ -28,6 +30,20 @@ static void OwnFramebuffer(struct HWData *data)
         RawPutChar(0x03);
         data->owned = TRUE;
     }
+}
+
+/* TRUE when the kernel was started with this argument. */
+BOOL efifbBootArgument(const char *name)
+{
+    struct BootLoaderBase *BootLoaderBase = OpenResource("bootloader.resource");
+    struct List *args = BootLoaderBase ? (struct List *)GetBootInfo(BL_Args) : NULL;
+    struct Node *node;
+
+    if (args)
+        ForeachNode(args, node)
+            if (node->ln_Name && !strcmp(node->ln_Name, name))
+                return TRUE;
+    return FALSE;
 }
 
 #ifndef EFIFBGFX_EXTERNAL_HW
@@ -95,6 +111,8 @@ BOOL initEFIFBGfxHW(struct HWData *data)
           data->greenmask, data->greenshift,
           data->bluemask, data->blueshift));
 
+    /* Behind a closed curtain the display keeps what the firmware drew. */
+    data->curtain = efifbBootArgument("curtain");
     ClearBuffer(data);
     return TRUE;
 }
@@ -109,8 +127,9 @@ void efifbDoRefreshArea(struct HWData *hwdata, struct EFIFBGfxBitMapData *data,
     ULONG srcmod, dstmod;
     LONG y, w, h, sx, sy;
 
-    /* Hardware released to a native driver: nothing to copy to */
-    if (!hwdata->framebuffer)
+    /* Hardware released to a native driver: nothing to copy to. Behind
+     * the closed curtain the bitmap alone holds the picture. */
+    if (!hwdata->framebuffer || hwdata->curtain)
         return;
 
     x1 += data->xoffset; y1 += data->yoffset;
@@ -165,7 +184,7 @@ void DACLoad(struct EFIFBGfx_staticdata *xsd, UBYTE *DAC, unsigned char first, i
 
 void ClearBuffer(struct HWData *data)
 {
-    if (data->framebuffer)
+    if (data->framebuffer && !data->curtain)
     {
         OwnFramebuffer(data);
         SetMem(data->framebuffer, 0, data->height * data->bytesperline);

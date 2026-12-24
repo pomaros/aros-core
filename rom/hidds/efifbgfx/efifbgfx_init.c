@@ -19,6 +19,9 @@
 
 #include "efifbgfx_support.h"
 #include "efifbgfx_hidd.h"
+#include "efifbgfx_bitmap.h"
+#include <exec/ports.h>
+#include <exec/tasks.h>
 
 #include LC_LIBDEFS_FILE
 
@@ -83,6 +86,46 @@ static const STRPTR interfaces[ATTRBASES_NUM] =
  */
 static struct DisplayRange efifbgfx_ranges[2];
 
+/*
+ * The curtain's task: it waits for the first message on the public port,
+ * shows the visible bitmap, and answers. See efifbgfx_support.h.
+ */
+static void EFIFBGfx_CurtainTask(struct EFIFBGfx_staticdata *xsd)
+{
+    struct MsgPort *port = CreateMsgPort();
+    struct Message *msg;
+
+    if (port)
+    {
+        port->mp_Node.ln_Name = EFIFB_CURTAIN_PORT;
+        AddPort(port);
+        xsd->curtainport = port;
+        WaitPort(port);
+        /* Nobody finds the port from here on; whoever already did is answered. */
+        RemPort(port);
+    }
+
+    LOCK_FRAMEBUFFER(xsd);
+    xsd->data.curtain = FALSE;
+    if (xsd->visible)
+    {
+        struct EFIFBGfxBitMapData *data = OOP_INST_DATA(xsd->bmclass, xsd->visible);
+
+        efifbDoRefreshArea(&xsd->data, data, 0, 0, data->width, data->height);
+    }
+    else
+        ClearBuffer(&xsd->data);
+    UNLOCK_FRAMEBUFFER(xsd);
+
+    if (port)
+    {
+        xsd->curtainport = NULL;
+        while ((msg = GetMsg(port)))
+            ReplyMsg(msg);
+        DeleteMsgPort(port);
+    }
+}
+
 static int EFIFBGfx_Init(LIBBASETYPEPTR LIBBASE)
 {
     struct EFIFBGfx_staticdata *xsd = &LIBBASE->vsd;
@@ -108,6 +151,14 @@ static int EFIFBGfx_Init(LIBBASETYPEPTR LIBBASE)
 
                 InitSemaphore(&xsd->framebufferlock);
                 InitSemaphore(&xsd->HW_acc);
+                /* Without its task nobody could open the curtain: no curtain then. */
+                if (xsd->data.curtain &&
+                    !NewCreateTask(TASKTAG_NAME, (IPTR)"EFI framebuffer curtain",
+                                   TASKTAG_PC, (IPTR)EFIFBGfx_CurtainTask,
+                                   TASKTAG_ARG1, (IPTR)xsd,
+                                   TASKTAG_PRI, 0,
+                                   TAG_DONE))
+                    xsd->data.curtain = FALSE;
 
                 D(bug("[EFIFBGfx] Init: Everything OK, installing driver\n"));
 
