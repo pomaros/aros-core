@@ -1460,6 +1460,8 @@ extern volatile uint64_t AROSAppleKernelIdleEntries;
  * no boot ends on a logo with a working desktop behind it.
  */
 #define CURTAIN_PORT "boot.curtain"
+/* What the reveal command may take, settling and slide included: 25 s. */
+#define CURTAIN_TICKS 1250U
 
 static int curtain_closed(void)
 {
@@ -1487,18 +1489,41 @@ static void reveal_desktop(void)
     process = (struct Process *)FindTask(NULL);
     window = process->pr_WindowPtr;
     process->pr_WindowPtr = (APTR)-1;
-    for (index = 0; index < 2 && curtain_closed(); ++index) {
+    /*
+     * The reveal runs beside this task and gets a bounded time: a reveal that
+     * never ends must not keep the desktop behind the logo, and the shell, the
+     * remote services and the hold below must start whatever it does.
+     */
+    for (index = 0; index < 2; ++index) {
         BPTR lock = Lock(commands[index], SHARED_LOCK);
+        BPTR input, output;
+        unsigned waited;
 
         if (lock == BNULL)
             continue;
         UnLock(lock);
-        SystemTags(commands[index],
-            SYS_Input, (IPTR)BNULL,
-            SYS_Output, (IPTR)BNULL,
-            SYS_Error, (IPTR)BNULL,
-            NP_StackSize, AROS_STACKSIZE * 2U,
-            TAG_DONE);
+        input = Open("NIL:", MODE_OLDFILE);
+        output = Open("NIL:", MODE_NEWFILE);
+        if (input == BNULL || output == BNULL ||
+                SystemTags(commands[index],
+                    SYS_Asynch, TRUE,
+                    SYS_Input, (IPTR)input,
+                    SYS_Output, (IPTR)output,
+                    SYS_Error, (IPTR)BNULL,
+                    NP_StackSize, AROS_STACKSIZE * 2U,
+                    TAG_DONE) == -1) {
+            if (input != BNULL)
+                Close(input);
+            if (output != BNULL)
+                Close(output);
+            hold_puts("[KI] curtain: the reveal command did not start\n");
+            break;
+        }
+        for (waited = 0; waited < CURTAIN_TICKS && curtain_closed(); waited += 5)
+            Delay(5);
+        if (curtain_closed())
+            hold_puts("[KI] curtain: the reveal command did not finish in time\n");
+        break;
     }
     process->pr_WindowPtr = window;
     reply = CreateMsgPort();
