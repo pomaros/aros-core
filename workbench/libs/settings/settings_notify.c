@@ -166,6 +166,9 @@ static BOOL ensure_watcher(struct SettingsBase *SettingsBase)
         NP_Input, (IPTR)BNULL,
         NP_Output, (IPTR)BNULL,
         NP_Error, (IPTR)BNULL,
+        /* It outlives the program that opened the library. */
+        NP_CurrentDir, (IPTR)BNULL,
+        NP_HomeDir, (IPTR)BNULL,
         TAG_DONE);
     if (SettingsBase->sb_Watcher == NULL) {
         NTRACE("CreateNewProc failed");
