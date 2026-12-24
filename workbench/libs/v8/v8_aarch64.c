@@ -61,6 +61,20 @@ uint64_t __aros_v8_jit_write(int writable)
 #define MEMF_RESERVE (1L << 14)
 #endif
 
+/*
+ * Address space with no memory behind it: V8 reserves hundreds of megabytes
+ * for its tables and opens a few pages. NULL where the kernel cannot reserve.
+ */
+void *__aros_v8_reserve(size_t size)
+{
+    struct KernelBase *KernelBase = OpenResource("kernel.resource");
+
+    /* Without the operation that reports a failure there are no such pages. */
+    if (KernelBase == NULL || KrnGetSystemAttr(KATTR_PageProtect) == -1)
+        return NULL;
+    return KrnAllocPages(NULL, size, MEMF_PUBLIC | MEMF_RESERVE);
+}
+
 /* JIT code pages from the kernel's executable arena (<aros/apple/jit.h>). */
 void *__aros_v8_jit_alloc(size_t size)
 {
@@ -84,8 +98,8 @@ void __aros_v8_jit_free(void *address, size_t size)
 
     if (KernelBase == NULL)
         return;
-    /* Back to plain data pages before the arena reuses them. */
-    KrnSetProtection(address, size, MAP_Readable | MAP_Writable);
+    /* Never make them accessible first: that would back every page of a
+     * reservation. The kernel unmaps what is backed and clears it on reuse. */
     KrnFreePages(address, size);
 }
 
@@ -93,6 +107,7 @@ int __aros_v8_jit_protect(void *address, size_t size, int read, int write,
     int execute)
 {
     struct KernelBase *KernelBase = OpenResource("kernel.resource");
+    intptr_t operation;
     ULONG flags = 0;
 
     if (KernelBase == NULL)
@@ -100,7 +115,23 @@ int __aros_v8_jit_protect(void *address, size_t size, int read, int write,
     if (read) flags |= MAP_Readable;
     if (write) flags |= MAP_Writable;
     if (execute) flags |= MAP_Executable;
-    KrnSetProtection(address, size, flags);
+    operation = KrnGetSystemAttr(KATTR_PageProtect);
+    if (operation == -1)
+    {
+        KrnSetProtection(address, size, flags);
+        return 1;
+    }
+    /* Making pages accessible takes memory, which can run out. The operation
+     * takes at most 4 GiB less a page. */
+    while (size != 0)
+    {
+        uint32_t part = size > 0xfffff000UL ? 0xfffff000U : (uint32_t)size;
+
+        if (!((KRN_PageProtect)operation)(address, part, flags))
+            return 0;
+        address = (char *)address + part;
+        size -= part;
+    }
     return 1;
 }
 
