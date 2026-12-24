@@ -11,6 +11,7 @@
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/dostags.h>
+#include <dos/elf.h>
 #include <workbench/workbench.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
@@ -51,7 +52,9 @@ static char * assign_filename(const char *filename, int searchpath, struct Posix
 static APTR __exec_prepare_pretend_child(char *filename2, char *const argv[], char *const envp[],
         struct PosixCIntBase *PosixCBase);
 static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *const envp[],
-        char **environ, struct PosixCIntBase *PosixCBase);
+        char **environ, BOOL later, struct PosixCIntBase *PosixCBase);
+static APTR prepare(const char *filename, int searchpath, char *const argv[],
+        char *const envp[], BOOL later);
 
 /* Public functions */
 /********************/
@@ -79,6 +82,76 @@ void __exec_do(APTR id)
 }
 
 APTR __exec_prepare(const char *filename, int searchpath, char *const argv[], char *const envp[])
+{
+    return prepare(filename, searchpath, argv, envp, FALSE);
+}
+
+APTR __exec_prepare_later(const char *filename, int searchpath, char *const argv[], char *const envp[])
+{
+    return prepare(filename, searchpath, argv, envp, TRUE);
+}
+
+/* Loads filename_dos into exec_seglist: 0 or an error number. */
+static int load_program(struct PosixCIntBase *PosixCBase, const char *filename_dos)
+{
+    SIPTR load_args[] = { (SIPTR)filename_dos }, load_error = 0;
+
+    PosixCBase->exec_seglist = (BPTR)__cwd_runtime_native(
+        POSIXC_CONTEXT_LOAD_SEG, load_args, &load_error);
+    if (PosixCBase->exec_seglist)
+        return 0;
+    return load_error ? __stdc_ioerr2errno((LONG)load_error) : ENOEXEC;
+}
+
+int __exec_load(APTR id)
+{
+    struct PosixCIntBase *PosixCBase = __cwd_runtime_base();
+    int error;
+
+    (void)id;
+    if (!PosixCBase->exec_program)
+        return 0; /* loaded by the preparation, or the user shell */
+
+    if (__cwd_runtime_scope_enter())
+    {
+        struct __cwd_scope_guard scope __attribute__((cleanup(__cwd_scope_end))) = { TRUE };
+
+        error = load_program(PosixCBase, PosixCBase->exec_taskname);
+    }
+    else
+        error = ENOMEM;
+    Close(PosixCBase->exec_program);
+    PosixCBase->exec_program = BNULL;
+    if (error)
+        __exec_cleanup(PosixCBase);
+    return error;
+}
+
+/* Opens the program when its header is that of an ELF object LoadSeg()
+   accepts, and BNULL for anything else: LoadSeg() then says at once what is
+   wrong with it. The open file keeps the program from being deleted or
+   replaced until it is loaded. */
+static BPTR open_loadable(const char *filename_dos)
+{
+    struct elfheader eh;
+    BPTR file = Open((CONST_STRPTR)filename_dos, MODE_OLDFILE);
+
+    if (!file)
+        return BNULL;
+    if (Read(file, &eh, sizeof(eh)) == sizeof(eh) &&
+        eh.ident[0] == 0x7f && eh.ident[1] == 'E' &&
+        eh.ident[2] == 'L' && eh.ident[3] == 'F' &&
+        eh.ident[EI_CLASS] == AROS_ELF_CLASS &&
+        eh.ident[EI_DATA] == AROS_ELF_DATA &&
+        eh.ident[EI_VERSION] == EV_CURRENT &&
+        eh.type == ET_REL && eh.machine == AROS_ELF_MACHINE)
+        return file;
+    Close(file);
+    return BNULL;
+}
+
+static APTR prepare(const char *filename, int searchpath, char *const argv[],
+        char *const envp[], BOOL later)
 {
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
@@ -130,7 +203,7 @@ APTR __exec_prepare(const char *filename, int searchpath, char *const argv[], ch
     else
     {
         /* exec* without fork or forked child executing exec* */
-        return __exec_prepare_regular(filename2, argv, envp, environ, PosixCBase);
+        return __exec_prepare_regular(filename2, argv, envp, environ, later, PosixCBase);
     }
 
 error:
@@ -582,7 +655,7 @@ static APTR __exec_prepare_pretend_child(char *filename2, char *const argv[], ch
 }
 
 static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *const envp[],
-        char **environ, struct PosixCIntBase *PosixCBase)
+        char **environ, BOOL later, struct PosixCIntBase *PosixCBase)
 {
     const char *filename2_dos = NULL;
     int argssize = 512;
@@ -774,14 +847,18 @@ static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *c
     }
     strcpy(PosixCBase->exec_taskname, filename2_dos);
 
-    /* Load file to execute */
-    SIPTR load_args[] = { (SIPTR)filename2_dos }, load_error = 0;
-    PosixCBase->exec_seglist = (BPTR)__cwd_runtime_native(
-        POSIXC_CONTEXT_LOAD_SEG, load_args, &load_error);
-    if (!PosixCBase->exec_seglist)
+    /* Load file to execute, or leave it to __exec_load() */
+    if (later)
+        PosixCBase->exec_program = open_loadable(PosixCBase->exec_taskname);
+    if (!PosixCBase->exec_program)
     {
-        errno = load_error ? __stdc_ioerr2errno((LONG)load_error) : ENOEXEC;
-        goto error;
+        int load_error = load_program(PosixCBase, PosixCBase->exec_taskname);
+
+        if (load_error)
+        {
+            errno = load_error;
+            goto error;
+        }
     }
 
 streams:
@@ -1248,6 +1325,12 @@ static void __exec_cleanup(struct PosixCIntBase *PosixCBase)
     {
         UnLock(PosixCBase->exec_progdir);
         PosixCBase->exec_progdir = BNULL;
+    }
+
+    if (PosixCBase->exec_program)
+    {
+        Close(PosixCBase->exec_program);
+        PosixCBase->exec_program = BNULL;
     }
 
     if (PosixCBase->exec_pool)

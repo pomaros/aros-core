@@ -30,9 +30,13 @@
         credentials and signal mask. The file actions are then applied in order
         in the child, followed by the attributes.
 
-        posix_spawn() returns once the program has been found and loaded. Every
-        failure up to that point, including a missing or non-executable program,
-        is its return value; no child is left behind then.
+        posix_spawn() returns once the program has been found and accepted and
+        the file actions are done. Every failure up to that point, including a
+        missing or non-executable program, is its return value; no child is left
+        behind then. The program is loaded after that, in the child, so the
+        caller does not wait for a large one. If loading fails (a damaged file,
+        no memory for it) the child writes the reason to its standard error and
+        exits with status 127.
 
     INPUTS
         pid - where the child's process id is stored, or NULL
@@ -65,6 +69,9 @@
         POSIX_SPAWN_SETSCHEDPARAM and POSIX_SPAWN_SETSCHEDULER fail with
         ENOTSUP: AROS has no process groups and no scheduling policy for a
         process.
+
+        The program's file is held open until it is loaded: deleting it right
+        after posix_spawn() can fail with EBUSY.
 
         The program gets the larger of the caller's stack, the caller's CLI
         stack and 1 MB.

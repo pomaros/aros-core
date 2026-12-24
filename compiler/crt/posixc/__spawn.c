@@ -5,11 +5,17 @@
  * spawn_launcher(). It opens its own C library instance, which copies the
  * caller's descriptor table as a vfork() child does, applies the file
  * actions and attributes to that copy, and prepares the program (search,
- * load, arguments, environment). Only then does it report to the caller,
- * with the error of any failed step, so an exec failure is the return
- * value of posix_spawn(). The caller waits for that report and nothing
- * else: its own Task state, stack and descriptors are never borrowed, so
- * any thread may spawn, several at once. */
+ * permission, format, arguments, environment). Only then does it report to
+ * the caller, with the error of any failed step, so an exec failure is the
+ * return value of posix_spawn(). The caller waits for that report and
+ * nothing else: its own Task state, stack and descriptors are never
+ * borrowed, so any thread may spawn, several at once.
+ *
+ * The program is loaded after the report. AROS reads and relocates a whole
+ * program before it runs, about a second for one of a hundred megabytes,
+ * and a caller that draws a window must not stand still for that. A program
+ * that turns out not to load then ends as POSIX provides: the child exits
+ * with status 127, with the reason on its standard error. */
 
 #include <aros/debug.h>
 
@@ -27,6 +33,7 @@
 #include <setjmp.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -180,6 +187,23 @@ static void report(struct spawn_request *request, int error)
     Signal(parent, mask);
 }
 
+/* The caller has its answer already: the child's standard error, where the
+   program itself would have complained, is where this can still be read. */
+static void report_unloadable(const char *program, int error)
+{
+    char text[256];
+    int length = snprintf(text, sizeof(text), "%s: cannot be loaded: %s\n",
+                          program, strerror(error));
+
+    if (length >= (int)sizeof(text))
+    {
+        length = sizeof(text) - 1;
+        text[length - 1] = '\n';
+    }
+    if (length > 0)
+        write(STDERR_FILENO, text, length);
+}
+
 static LONG spawn_launcher(void)
 {
     struct Task *self = FindTask(NULL);
@@ -194,6 +218,7 @@ static LONG spawn_launcher(void)
     APTR exec_id = NULL;
     LONG ret;
     int status;
+    char program[108];
 
     /* A child of a thread gets the program's Shell path. It takes the
        caller's copy before reporting; until then the caller owns it. */
@@ -242,8 +267,8 @@ static LONG spawn_launcher(void)
     {
         __close_on_exec_fdescs();
         errno = 0;
-        exec_id = __exec_prepare(request->path, request->search,
-                                 request->argv, request->envp);
+        exec_id = __exec_prepare_later(request->path, request->search,
+                                       request->argv, request->envp);
         if (!exec_id)
             error = errno ? errno : ENOEXEC;
     }
@@ -258,7 +283,18 @@ static LONG spawn_launcher(void)
 
     child->pid = (pid_t)GetETaskID(self);
     child->task = self;
+    /* __exec_load() lets go of the name when it fails. */
+    strlcpy(program, FilePart(request->path), sizeof(program));
     report(request, 0);
+
+    error = __exec_load(exec_id);
+    if (error)
+    {
+        report_unloadable(program, error);
+        close_bases(PosixCBase);
+        __posixc_children_exit(children, child, __posixc_exit_status(127));
+        return 127;
+    }
 
     if (setjmp(exitjmp) == 0)
     {

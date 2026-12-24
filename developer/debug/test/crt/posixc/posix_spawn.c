@@ -3,8 +3,9 @@
  *
  * posix_spawn() with redirected streams, a changed directory, a missing
  * program, concurrent spawns from threads, a wait from another thread and
- * kill(), and the program search of posix_spawnp() and execvp(). The
- * children are this program, or copies of it, started with a mode argument.
+ * kill(), programs that cannot be loaded, and the program search of
+ * posix_spawnp() and execvp(). The children are this program, or copies of
+ * it, started with a mode argument.
  * One PASS or FAIL line per case; the result is RETURN_FAIL on any failure. */
 
 #include <proto/dos.h>
@@ -528,6 +529,79 @@ static int copy_self(const char *dir, const char *name)
     return ok;
 }
 
+/* An executable file target, holding the first length bytes of data. */
+static int make_file(const char *target, const char *data, LONG length)
+{
+    BPTR out = Open(target, MODE_NEWFILE);
+    int ok = out && Write(out, data, length) == length;
+
+    if (out)
+        Close(out);
+    if (ok)
+        SetProtection(target, 0); /* rwed */
+    return ok;
+}
+
+/* What cannot be a program is refused by posix_spawn(); a program found to
+   be damaged only while it is loaded ends with 127 and says so. */
+static void case_unloadable(void)
+{
+    static const char target[] = "RAM:spawnprobe_unloadable";
+    static const char text[] = "neither a program nor a script\n";
+    static char head[8192];
+    char *args[] = { (char *)target, NULL };
+    posix_spawn_file_actions_t actions;
+    char message[256] = "";
+    BPTR in = Open(self, MODE_OLDFILE);
+    LONG length = in ? Read(in, head, sizeof(head)) : 0;
+    int text_error = -1, machine_error = -1, damaged_error = -1;
+    int fds[2], status = -1;
+    pid_t pid = 12345, untouched, got = -1;
+
+    if (in)
+        Close(in);
+    if (length != sizeof(head) || !make_file(target, text, sizeof(text) - 1))
+    {
+        result("not-a-program", 0, "setup");
+        return;
+    }
+    text_error = posix_spawn(&pid, target, NULL, NULL, args, environ);
+
+    head[18] ^= 0x55; /* e_machine */
+    if (make_file(target, head, length))
+        machine_error = posix_spawn(&pid, target, NULL, NULL, args, environ);
+    head[18] ^= 0x55;
+    untouched = pid;
+    result("not-a-program", text_error == ENOEXEC && machine_error == ENOEXEC &&
+        untouched == 12345, "text %d, other machine %d, pid %d",
+        text_error, machine_error, (int)untouched);
+
+    /* A good header whose sections are cut off */
+    if (!make_file(target, head, length) || cloexec_pipe(fds))
+    {
+        result("damaged-program", 0, "setup");
+        return;
+    }
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO);
+    damaged_error = posix_spawn(&pid, target, &actions, NULL, args, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[1]);
+    if (!damaged_error)
+    {
+        read_all(fds[0], message, sizeof(message));
+        got = wait_bounded(pid, &status, 10);
+    }
+    close(fds[0]);
+    result("damaged-program", !damaged_error && got == pid &&
+        WIFEXITED(status) && WEXITSTATUS(status) == 127 &&
+        strstr(message, "spawnprobe_unloadable: cannot be loaded: "),
+        "error %d, waitpid %d for %d, status 0x%x, message \"%s\"",
+        damaged_error, (int)got, (int)pid, status, message);
+    /* Nothing holds the file any more */
+    result("damaged-released", unlink(target) == 0, "%s", strerror(errno));
+}
+
 /* Runs name through posix_spawnp() in echo mode, returns its exit code, or
    -1 with the spawn error in *error. */
 static int spawnp_code(const char *name, int code, posix_spawn_file_actions_t *actions,
@@ -744,6 +818,7 @@ int main(int argc, char **argv)
     case_threads();
     case_other_thread();
     case_kill();
+    case_unloadable();
     case_search();
 
     printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);

@@ -69,6 +69,7 @@ struct PosixCIntBase {
 
     /* __exec.c */
     BPTR exec_seglist;
+    BPTR exec_program; /* open program __exec_load() still has to load */
     BPTR exec_cwd, exec_progdir; /* owned locks until RunCommand returns */
     struct _fcb *exec_files[3]; /* retained through native stdio restoration */
     char *exec_args;
