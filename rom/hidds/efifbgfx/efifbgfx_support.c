@@ -39,10 +39,20 @@ BOOL efifbBootArgument(const char *name)
     struct List *args = BootLoaderBase ? (struct List *)GetBootInfo(BL_Args) : NULL;
     struct Node *node;
 
+    /* Compared by hand: strcmp() would make this driver open stdc.library,
+     * which is not there yet when the boot display driver starts. */
     if (args)
         ForeachNode(args, node)
-            if (node->ln_Name && !strcmp(node->ln_Name, name))
+        {
+            const char *have = node->ln_Name, *want = name;
+
+            if (!have)
+                continue;
+            while (*have && *have == *want)
+                have++, want++;
+            if (*have == *want)
                 return TRUE;
+        }
     return FALSE;
 }
 
