@@ -791,6 +791,12 @@ static int relocate
     }
 #endif
 
+#if defined(__aarch64__)
+    /* The symbol of the last MOVZ/MOVK, 0 when there is none, and its address */
+    ULONG movw_symbol = 0;
+    IPTR  movw_address = 0;
+#endif
+
     for (i=0; i<numrel; i++)
     {
         struct relo *rel = (struct relo *)(relbase + i * entsize);
@@ -800,6 +806,24 @@ static int relocate
         ULONG shindex = 0;
 #if defined(__aarch64__)
         BOOL is_tls = FALSE;
+
+        /*
+         * Most relocations of a program are the four MOVZ/MOVK that load an
+         * address, and four in a row have the same symbol: a program of
+         * 225 MB has five million. The symbol has been checked already.
+         */
+        if (movw_symbol && ELF_R_SYM(rel->info) == movw_symbol &&
+            ELF_R_TYPE(rel->info) >= R_AARCH64_MOVW_UABS_G0 &&
+            ELF_R_TYPE(rel->info) <= R_AARCH64_MOVW_UABS_G3 &&
+            rel->offset < toreloc->size && toreloc->size - rel->offset >= 4)
+        {
+            ULONG group = (ELF_R_TYPE(rel->info) - R_AARCH64_MOVW_UABS_G0) / 2;
+
+            p = toreloc->addr + rel->offset;
+            *p = (*p & 0xffe0001fu) |
+                ((((movw_address + rel->addend) >> (16 * group)) & 0xffff) << 5);
+            continue;
+        }
 #endif
 
 #ifdef __arm__
@@ -945,6 +969,11 @@ static int relocate
                         tls->by_sym[ELF_R_SYM(rel->info)] = d;
                 }
                 s = (IPTR)d;
+            }
+            if (type >= R_AARCH64_MOVW_UABS_G0 && type <= R_AARCH64_MOVW_UABS_G3)
+            {
+                movw_symbol = ELF_R_SYM(rel->info);
+                movw_address = s;
             }
         }
 #endif
