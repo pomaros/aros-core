@@ -49,6 +49,8 @@ LIBSSH_PUBLIC_HEADERS := callbacks.h libssh.h ssh2.h legacy.h libsshpp.hpp \
 #    it advertises were refused as unsupported;
 #  - SYMLINK takes OpenSSH clients' argument order;
 #  - chown on a file system without owners is "unsupported", not "failure".
+# libssh-0.12.2-aros-sftp-names.diff: names are UTF-8 for the client and
+# ISO-8859-1 for DOS (libssh_names_aros.c).
 # libssh-0.12.2-aros-drbg-seed.diff, from libssh master (ac4b723c,
 # eecedd16): ssh_init() fails when the CTR-DRBG cannot be seeded, and the
 # random functions refuse an unseeded DRBG instead of crashing in it.
@@ -83,6 +85,7 @@ LIBSSH_PATCHES := libssh-0.12.2-aros-sftpserver.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-framing.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-mode.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-sftp-handles.diff:$(LIBSSH_ARCHBASE):-p1 \
+                  libssh-0.12.2-aros-sftp-names.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-drbg-seed.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-channel-buffer.diff:$(LIBSSH_ARCHBASE):-p1 \
                   libssh-0.12.2-aros-channel-window.diff:$(LIBSSH_ARCHBASE):-p1 \
@@ -146,7 +149,7 @@ USER_CPPFLAGS := -DMBEDTLS_CONFIG_FILE='"mbedtls_aros_config.h"' \
 # libssh_threads_aros.c replaces src/threads/mbedtls.c (see that file);
 # libssh_net_aros.c supplies if_nametoindex()
 LIBSSH_GLUE := libssh_threads_aros libssh_net_aros libssh_sftp_aros \
-    libssh_window_aros
+    libssh_window_aros libssh_names_aros
 LIBSSH_GLUE_OBJ := $(addsuffix .o,$(addprefix $(GENDIR)/$(CURDIR)/libssh/,$(LIBSSH_GLUE)))
 
 %rule_compile_multi mmake=linklibs-ssh-glue \

@@ -7,12 +7,14 @@
 */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <proto/dos.h>
 
+#include "libssh_names_aros.h"
 #include "libssh_sftp_aros.h"
 
 static BPTR lock_fd(int fd, int directory)
@@ -162,5 +164,44 @@ int aros_sftp_close(int fd, int restore_time)
         UnLock(lock);
     }
     errno = saved_errno;
+    return result;
+}
+
+/* The names in a request, as the DOS calls take them. data holds the second
+ * name of a request that has two, and file contents in a WRITE. */
+int aros_sftp_message_names(sftp_client_message msg)
+{
+    char *name;
+
+    if (msg->filename != NULL) {
+        name = aros_name_from_wire(msg->filename);
+        if (name == NULL)
+            return -1;
+        free(msg->filename);
+        msg->filename = name;
+    }
+    if (msg->data != NULL && (msg->type == SSH_FXP_RENAME ||
+        msg->type == SSH_FXP_SYMLINK || msg->type == SSH_FXP_EXTENDED)) {
+        char *wire = ssh_string_to_char(msg->data);
+        ssh_string data;
+
+        name = wire ? aros_name_from_wire(wire) : NULL;
+        data = name ? ssh_string_from_char(name) : NULL;
+        free(name);
+        ssh_string_free_char(wire);
+        if (data == NULL)
+            return -1;
+        ssh_string_free(msg->data);
+        msg->data = data;
+    }
+    return 0;
+}
+
+ssh_string aros_sftp_string_from_name(const char *name)
+{
+    char *wire = aros_name_to_wire(name);
+    ssh_string result = wire ? ssh_string_from_char(wire) : NULL;
+
+    free(wire);
     return result;
 }

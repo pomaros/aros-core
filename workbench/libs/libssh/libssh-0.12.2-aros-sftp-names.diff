@@ -1,0 +1,41 @@
+--- a/src/sftpserver.c
++++ b/src/sftpserver.c
+@@ -279,6 +279,11 @@
+             goto error;
+     }
+ 
++    if (aros_sftp_message_names(msg) < 0) {
++        ssh_set_error_oom(session);
++        goto error;
++    }
++
+     return msg;
+ 
+ error:
+@@ -495,7 +500,7 @@
+         return -1;
+     }
+ 
+-    file = ssh_string_from_char(name);
++    file = aros_sftp_string_from_name(name);
+     if (file == NULL) {
+         SSH_BUFFER_FREE(out);
+         return -1;
+@@ -610,7 +615,7 @@
+ {
+     ssh_string name = NULL;
+ 
+-    name = ssh_string_from_char(file);
++    name = aros_sftp_string_from_name(file);
+     if (name == NULL) {
+         return -1;
+     }
+@@ -629,7 +634,7 @@
+     }
+ 
+     SSH_STRING_FREE(name);
+-    name = ssh_string_from_char(longname);
++    name = aros_sftp_string_from_name(longname);
+     if (name == NULL) {
+         return -1;
+     }
