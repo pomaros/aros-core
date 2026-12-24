@@ -6,8 +6,8 @@
  * Desc: The code window's virtual allocator and its pool of physical pages
  *       (integration memo 2026-10-23-GROWABLE-CODE-ARENA, steps 2 to 4).
  *
- * A request reserves a run of window pages under the lock, then backs each
- * page outside it: taking a block from Exec and mapping take their own locks
+ * A request reserves a run of window pages under the lock, then backs the
+ * pages outside it, up to 64 at a time: taking a block from Exec and mapping take their own locks
  * and may call Exec, which a spinlock with interrupts masked must not wait
  * for. A run is live once all its pages are backed. A free ends its life
  * under the lock first, so that two frees of one run cannot both unmap it,
@@ -102,9 +102,11 @@ static void partial_remove(struct PoolBlock *block)
     block->partial_next = block->partial_previous = NULL;
 }
 
-/* A physical page for the window: from a block with a free page, else from
- * a new block given up by Exec. 0 when Exec has none to give. */
-static uint64_t pool_take(const struct AROSAppleCodeWindowOps *ops)
+/* Up to count physical pages for the window: from one block with free pages,
+ * else from a new block given up by Exec. Returns how many; 0 when Exec has
+ * none to give. */
+static uint32_t pool_take(const struct AROSAppleCodeWindowOps *ops,
+    uint64_t *pages, uint32_t count)
 {
     for (;;) {
         uint64_t saved = AROSAppleMemoryLockAcquire(&window_lock);
@@ -112,15 +114,20 @@ static uint64_t pool_take(const struct AROSAppleCodeWindowOps *ops)
         uint64_t physical, kept;
 
         if (block != NULL) {
-            uint32_t page = page_bitmap_next(block->used, 0, BLOCK_PAGES, 0);
+            uint32_t page = 0, taken = 0;
 
-            page_bitmap_set(block->used, page, 1);
-            if (block->used_count++ == 0)
+            if (block->used_count == 0)
                 --pool_empty_blocks;
+            while (taken < count && block->used_count < BLOCK_PAGES) {
+                page = page_bitmap_next(block->used, page, BLOCK_PAGES, 0);
+                page_bitmap_set(block->used, page, 1);
+                ++block->used_count;
+                pages[taken++] = block->physical + (uint64_t)page * AROS_APPLE_PAGE_SIZE;
+            }
             if (block->used_count == BLOCK_PAGES)
                 partial_remove(block);
             AROSAppleMemoryLockRelease(&window_lock, saved);
-            return block->physical + (uint64_t)page * AROS_APPLE_PAGE_SIZE;
+            return taken;
         }
         AROSAppleMemoryLockRelease(&window_lock, saved);
 
@@ -190,29 +197,54 @@ static void release(uint32_t first, uint32_t pages)
 static void unback(const struct AROSAppleCodeWindowOps *ops,
     uint32_t first, uint32_t pages)
 {
-    uint32_t index, backed = 0, executable_pages = 0;
-    uint64_t saved;
+    uint64_t saved, physical[AROS_APPLE_CODE_WINDOW_RUN];
+    uint32_t index = 0, backed = 0, executable_pages = 0;
 
-    for (index = 0; index < pages; ++index) {
-        int executable = 0;
-        uint64_t physical = ops->unmap(ops->context,
-            page_address(first + index), &executable);
+    while (index < pages) {
+        uint32_t count = pages - index < AROS_APPLE_CODE_WINDOW_RUN ?
+            pages - index : AROS_APPLE_CODE_WINDOW_RUN;
+        uint32_t page, found = 0;
 
-        if (physical != 0) {
-            pool_give(ops, physical);
-            ++backed;
-            executable_pages += executable != 0;
-        } else if (index + 1U < pages)
+        executable_pages += ops->unmap(ops->context,
+            page_address(first + index), physical, count);
+        for (page = 0; page < count; ++page)
+            if (physical[page] != 0) {
+                pool_give(ops, physical[page]);
+                ++found;
+            }
+        backed += found;
+        index += count;
+        if (found == 0 && index < pages)
             /* A reservation is mostly holes: gigabytes, with a few pages.
-             * Go on with the page before the next one that has a mapping. */
+             * Go on with the next page that has a mapping. */
             index = (uint32_t)((ops->next_backed(ops->context,
-                page_address(first + index + 1U), page_address(first + pages)) -
-                page_address(first)) / AROS_APPLE_PAGE_SIZE) - 1U;
+                page_address(first + index), page_address(first + pages)) -
+                page_address(first)) / AROS_APPLE_PAGE_SIZE);
     }
     saved = AROSAppleMemoryLockAcquire(&window_lock);
     window_stats.pages_in_use -= backed;
     window_stats.exec_retired += executable_pages;
     AROSAppleMemoryLockRelease(&window_lock, saved);
+}
+
+/* Back pages that have no mapping, from first on, with cleared memory: how
+ * many, at most one run; 0 when there is no memory or no table, or when
+ * another task has just mapped the first one. */
+static uint32_t back(const struct AROSAppleCodeWindowOps *ops,
+    uint32_t first, uint32_t pages)
+{
+    uint64_t physical[AROS_APPLE_CODE_WINDOW_RUN];
+    uint32_t taken = pool_take(ops, physical, pages < AROS_APPLE_CODE_WINDOW_RUN ?
+        pages : AROS_APPLE_CODE_WINDOW_RUN);
+    uint32_t mapped = taken != 0 ?
+        ops->map(ops->context, page_address(first), physical, taken) : 0;
+
+    while (taken > mapped)
+        pool_give(ops, physical[--taken]);
+    /* A page leaves another task's hands: never show its contents */
+    if (mapped != 0)
+        ops->clear(ops->context, page_address(first), mapped);
+    return mapped;
 }
 
 /* With the lock held: reserve a free run, at requested when given */
@@ -236,7 +268,7 @@ static int reserve_run(void *requested, uint32_t pages, uint32_t *first)
 void *AROSAppleCodeWindowAllocate(const struct AROSAppleCodeWindowOps *ops,
     void *requested, uintptr_t length)
 {
-    uint32_t pages, first = 0, index;
+    uint32_t pages, first = 0, index, count;
     uint64_t saved;
     int found;
 
@@ -256,13 +288,9 @@ void *AROSAppleCodeWindowAllocate(const struct AROSAppleCodeWindowOps *ops,
     if (!found)
         return NULL;
 
-    for (index = 0; index < pages; ++index) {
-        uint64_t physical = pool_take(ops);
-
-        if (physical == 0 ||
-            !ops->map(ops->context, page_address(first + index), physical)) {
-            if (physical != 0)
-                pool_give(ops, physical);
+    for (index = 0; index < pages; index += count) {
+        count = back(ops, first + index, pages - index);
+        if (count == 0) {
             saved = AROSAppleMemoryLockAcquire(&window_lock);
             window_stats.pages_in_use += index;
             AROSAppleMemoryLockRelease(&window_lock, saved);
@@ -270,8 +298,6 @@ void *AROSAppleCodeWindowAllocate(const struct AROSAppleCodeWindowOps *ops,
             release(first, pages);
             return NULL;
         }
-        /* A page leaves another task's hands: never show its contents */
-        ops->clear(ops->context, page_address(first + index));
     }
     saved = AROSAppleMemoryLockAcquire(&window_lock);
     page_bitmap_fill(window_live, first, first + pages, 1);
@@ -371,8 +397,8 @@ static int all_lazy(uint32_t first, uint32_t pages)
 int AROSAppleCodeWindowCommit(const struct AROSAppleCodeWindowOps *ops,
     void *address, uintptr_t length)
 {
-    uint32_t first, pages, index, added = 0;
-    uint64_t saved;
+    uint32_t first, pages, index, count, page = 0, added = 0;
+    uint64_t saved, physical[AROS_APPLE_CODE_WINDOW_RUN];
     int lazy;
 
     if (ops == NULL || !range_of(address, length, &first, &pages))
@@ -382,30 +408,37 @@ int AROSAppleCodeWindowCommit(const struct AROSAppleCodeWindowOps *ops,
     AROSAppleMemoryLockRelease(&window_lock, saved);
     if (!lazy)
         return -1;
-    for (index = 0; index < pages; ++index) {
-        uintptr_t page = page_address(first + index);
-        uint64_t physical;
+    for (index = 0; index < pages; index += count) {
+        count = pages - index < AROS_APPLE_CODE_WINDOW_RUN ?
+            pages - index : AROS_APPLE_CODE_WINDOW_RUN;
+        ops->physical(ops->context, page_address(first + index), physical, count);
+        for (page = 0; page < count; ) {
+            uint32_t hole = page, done;
 
-        if (ops->physical(ops->context, page) != 0)
-            continue;
-        physical = pool_take(ops);
-        if (physical == 0)
-            break;
-        if (!ops->map(ops->context, page, physical)) {
-            pool_give(ops, physical);
-            /* Another task committed it meanwhile; else out of tables */
-            if (ops->physical(ops->context, page) != 0)
+            while (hole < count && physical[hole] == 0)
+                ++hole;
+            if (hole == page) {
+                ++page;
                 continue;
-            break;
+            }
+            done = back(ops, first + index + page, hole - page);
+            added += done;
+            page += done;
+            if (done == 0) {
+                /* Another task committed it meanwhile; else out of memory */
+                ops->physical(ops->context, page_address(first + index + page),
+                    &physical[page], 1);
+                if (physical[page] == 0)
+                    break;
+            }
         }
-        /* A page leaves another task's hands: never show its contents */
-        ops->clear(ops->context, page);
-        ++added;
+        if (page < count)
+            break;
     }
     saved = AROSAppleMemoryLockAcquire(&window_lock);
     window_stats.pages_in_use += added;
     AROSAppleMemoryLockRelease(&window_lock, saved);
-    return index == pages;
+    return index >= pages;
 }
 
 int AROSAppleCodeWindowDecommit(const struct AROSAppleCodeWindowOps *ops,
@@ -426,10 +459,25 @@ int AROSAppleCodeWindowDecommit(const struct AROSAppleCodeWindowOps *ops,
     return 1;
 }
 
+static void unmap_foreign(const struct AROSAppleCodeWindowOps *ops,
+    uint32_t first, uint32_t pages)
+{
+    uint64_t physical[AROS_APPLE_CODE_WINDOW_RUN];
+
+    while (pages != 0) {
+        uint32_t count = pages < AROS_APPLE_CODE_WINDOW_RUN ?
+            pages : AROS_APPLE_CODE_WINDOW_RUN;
+
+        (void)ops->unmap(ops->context, page_address(first), physical, count);
+        first += count;
+        pages -= count;
+    }
+}
+
 void *AROSAppleCodeWindowMapForeign(const struct AROSAppleCodeWindowOps *ops,
     const uintptr_t *physical, uint32_t pages)
 {
-    uint32_t first = 0, index;
+    uint32_t first = 0, index, count;
     uint64_t saved;
     int found;
 
@@ -447,17 +495,25 @@ void *AROSAppleCodeWindowMapForeign(const struct AROSAppleCodeWindowOps *ops,
     AROSAppleMemoryLockRelease(&window_lock, saved);
     if (!found)
         return NULL;
-    for (index = 0; index < pages; ++index)
-        if (!ops->map(ops->context, page_address(first + index), physical[index]))
+    for (index = 0; index < pages; index += count) {
+        uint64_t run[AROS_APPLE_CODE_WINDOW_RUN];
+        uint32_t page, done;
+
+        count = pages - index < AROS_APPLE_CODE_WINDOW_RUN ?
+            pages - index : AROS_APPLE_CODE_WINDOW_RUN;
+        for (page = 0; page < count; ++page)
+            run[page] = physical[index + page];
+        done = ops->map(ops->context, page_address(first + index), run, count);
+        if (done != count) {
+            index += done;
             break;
+        }
+    }
     if (index == pages)
         return (void *)page_address(first);
 
     /* Out of tables: take the run back without touching its owner's pages */
-    while (index-- > 0) {
-        int executable = 0;
-        (void)ops->unmap(ops->context, page_address(first + index), &executable);
-    }
+    unmap_foreign(ops, first, index);
     saved = AROSAppleMemoryLockAcquire(&window_lock);
     page_bitmap_fill(window_foreign, first, first + pages, 0);
     page_bitmap_set(window_foreign_end, first + pages - 1U, 0);
@@ -469,7 +525,7 @@ void *AROSAppleCodeWindowMapForeign(const struct AROSAppleCodeWindowOps *ops,
 int AROSAppleCodeWindowUnmapForeign(const struct AROSAppleCodeWindowOps *ops,
     void *address, uint32_t pages)
 {
-    uint32_t first, count, index;
+    uint32_t first, count;
     uint64_t saved;
     int whole;
 
@@ -491,10 +547,7 @@ int AROSAppleCodeWindowUnmapForeign(const struct AROSAppleCodeWindowOps *ops,
     AROSAppleMemoryLockRelease(&window_lock, saved);
     if (!whole)
         return 0;
-    for (index = 0; index < pages; ++index) {
-        int executable = 0;
-        (void)ops->unmap(ops->context, page_address(first + index), &executable);
-    }
+    unmap_foreign(ops, first, pages);
     release(first, pages);
     return 1;
 }

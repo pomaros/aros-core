@@ -77,6 +77,21 @@ static int map(void *c, uintptr_t va, uint64_t physical)
     if (maps >= map_fail_after) return 0;
     maps++; mapped[w] = physical; page_mapped[p] = 1; cleared[p] = 0; return 1;
 }
+/* Another task commits this window page just before we map it */
+static uint64_t race_page = ~0UL, race_physical;
+static unsigned long map_calls;
+static uint32_t map_run(void *c, uintptr_t va, const uint64_t *p, uint32_t count)
+{
+    uint32_t i;
+    map_calls++;
+    assert(count && count <= AROS_APPLE_CODE_WINDOW_RUN);
+    for (i = 0; i < count; i++) {
+        uint64_t w = (va - AROS_APPLE_CODE_WINDOW_BASE) / PG + i;
+        if (w == race_page) { mapped[w] = race_physical; race_page = ~0UL; }
+        if (mapped[w] || !map(c, va + i * PG, p[i])) break;
+    }
+    return i;
+}
 static unsigned long unmap_calls;
 static uint64_t unmap(void *c, uintptr_t va, int *executable)
 {
@@ -87,6 +102,14 @@ static uint64_t unmap(void *c, uintptr_t va, int *executable)
     executable_page[w] = 0;
     if (p && p < FOREIGN_BASE) page_mapped[page_index(p)] = 0;
     mapped[w] = 0; return p;
+}
+static uint32_t unmap_run(void *c, uintptr_t va, uint64_t *p, uint32_t count)
+{
+    uint32_t i, executable = 0;
+    assert(count && count <= AROS_APPLE_CODE_WINDOW_RUN);
+    unmap_calls -= count - 1;
+    for (i = 0; i < count; i++) { int one; p[i] = unmap(c, va + i * PG, &one); executable += one; }
+    return executable;
 }
 /* As the kernel's: steps over a hole, may stop early at an unmapped page */
 static unsigned long next_calls;
@@ -106,12 +129,14 @@ static void clear(void *c, uintptr_t va)
     assert(mapped[w] != 0);
     cleared[page_index(mapped[w])] = 1;
 }
-static uint64_t physical(void *c, uintptr_t va)
+static void clear_run(void *c, uintptr_t va, uint32_t count) { while (count--) clear(c, va + count * PG); }
+static void physical(void *c, uintptr_t va, uint64_t *p, uint32_t count)
 {
     (void)c;
-    return mapped[(va - AROS_APPLE_CODE_WINDOW_BASE) / PG];
+    assert(count && count <= AROS_APPLE_CODE_WINDOW_RUN);
+    while (count--) p[count] = mapped[(va - AROS_APPLE_CODE_WINDOW_BASE) / PG + count];
 }
-static const struct AROSAppleCodeWindowOps ops = { NULL, take_block, give_block, allocate, release, map, unmap, next_backed, clear, physical };
+static const struct AROSAppleCodeWindowOps ops = { NULL, take_block, give_block, allocate, release, map_run, unmap_run, next_backed, clear_run, physical };
 
 static unsigned long lent_count(void) { unsigned long i, n = 0; for (i = 0; i < PAGES; i++) n += page_mapped[i]; return n; }
 static uint64_t in_use(void) { struct AROSAppleCodeWindowStats s; AROSAppleCodeWindowGetStats(&s); return s.pages_in_use; }
@@ -159,6 +184,37 @@ static void sparse_reservation(void)
     assert(in_use() == use && unmap_calls + next_calls <= 3 * (size / BLOCK));
     assert(AROSAppleCodeWindowReserve(&ops, r, size) == r);
     assert(AROSAppleCodeWindowFree(&ops, r, size));
+}
+
+/* Work is done in runs, and a commit beside another task's keeps the other's
+   page, gives its own back, and backs all the rest */
+static void runs(void)
+{
+    uint64_t use = in_use(), w, other;
+    unsigned long lent = lent_count(), i, at;
+    char *a, *r;
+
+    map_calls = 0;
+    a = AROSAppleCodeWindowAllocate(&ops, NULL, 5000 * PG);
+    assert(a && map_calls < 5000 / 32); backed(a, 5000 * PG);
+    unmap_calls = 0;
+    assert(AROSAppleCodeWindowFree(&ops, a, 5000 * PG) && unmap_calls <= 5000 / 64 + 1);
+    assert(in_use() == use && lent_count() == lent);
+    for (at = 0; at < 200; at += 7) {
+        if (at >= 90 && at < 93) continue;      /* committed already */
+        r = AROSAppleCodeWindowReserve(&ops, NULL, 200 * PG);
+        w = ((uintptr_t)r - AROS_APPLE_CODE_WINDOW_BASE) / PG;
+        assert(AROSAppleCodeWindowCommit(&ops, r + 90 * PG, 3 * PG) == 1);
+        a = AROSAppleCodeWindowAllocate(&ops, NULL, PG);     /* the other task's page */
+        other = mapped[((uintptr_t)a - AROS_APPLE_CODE_WINDOW_BASE) / PG];
+        race_page = w + at; race_physical = other;
+        assert(AROSAppleCodeWindowCommit(&ops, r, 200 * PG) == 1 && race_page == ~0UL);
+        assert(in_use() == use + 200 && lent_count() == lent + 200);
+        for (i = 0; i < 200; i++) assert(mapped[w + i] && (mapped[w + i] == other) == (i == at));
+        mapped[w + at] = 0;
+        assert(AROSAppleCodeWindowFree(&ops, r, 200 * PG) && AROSAppleCodeWindowFree(&ops, a, PG));
+        assert(in_use() == use && lent_count() == lent);
+    }
 }
 
 int main(void)
@@ -358,6 +414,7 @@ int main(void)
     }
     bitmap_ranges();
     sparse_reservation();
+    runs();
     printf("CODEWINDOW: PASS (%lu blocks taken from Exec, %lu given back, %lu kept)\n",
         blocks_taken, blocks_given, (unsigned long)blocks_held());
     return 0;

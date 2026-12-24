@@ -22,6 +22,9 @@
 #define AROS_APPLE_CODE_WINDOW_BASE  UINT64_C(0x0000400000000000)
 #define AROS_APPLE_CODE_WINDOW_BYTES (UINT64_C(64) << 30)
 #define AROS_APPLE_CODE_WINDOW_BLOCK (UINT64_C(2) << 20)
+/* The most pages in one call of the operations below: what a lock with
+ * interrupts masked is held for. */
+#define AROS_APPLE_CODE_WINDOW_RUN 64U
 
 /* Where the window's physical memory comes from and how it is mapped. */
 struct AROSAppleCodeWindowOps {
@@ -34,19 +37,23 @@ struct AROSAppleCodeWindowOps {
     /* Memory for the pool's bookkeeping (task context, never under a lock) */
     void *(*allocate)(void *context, uint32_t size);
     void (*release)(void *context, void *memory, uint32_t size);
-    /* Map physical read-write, not executable, at an address with no
-     * mapping. Returns 0 when a table cannot be allocated. */
-    int (*map)(void *context, uintptr_t address, uint64_t physical);
-    /* Remove the mapping and return its physical page (0 when none);
-     * *executable tells whether the page could still be executed. */
-    uint64_t (*unmap)(void *context, uintptr_t address, int *executable);
+    /* Map count physical pages read-write, not executable, at addresses with
+     * no mapping. Returns how many are mapped, from the first on: fewer when
+     * an address has a mapping or a table cannot be allocated. */
+    uint32_t (*map)(void *context, uintptr_t address, const uint64_t *physical,
+        uint32_t count);
+    /* Remove count mappings; physical[] receives their pages (0 when none).
+     * Returns how many of them could still be executed. */
+    uint32_t (*unmap)(void *context, uintptr_t address, uint64_t *physical,
+        uint32_t count);
     /* The first page of [address, end) that may have a mapping, end when
      * none has. It may return early, at a page that has none. */
     uintptr_t (*next_backed)(void *context, uintptr_t address, uintptr_t end);
-    /* Clear a page through its window address. */
-    void (*clear)(void *context, uintptr_t address);
-    /* The physical page mapped at a window address, 0 when none. */
-    uint64_t (*physical)(void *context, uintptr_t address);
+    /* Clear pages through their window addresses. */
+    void (*clear)(void *context, uintptr_t address, uint32_t count);
+    /* The physical pages mapped at window addresses, 0 when none. */
+    void (*physical)(void *context, uintptr_t address, uint64_t *physical,
+        uint32_t count);
 };
 
 struct AROSAppleCodeWindowStats {

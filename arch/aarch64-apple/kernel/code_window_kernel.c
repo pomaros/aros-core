@@ -49,7 +49,9 @@ struct WindowOperation {
     uint64_t physical;
     uint64_t *tables[3];
     uint32_t used;
+    uint32_t count;
     uint64_t found;
+    uint64_t pages[AROS_APPLE_CODE_WINDOW_RUN];
 };
 
 static struct WindowOperation window_operation;
@@ -104,43 +106,77 @@ static uint64_t *leaf(int create, int *needs)
     return table != NULL ? &table[(address >> 12) & 0x1ffU] : NULL;
 }
 
-static uintptr_t map_one(void)
+/* How many of the pages from window_operation.address on have their leaf in
+ * the same table */
+static uint32_t in_table(void)
+{
+    uint32_t left = WINDOW_ENTRIES -
+        (uint32_t)((window_operation.address >> 12) & 0x1ffU);
+
+    return window_operation.count < left ? window_operation.count : left;
+}
+
+static void clean_slots(const uint64_t *slot, uint32_t count)
+{
+    uintptr_t line = (uintptr_t)slot & ~(uintptr_t)63U;
+
+    for (; line < (uintptr_t)(slot + count); line += 64U)
+        clean_line((const void *)line);
+}
+
+/* The pages of one leaf table; found says how many are mapped */
+static uintptr_t map_run(void)
 {
     int needs = 0;
     uint64_t *slot = leaf(1, &needs);
+    uint32_t count = in_table(), index;
 
+    window_operation.found = 0;
     if (slot == NULL)
         return needs ? WINDOW_NEEDS_TABLES : 0;
-    if (*slot != 0)
-        return 0;
-    *slot = (window_operation.physical & WINDOW_ADDRESS_MASK) |
-        WINDOW_LEAF_ATTRIBUTES | WINDOW_PAGE;
-    clean_line(slot);
+    for (index = 0; index < count && slot[index] == 0; ++index)
+        slot[index] = (window_operation.pages[index] & WINDOW_ADDRESS_MASK) |
+            WINDOW_LEAF_ATTRIBUTES | WINDOW_PAGE;
+    if (index != 0)
+        clean_slots(slot, index);
     __asm__ volatile("dsb ish; isb" ::: "memory");
+    window_operation.found = index;
     return 1;
 }
 
 /* A page that is mapped, or guarded by KrnSetProtection (invalid but
- * still holding its output address), gives its physical page back. */
-static uintptr_t unmap_one(void)
+ * still holding its output address), gives its physical page back. The pages
+ * of one leaf table; physical counts those that were valid and executable at
+ * either level. */
+static uintptr_t unmap_run(void)
 {
     int needs = 0;
     uint64_t *slot = leaf(0, &needs);
+    uint32_t count = in_table(), index;
+    uint64_t address = (uint64_t)window_operation.address >> 12;
 
+    window_operation.count = count;
     window_operation.found = 0;
-    if (slot == NULL || *slot == 0)
+    window_operation.physical = 0;
+    for (index = 0; index < count; ++index) {
+        uint64_t value = slot != NULL ? slot[index] : 0;
+
+        window_operation.pages[index] = value & WINDOW_ADDRESS_MASK;
+        if (value == 0)
+            continue;
+        ++window_operation.found;
+        window_operation.physical += (value & 1U) != 0 &&
+            (value & (WINDOW_PXN | WINDOW_UXN)) != (WINDOW_PXN | WINDOW_UXN);
+        slot[index] = 0;
+    }
+    if (window_operation.found == 0)
         return 1;
-    window_operation.found = *slot & WINDOW_ADDRESS_MASK;
-    /* Valid and executable at either level */
-    window_operation.physical = (*slot & 1U) != 0 &&
-        (*slot & (WINDOW_PXN | WINDOW_UXN)) != (WINDOW_PXN | WINDOW_UXN);
-    *slot = 0;
-    clean_line(slot);
-    __asm__ volatile(
-        "dsb ishst\n"
-        "tlbi vaae1is, %0\n"
-        "dsb ish\n"
-        "isb" :: "r"((uint64_t)window_operation.address >> 12) : "memory");
+    clean_slots(slot, count);
+    __asm__ volatile("dsb ishst" ::: "memory");
+    for (index = 0; index < count; ++index)
+        if (window_operation.pages[index] != 0)
+            __asm__ volatile("tlbi vaae1is, %0" :: "r"(address + index) : "memory");
+    __asm__ volatile("dsb ish; isb" ::: "memory");
     return 1;
 }
 
@@ -180,13 +216,16 @@ static uintptr_t next_backed_one(void)
     return address < end ? address : end;
 }
 
-static uintptr_t translate_one(void)
+static uintptr_t translate_run(void)
 {
     int needs = 0;
     uint64_t *slot = leaf(0, &needs);
+    uint32_t count = in_table(), index;
 
-    window_operation.found = slot != NULL && *slot != 0 ?
-        (*slot & WINDOW_ADDRESS_MASK) : 0;
+    window_operation.count = count;
+    for (index = 0; index < count; ++index)
+        window_operation.pages[index] = slot != NULL ?
+            slot[index] & WINDOW_ADDRESS_MASK : 0;
     return 1;
 }
 
@@ -294,13 +333,13 @@ static void release_record(void *context, void *memory, uint32_t size)
     FreeMem(memory, size);
 }
 
-static int map_page(void *context, uintptr_t address, uint64_t physical)
+/* Up to the end of a leaf table: how many pages are mapped */
+static uint32_t map_part(uintptr_t address, const uint64_t *physical, uint32_t count)
 {
     uint64_t *tables[3] = { NULL, NULL, NULL };
     uintptr_t done = 0;
-    uint32_t attempt, index, used = 0;
+    uint32_t attempt, index, used = 0, mapped = 0;
 
-    (void)context;
     /* As KrnMapGlobal: walk without spares first; allocate them outside the
      * lock only when a table is missing, then walk again. */
     for (attempt = 0; attempt < 2U; ++attempt) {
@@ -317,12 +356,16 @@ static int map_page(void *context, uintptr_t address, uint64_t physical)
         }
         saved = AROSApplePageMapAcquire();
         window_operation.address = address;
-        window_operation.physical = physical;
+        window_operation.count = count;
+        for (index = 0; index < count; ++index)
+            window_operation.pages[index] = physical[index];
         for (index = 0; index < 3U; ++index)
             window_operation.tables[index] = tables[index];
         window_operation.used = 0;
-        done = AROSAppleRuntimeSupervisor(map_one);
+        done = AROSAppleRuntimeSupervisor(map_run);
         used = window_operation.used;
+        if (done == 1)
+            mapped = (uint32_t)window_operation.found;
         for (index = 0; index < 3U; ++index)
             window_operation.tables[index] = NULL;
         AROSAppleMemoryLockRelease(&AROSApplePageMapLock, saved);
@@ -332,22 +375,48 @@ static int map_page(void *context, uintptr_t address, uint64_t physical)
     for (index = used; index < 3U; ++index)
         if (tables[index] != NULL)
             AROSApplePageFreeRaw(tables[index], AROS_APPLE_PAGE_SIZE);
-    return done == 1;
+    return mapped;
 }
 
-static uint64_t unmap_page(void *context, uintptr_t address, int *executable)
+static uint32_t map_pages(void *context, uintptr_t address,
+    const uint64_t *physical, uint32_t count)
 {
-    uint64_t saved = AROSApplePageMapAcquire();
-    uint64_t physical;
+    uint32_t mapped = 0;
 
     (void)context;
-    window_operation.address = address;
-    window_operation.physical = 0;
-    (void)AROSAppleRuntimeSupervisor(unmap_one);
-    physical = window_operation.found;
-    *executable = physical != 0 && window_operation.physical != 0;
-    AROSAppleMemoryLockRelease(&AROSApplePageMapLock, saved);
-    return physical;
+    while (mapped < count) {
+        uintptr_t start = address + (uintptr_t)mapped * AROS_APPLE_PAGE_SIZE;
+        uint32_t left = WINDOW_ENTRIES - (uint32_t)((start >> 12) & 0x1ffU);
+        uint32_t part = count - mapped < left ? count - mapped : left;
+        uint32_t done = map_part(start, physical + mapped, part);
+
+        mapped += done;
+        if (done != part)
+            break;
+    }
+    return mapped;
+}
+
+static uint32_t unmap_pages(void *context, uintptr_t address,
+    uint64_t *physical, uint32_t count)
+{
+    uint32_t executable = 0, index, part;
+
+    (void)context;
+    for (; count != 0; count -= part, physical += part,
+            address += (uintptr_t)part * AROS_APPLE_PAGE_SIZE) {
+        uint64_t saved = AROSApplePageMapAcquire();
+
+        window_operation.address = address;
+        window_operation.count = count;
+        (void)AROSAppleRuntimeSupervisor(unmap_run);
+        part = window_operation.count;
+        for (index = 0; index < part; ++index)
+            physical[index] = window_operation.pages[index];
+        executable += (uint32_t)window_operation.physical;
+        AROSAppleMemoryLockRelease(&AROSApplePageMapLock, saved);
+    }
+    return executable;
 }
 
 static uintptr_t next_backed(void *context, uintptr_t address, uintptr_t end)
@@ -363,25 +432,46 @@ static uintptr_t next_backed(void *context, uintptr_t address, uintptr_t end)
     return found;
 }
 
-static void clear_page(void *context, uintptr_t address)
+static void clear_pages(void *context, uintptr_t address, uint32_t count)
 {
-    volatile uint64_t *word = (volatile uint64_t *)address;
-    uint32_t index;
+    uintptr_t end = address + (uintptr_t)count * AROS_APPLE_PAGE_SIZE;
+    uint64_t zero;
 
     (void)context;
-    for (index = 0; index < AROS_APPLE_PAGE_SIZE / sizeof(*word); ++index)
-        word[index] = 0;
+    /* DC ZVA where this exception level may use it, its block no larger than
+     * a page; volatile words otherwise, never a call of the C library. */
+    __asm__ volatile("mrs %0, dczid_el0" : "=r"(zero));
+    if ((zero & 16U) == 0 && (UINT64_C(4) << (zero & 15U)) <= AROS_APPLE_PAGE_SIZE) {
+        for (; address < end; address += UINT64_C(4) << (zero & 15U))
+            __asm__ volatile("dc zva, %0" :: "r"(address) : "memory");
+    } else
+        for (; address < end; address += sizeof(uint64_t))
+            *(volatile uint64_t *)address = 0;
 }
 
-static uint64_t physical_page(void *context, uintptr_t address)
+static void physical_pages(void *context, uintptr_t address,
+    uint64_t *physical, uint32_t count)
 {
+    uint32_t index, part;
+
     (void)context;
-    return AROSAppleCodeWindowPhysical((const void *)address);
+    for (; count != 0; count -= part, physical += part,
+            address += (uintptr_t)part * AROS_APPLE_PAGE_SIZE) {
+        uint64_t saved = AROSApplePageMapAcquire();
+
+        window_operation.address = address;
+        window_operation.count = count;
+        (void)AROSAppleRuntimeSupervisor(translate_run);
+        part = window_operation.count;
+        for (index = 0; index < part; ++index)
+            physical[index] = window_operation.pages[index];
+        AROSAppleMemoryLockRelease(&AROSApplePageMapLock, saved);
+    }
 }
 
 const struct AROSAppleCodeWindowOps AROSAppleCodeWindowKernelOps = {
     NULL, take_block, give_block, allocate_record, release_record,
-    map_page, unmap_page, next_backed, clear_page, physical_page
+    map_pages, unmap_pages, next_backed, clear_pages, physical_pages
 };
 
 void AROSAppleCodeMemoryGetStats(struct AROSApplePageAllocatorStats *stats)
@@ -400,15 +490,12 @@ void AROSAppleCodeMemoryGetStats(struct AROSApplePageAllocatorStats *stats)
 
 uint64_t AROSAppleCodeWindowPhysical(const void *address)
 {
-    uint64_t saved, physical;
+    uint64_t physical;
 
     if (!AROSAppleCodeWindowContains(address, 1))
         return 0;
-    saved = AROSApplePageMapAcquire();
-    window_operation.address = (uintptr_t)address & ~(uintptr_t)(AROS_APPLE_PAGE_SIZE - 1U);
-    (void)AROSAppleRuntimeSupervisor(translate_one);
-    physical = window_operation.found;
-    AROSAppleMemoryLockRelease(&AROSApplePageMapLock, saved);
+    physical_pages(NULL, (uintptr_t)address & ~(uintptr_t)(AROS_APPLE_PAGE_SIZE - 1U),
+        &physical, 1);
     return physical != 0 ?
         physical | ((uintptr_t)address & (AROS_APPLE_PAGE_SIZE - 1U)) : 0;
 }
