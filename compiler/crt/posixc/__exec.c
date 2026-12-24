@@ -847,6 +847,21 @@ static APTR __exec_prepare_regular(char * filename2, char *const argv[], char *c
     }
     strcpy(PosixCBase->exec_taskname, filename2_dos);
 
+    /* PROGDIR: is the directory of the program that runs, as when a Shell
+       starts it, not the one of the program that calls exec. */
+    BPTR file = Lock((CONST_STRPTR)filename2_dos, SHARED_LOCK);
+    if (file)
+    {
+        BPTR home = ParentDir(file);
+
+        if (home)
+        {
+            UnLock(PosixCBase->exec_progdir);
+            PosixCBase->exec_progdir = home;
+        }
+        UnLock(file);
+    }
+
     /* Load file to execute, or leave it to __exec_load() */
     if (later)
         PosixCBase->exec_program = open_loadable(PosixCBase->exec_taskname);
