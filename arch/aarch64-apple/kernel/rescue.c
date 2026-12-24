@@ -247,6 +247,7 @@ void AROSAppleKernelRescueReport(void)
 static uintptr_t rescue_stop(void)
 {
     AROSAppleKernelRescueReport();
+    AROSAppleKernelBootDiagHalt(UINT64_C(0xb0070003));
     AROSAppleKernelRescueHalt();
     return 0;
 }

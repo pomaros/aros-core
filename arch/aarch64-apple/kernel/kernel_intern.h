@@ -36,6 +36,9 @@ int AROSAppleKernelIdentity(uint32_t id, intptr_t *value);
 void AROSAppleKernelScreenLogPut(int chr);
 void AROSAppleKernelScreenLogStop(void);
 void AROSAppleKernelScreenLogResume(void);
+/* The diagnostic screen of a quiet boot that stops before its desktop. */
+void AROSAppleKernelBootDiagHalt(uint64_t code);
+void AROSAppleKernelBootDiagTick(void);
 void AROSAppleKernelDebugDefer(void);
 void AROSAppleKernelDebugWriteThrough(void);
 void AROSAppleKernelDebugDrain(void);

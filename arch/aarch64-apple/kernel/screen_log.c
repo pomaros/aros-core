@@ -15,113 +15,20 @@
 #include <aros/apple/startup.h>
 #include <stdint.h>
 
-#include "kernel_intern.h"
+#include <aros/apple/klog.h>
 
-#define GLYPH_W 5U
-#define GLYPH_H 7U
+#include "kernel_intern.h"
+#include "boot_font.h"
+#include "boot_stage_row.h"
+#include "boot_diag.h"
+
+extern intptr_t AROSAppleKernelLogRecord(void);
+
 #define SCALE 2U
 #define ADVANCE_X ((GLYPH_W + 1U) * SCALE)
 #define ADVANCE_Y ((GLYPH_H + 2U) * SCALE)
 #define MARGIN 8U
 
-/* Printable ASCII 0x20..0x7e, bit 4 the leftmost pixel of each row. */
-static const uint8_t font[95][GLYPH_H] = {
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /* space */
-    {0x04,0x04,0x04,0x04,0x00,0x00,0x04}, /* ! */
-    {0x0a,0x0a,0x0a,0x00,0x00,0x00,0x00}, /* " */
-    {0x0a,0x0a,0x1f,0x0a,0x1f,0x0a,0x0a}, /* # */
-    {0x04,0x0f,0x14,0x0e,0x05,0x1e,0x04}, /* $ */
-    {0x18,0x19,0x02,0x04,0x08,0x13,0x03}, /* % */
-    {0x0c,0x12,0x14,0x08,0x15,0x12,0x0d}, /* & */
-    {0x0c,0x04,0x08,0x00,0x00,0x00,0x00}, /* ' */
-    {0x02,0x04,0x08,0x08,0x08,0x04,0x02}, /* ( */
-    {0x08,0x04,0x02,0x02,0x02,0x04,0x08}, /* ) */
-    {0x00,0x04,0x15,0x0e,0x15,0x04,0x00}, /* * */
-    {0x00,0x04,0x04,0x1f,0x04,0x04,0x00}, /* + */
-    {0x00,0x00,0x00,0x00,0x0c,0x04,0x08}, /* , */
-    {0x00,0x00,0x00,0x1f,0x00,0x00,0x00}, /* - */
-    {0x00,0x00,0x00,0x00,0x00,0x0c,0x0c}, /* . */
-    {0x00,0x01,0x02,0x04,0x08,0x10,0x00}, /* / */
-    {0x0e,0x11,0x13,0x15,0x19,0x11,0x0e}, /* 0 */
-    {0x04,0x0c,0x04,0x04,0x04,0x04,0x0e}, /* 1 */
-    {0x0e,0x11,0x01,0x02,0x04,0x08,0x1f}, /* 2 */
-    {0x1f,0x02,0x04,0x02,0x01,0x11,0x0e}, /* 3 */
-    {0x02,0x06,0x0a,0x12,0x1f,0x02,0x02}, /* 4 */
-    {0x1f,0x10,0x1e,0x01,0x01,0x11,0x0e}, /* 5 */
-    {0x06,0x08,0x10,0x1e,0x11,0x11,0x0e}, /* 6 */
-    {0x1f,0x01,0x02,0x04,0x08,0x08,0x08}, /* 7 */
-    {0x0e,0x11,0x11,0x0e,0x11,0x11,0x0e}, /* 8 */
-    {0x0e,0x11,0x11,0x0f,0x01,0x02,0x0c}, /* 9 */
-    {0x00,0x0c,0x0c,0x00,0x0c,0x0c,0x00}, /* : */
-    {0x00,0x0c,0x0c,0x00,0x0c,0x04,0x08}, /* ; */
-    {0x02,0x04,0x08,0x10,0x08,0x04,0x02}, /* < */
-    {0x00,0x00,0x1f,0x00,0x1f,0x00,0x00}, /* = */
-    {0x08,0x04,0x02,0x01,0x02,0x04,0x08}, /* > */
-    {0x0e,0x11,0x01,0x02,0x04,0x00,0x04}, /* ? */
-    {0x0e,0x11,0x01,0x0d,0x15,0x15,0x0e}, /* @ */
-    {0x0e,0x11,0x11,0x1f,0x11,0x11,0x11}, /* A */
-    {0x1e,0x11,0x11,0x1e,0x11,0x11,0x1e}, /* B */
-    {0x0e,0x11,0x10,0x10,0x10,0x11,0x0e}, /* C */
-    {0x1c,0x12,0x11,0x11,0x11,0x12,0x1c}, /* D */
-    {0x1f,0x10,0x10,0x1e,0x10,0x10,0x1f}, /* E */
-    {0x1f,0x10,0x10,0x1e,0x10,0x10,0x10}, /* F */
-    {0x0e,0x11,0x10,0x17,0x11,0x11,0x0f}, /* G */
-    {0x11,0x11,0x11,0x1f,0x11,0x11,0x11}, /* H */
-    {0x0e,0x04,0x04,0x04,0x04,0x04,0x0e}, /* I */
-    {0x07,0x02,0x02,0x02,0x02,0x12,0x0c}, /* J */
-    {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, /* K */
-    {0x10,0x10,0x10,0x10,0x10,0x10,0x1f}, /* L */
-    {0x11,0x1b,0x15,0x15,0x11,0x11,0x11}, /* M */
-    {0x11,0x11,0x19,0x15,0x13,0x11,0x11}, /* N */
-    {0x0e,0x11,0x11,0x11,0x11,0x11,0x0e}, /* O */
-    {0x1e,0x11,0x11,0x1e,0x10,0x10,0x10}, /* P */
-    {0x0e,0x11,0x11,0x11,0x15,0x12,0x0d}, /* Q */
-    {0x1e,0x11,0x11,0x1e,0x14,0x12,0x11}, /* R */
-    {0x0f,0x10,0x10,0x0e,0x01,0x01,0x1e}, /* S */
-    {0x1f,0x04,0x04,0x04,0x04,0x04,0x04}, /* T */
-    {0x11,0x11,0x11,0x11,0x11,0x11,0x0e}, /* U */
-    {0x11,0x11,0x11,0x11,0x11,0x0a,0x04}, /* V */
-    {0x11,0x11,0x11,0x15,0x15,0x15,0x0a}, /* W */
-    {0x11,0x11,0x0a,0x04,0x0a,0x11,0x11}, /* X */
-    {0x11,0x11,0x11,0x0a,0x04,0x04,0x04}, /* Y */
-    {0x1f,0x01,0x02,0x04,0x08,0x10,0x1f}, /* Z */
-    {0x0e,0x08,0x08,0x08,0x08,0x08,0x0e}, /* [ */
-    {0x00,0x10,0x08,0x04,0x02,0x01,0x00}, /* \ */
-    {0x0e,0x02,0x02,0x02,0x02,0x02,0x0e}, /* ] */
-    {0x04,0x0a,0x11,0x00,0x00,0x00,0x00}, /* ^ */
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x1f}, /* _ */
-    {0x08,0x04,0x02,0x00,0x00,0x00,0x00}, /* ` */
-    {0x00,0x00,0x0e,0x01,0x0f,0x11,0x0f}, /* a */
-    {0x10,0x10,0x16,0x19,0x11,0x11,0x1e}, /* b */
-    {0x00,0x00,0x0e,0x10,0x10,0x11,0x0e}, /* c */
-    {0x01,0x01,0x0d,0x13,0x11,0x11,0x0f}, /* d */
-    {0x00,0x00,0x0e,0x11,0x1f,0x10,0x0e}, /* e */
-    {0x06,0x09,0x08,0x1c,0x08,0x08,0x08}, /* f */
-    {0x00,0x0f,0x11,0x11,0x0f,0x01,0x0e}, /* g */
-    {0x10,0x10,0x16,0x19,0x11,0x11,0x11}, /* h */
-    {0x04,0x00,0x0c,0x04,0x04,0x04,0x0e}, /* i */
-    {0x02,0x00,0x06,0x02,0x02,0x12,0x0c}, /* j */
-    {0x10,0x10,0x12,0x14,0x18,0x14,0x12}, /* k */
-    {0x0c,0x04,0x04,0x04,0x04,0x04,0x0e}, /* l */
-    {0x00,0x00,0x1a,0x15,0x15,0x11,0x11}, /* m */
-    {0x00,0x00,0x16,0x19,0x11,0x11,0x11}, /* n */
-    {0x00,0x00,0x0e,0x11,0x11,0x11,0x0e}, /* o */
-    {0x00,0x00,0x1e,0x11,0x1e,0x10,0x10}, /* p */
-    {0x00,0x00,0x0d,0x13,0x0f,0x01,0x01}, /* q */
-    {0x00,0x00,0x16,0x19,0x10,0x10,0x10}, /* r */
-    {0x00,0x00,0x0e,0x10,0x0e,0x01,0x1e}, /* s */
-    {0x08,0x08,0x1c,0x08,0x08,0x09,0x06}, /* t */
-    {0x00,0x00,0x11,0x11,0x11,0x13,0x0d}, /* u */
-    {0x00,0x00,0x11,0x11,0x11,0x0a,0x04}, /* v */
-    {0x00,0x00,0x11,0x11,0x15,0x15,0x0a}, /* w */
-    {0x00,0x00,0x11,0x0a,0x04,0x0a,0x11}, /* x */
-    {0x00,0x00,0x11,0x11,0x0f,0x01,0x0e}, /* y */
-    {0x00,0x00,0x1f,0x02,0x04,0x08,0x1f}, /* z */
-    {0x02,0x04,0x04,0x08,0x04,0x04,0x02}, /* { */
-    {0x04,0x04,0x04,0x04,0x04,0x04,0x04}, /* | */
-    {0x08,0x04,0x04,0x02,0x04,0x04,0x08}, /* } */
-    {0x00,0x00,0x08,0x15,0x02,0x00,0x00}, /* ~ */
-};
 
 static struct AROSAppleFramebufferInfo screen;
 static int screen_state; /* 0 unknown, 1 drawing, -1 off */
@@ -207,60 +114,14 @@ static int forced; /* a halt report: draw whatever the boot arguments say */
  *
  * The cell of the last stage reached is amber, the ones before it blue.
  */
-#define STAGE_CELLS 12U
-#define STAGE_PIXEL 6U                  /* one sprite pixel on the panel */
-#define STAGE_SIZE (8U * STAGE_PIXEL)
-#define STAGE_GAP 24U
-#define STAGE_BELOW_CENTRE 200U         /* under a 256-pixel logo */
-
-static const uint8_t stage_first[STAGE_CELLS] = { 1, 2, 3, 4, 6, 12, 16, 22, 30, 40, 50, 60 };
-
-static const uint8_t stage_sprite[STAGE_CELLS][8] = {
-    { 0x5a, 0xff, 0x66, 0xe7, 0xe7, 0x66, 0xff, 0x5a }, /* chip: firmware */
-    { 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x7e, 0x3c }, /* U: U-Boot */
-    { 0x18, 0x18, 0x18, 0xdb, 0x7e, 0x3c, 0x18, 0xff }, /* arrow into a tray: loader */
-    { 0x3c, 0x7e, 0xdb, 0xff, 0xff, 0xdb, 0x66, 0x3c }, /* face: the kernel is here */
-    { 0xff, 0x81, 0xbd, 0x81, 0xbd, 0x81, 0xbd, 0xff }, /* memory map */
-    { 0x18, 0x3c, 0x7e, 0xff, 0x18, 0x18, 0x18, 0x18 }, /* up arrow: Exec runs */
-    { 0xf0, 0xf0, 0xf0, 0xff, 0x0f, 0x0f, 0x0f, 0x0f }, /* blocks handed over */
-    { 0x77, 0x77, 0x77, 0x00, 0x77, 0x77, 0x77, 0x00 }, /* modules */
-    { 0x0c, 0x18, 0x30, 0x7e, 0x0c, 0x18, 0x30, 0x60 }, /* lightning: devices */
-    { 0xfe, 0x93, 0x93, 0x9f, 0x81, 0xbd, 0xbd, 0xff }, /* floppy: DOS */
-    { 0x7e, 0x42, 0x5a, 0x42, 0x5a, 0x42, 0x4e, 0x7c }, /* script: Startup-Sequence */
-    { 0xff, 0xff, 0x81, 0x81, 0x81, 0x81, 0x81, 0xff }, /* window: desktop */
-};
-
 static struct AROSAppleFramebufferInfo stage_screen;
 static int stage_state;     /* 0 unknown, 1 drawing, -1 off */
 static uint32_t stage_lit;  /* cells lit so far */
-
-static void stage_cell(uint32_t cell, uint32_t value)
-{
-    uint32_t width = STAGE_CELLS * STAGE_SIZE + (STAGE_CELLS - 1U) * STAGE_GAP;
-    uint32_t left = (stage_screen.width - width) / 2U + cell * (STAGE_SIZE + STAGE_GAP);
-    uint32_t top = stage_screen.height / 2U + STAGE_BELOW_CENTRE;
-    uint32_t sy, sx, py, px;
-
-    for (sy = 0; sy < 8U; ++sy)
-        for (sx = 0; sx < 8U; ++sx) {
-            if (!((stage_sprite[cell][sy] >> (7U - sx)) & 1U))
-                continue;
-            for (py = 0; py < STAGE_PIXEL; ++py) {
-                volatile uint32_t *line = (volatile uint32_t *)(uintptr_t)(
-                    stage_screen.physical_address +
-                    (uint64_t)(top + sy * STAGE_PIXEL + py) * stage_screen.pitch) +
-                    left + sx * STAGE_PIXEL;
-
-                for (px = 0; px < STAGE_PIXEL; ++px)
-                    line[px] = value;
-            }
-        }
-}
+static uint32_t stage_last = 25U; /* the last number reported; stage two ends at 25 */
 
 static void stage_reached(uint32_t number)
 {
-    uint32_t cell = 0;
-    uint32_t index;
+    uint32_t lit;
 
     /* The log has the panel (a verbose boot or a halt report): no pictures. */
     if (stage_state < 0 || screen_state > 0)
@@ -268,22 +129,17 @@ static void stage_reached(uint32_t number)
     if (stage_state == 0) {
         stage_state = -1;
         if (!AROSAppleKernelRetainedFramebuffer(&stage_screen) ||
-                stage_screen.physical_address == 0 || stage_screen.depth != 30U ||
-                stage_screen.pitch < stage_screen.width * 4U ||
-                stage_screen.width < STAGE_CELLS * (STAGE_SIZE + STAGE_GAP) ||
-                stage_screen.height / 2U < STAGE_BELOW_CENTRE + STAGE_SIZE + 8U)
+                stage_screen.physical_address == 0 || stage_screen.depth != 30U)
             return;
         stage_state = 1;
     }
-    while (cell + 1U < STAGE_CELLS && number >= stage_first[cell + 1U])
-        ++cell;
-    if (number < stage_first[0] || cell + 1U <= stage_lit)
+    if (boot_stage_cell(number) <= stage_lit)
         return;
-    /* Every cell up to this one: the stages before the kernel never report here. */
-    for (index = 0; index < cell; ++index)
-        stage_cell(index, pixel_value(stage_screen.format, 0x7a, 0xa5, 0xff));
-    stage_cell(cell, pixel_value(stage_screen.format, 0xff, 0xb5, 0x47));
-    stage_lit = cell + 1U;
+    lit = boot_stage_row((volatile uint32_t *)(uintptr_t)stage_screen.physical_address,
+        stage_screen.pitch, stage_screen.width, stage_screen.height,
+        stage_screen.format == AROS_BOOTINFO_FB_X2R10G10B10, number);
+    if (lit != 0)
+        stage_lit = lit;
 }
 
 /* Follows the log one character at a time and finds "[stage] NN" lines. */
@@ -295,8 +151,10 @@ static void stage_follow(int chr)
     static uint32_t number;
 
     if (chr == '\n' || chr == '\r') {
-        if (column == COMPLETE)
+        if (column == COMPLETE) {
+            stage_last = number;
             stage_reached(number);
+        }
         column = 0;
         number = 0;
     } else if (column < DIGITS) {
@@ -362,6 +220,19 @@ static void newline(void)
     clear_row(cursor_y);
 }
 
+/*
+ * The diagnostic of a quiet boot that does not reach its desktop. The panel
+ * shows a logo until then, so a boot that stops must say so itself: when a
+ * CPU halts, and when nothing has happened for DIAG_SILENT_SECONDS or the
+ * desktop is not there after DIAG_TOTAL_SECONDS. The machine keeps running
+ * in the second case, and a desktop that comes late still replaces the
+ * diagnostic: the graphics driver's ownership transfer ends the watch.
+ */
+#define DIAG_SILENT_SECONDS 60U
+#define DIAG_TOTAL_SECONDS 240U
+enum { DIAG_WATCHING, DIAG_SHOWN, DIAG_OFF };
+static uint32_t diag_state;
+
 /* One character of the evidence channel, mirrored onto the panel. */
 void AROSAppleKernelScreenLogPut(int chr)
 {
@@ -392,6 +263,7 @@ void AROSAppleKernelScreenLogPut(int chr)
 void AROSAppleKernelScreenLogStop(void)
 {
     screen_state = -1;
+    __atomic_store_n(&diag_state, DIAG_OFF, __ATOMIC_RELAXED);
     stage_state = -1;
     AROSAppleKernelDebugDefer();
 }
@@ -409,4 +281,148 @@ void AROSAppleKernelScreenLogResume(void)
     if (screen_state < 0)
         screen_state = 0;
     AROSAppleKernelDebugWriteThrough();
+}
+
+/* TRUE when a line of the log may be photographed and posted: the kernel's and
+ * the storage driver's own lines, without the drive's serial number and
+ * without anything about the network. */
+static int diag_line_public(const char *line)
+{
+    static const char *const from[] = { "[KI] ", "[stage] ", "[NVME] ", "[PMGR] ", "[DART] ", "[curtain] " };
+    static const char *const never[] = { "erial", "ERIAL", "net ", "ssid", "SSID", "192.", "wl0", "[KI] tick",
+        "[KI] resident " };
+    uint32_t index, at, length;
+    int known = 0;
+
+    for (index = 0; index < sizeof(from) / sizeof(from[0]); ++index) {
+        for (length = 0; from[index][length] != 0 && line[length] == from[index][length]; ++length)
+            ;
+        known |= from[index][length] == 0;
+    }
+    if (!known)
+        return 0;
+    for (index = 0; index < sizeof(never) / sizeof(never[0]); ++index)
+        for (at = 0; line[at] != 0; ++at) {
+            for (length = 0; never[index][length] != 0 &&
+                    line[at + length] == never[index][length]; ++length)
+                ;
+            if (never[index][length] == 0)
+                return 0;
+        }
+    return 1;
+}
+
+/* The newest public lines of the log ring, oldest first. */
+static void diag_collect(struct BootDiagReport *report)
+{
+    const struct AROSAppleKernelLog *log =
+        (const struct AROSAppleKernelLog *)AROSAppleKernelLogRecord();
+    uint64_t end = __atomic_load_n(log->head, __ATOMIC_ACQUIRE);
+    uint64_t floor = end > 65536U ? end - 65536U : 0;
+    uint32_t taken = 0, index, moved;
+
+    while (end > floor && taken < BOOT_DIAG_LINES) {
+        char *line = report->line[BOOT_DIAG_LINES - 1U - taken];
+        uint64_t start = end;
+        uint64_t at;
+        uint32_t length = 0;
+
+        while (start > floor && log->ring[(start - 1U) % log->capacity] != '\n')
+            --start;
+        for (at = start; at < end && length + 1U < BOOT_DIAG_LINE; ++at) {
+            char chr = log->ring[at % log->capacity];
+
+            if (chr != '\r')
+                line[length++] = chr >= 0x20 && chr <= 0x7e ? chr : '?';
+        }
+        line[length] = 0;
+        if (diag_line_public(line))
+            ++taken;
+        end = start > floor ? start - 1U : floor;
+    }
+    /* Close the gap in front when the log holds fewer lines. */
+    moved = BOOT_DIAG_LINES - taken;
+    if (moved != 0)
+        for (index = 0; index < taken; ++index) {
+            uint32_t at = 0;
+
+            while ((report->line[index][at] = report->line[index + moved][at]) != 0)
+                ++at;
+        }
+    report->lines = taken;
+}
+
+static void diag_show(const char *stopped, uint64_t code)
+{
+    static struct BootDiagReport report;
+    struct AROSAppleFramebufferInfo info;
+    struct BootDiagPanel panel;
+    static struct AROSApplePayloadIdentity identity;
+    uint32_t expected = DIAG_WATCHING;
+    intptr_t model = 0;
+
+    if (!quiet_boot() || !AROSAppleKernelRetainedFramebuffer(&info) ||
+            info.physical_address == 0 || info.depth != 30U ||
+            !__atomic_compare_exchange_n(&diag_state, &expected, DIAG_SHOWN, 0,
+                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        return;
+    stage_state = -1;
+    screen_state = -1;
+    diag_collect(&report);
+    report.stopped = stopped;
+    report.stage = stage_last;
+    report.code = code;
+    report.model = AROSAppleKernelIdentity(AROS_APPLE_KATTR_BOARD_MODEL, &model) ?
+        (const char *)model : NULL;
+    report.generation = 0;
+    report.build = 0;
+    if (AROSAppleKernelRetainedPayloadIdentity(&identity)) {
+        report.generation = identity.generation_sequence;
+        report.build = ((uint32_t)identity.sha256[0] << 24) |
+            ((uint32_t)identity.sha256[1] << 16) | ((uint32_t)identity.sha256[2] << 8) |
+            identity.sha256[3];
+    }
+    panel.pixels = (volatile uint32_t *)(uintptr_t)info.physical_address;
+    panel.pitch = info.pitch;
+    panel.width = info.width;
+    panel.height = info.height;
+    panel.ten_bit = info.format == AROS_BOOTINFO_FB_X2R10G10B10;
+    (void)BootDiagDraw(&panel, &report);
+}
+
+/* A CPU halts before the desktop: called after its report is in the log. */
+void AROSAppleKernelBootDiagHalt(uint64_t code)
+{
+    diag_show("The system stopped on an error it cannot recover from.", code);
+}
+
+/* The timer interrupt: is this boot still going somewhere? */
+void AROSAppleKernelBootDiagTick(void)
+{
+    static uint64_t started, moved, head;
+    uint64_t now, frequency, written;
+
+    if (__atomic_load_n(&diag_state, __ATOMIC_RELAXED) != DIAG_WATCHING)
+        return;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+    written = __atomic_load_n(
+        ((const struct AROSAppleKernelLog *)AROSAppleKernelLogRecord())->head, __ATOMIC_RELAXED);
+    if (started == 0) {
+        if (!quiet_boot()) {
+            __atomic_store_n(&diag_state, DIAG_OFF, __ATOMIC_RELAXED);
+            return;
+        }
+        started = moved = now;
+        head = written;
+        return;
+    }
+    if (written != head) {
+        head = written;
+        moved = now;
+    }
+    if (now - started > frequency * DIAG_TOTAL_SECONDS)
+        diag_show("The desktop did not appear within 4 minutes.", UINT64_C(0xb0070002));
+    else if (now - moved > frequency * DIAG_SILENT_SECONDS)
+        diag_show("The boot made no progress for 60 seconds.", UINT64_C(0xb0070001));
 }

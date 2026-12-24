@@ -368,6 +368,7 @@ __attribute__((noinline)) void AROSAppleRuntimeHaltReport(
     /* The decoded fault, module+offset+symbol, backtrace and crash-log
      * entry (task_crash.c), unless the task route printed them already. */
     AROSAppleKernelCrashHaltDetails(frame);
+    AROSAppleKernelBootDiagHalt(frame->esr);
     reporting[cpu] = 0;
 }
 
