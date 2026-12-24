@@ -34,8 +34,7 @@
       waits for every sp_Current() in progress.
     - The registry keeps its name across versions; a caller uses a hook
       added by a later version only when sp_Version says the provider has
-      it (sp_Deliver: version 2, sp_Interrupted: version 3,
-      sp_ProgramStart: version 4).
+      it (sp_Deliver: version 2, sp_Interrupted: version 3).
     - The provider wakes a thread for a POSIX signal with CRT_SIGNALS_WAKE,
       the break signal. A library that ends its own waits on the break
       (bsdsocket.library returns EINTR) and leaves it set for the caller
@@ -54,7 +53,7 @@
 #include <aros/crt_thread_context.h>
 
 #define CRT_SIGNALS_SEMNAME "crt.signals.v1"
-#define CRT_SIGNALS_VERSION 4
+#define CRT_SIGNALS_VERSION 3
 
 /* The Exec signal that wakes a thread for a POSIX signal. */
 #define CRT_SIGNALS_WAKE SIGBREAKF_CTRL_C
@@ -114,13 +113,6 @@ struct CRTSignalProvider
        is set again. The caller holds nothing; its call still returns what
        it returned (EINTR for an interrupted one). */
     void (*sp_Interrupted)(APTR process);
-
-    /* Version 4. The calling task starts a program (stdc's program startup,
-       before main()). What the process's runtime holds from then on and
-       still holds when the program has ended (sp_ProgramEnd) is held by
-       the libraries the program loaded, which outlive it; the process ends
-       with the program all the same. */
-    void (*sp_ProgramStart)(APTR process);
 };
 
 /* The public registry. Never freed. */

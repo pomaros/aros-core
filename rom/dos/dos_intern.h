@@ -177,6 +177,10 @@ extern struct DosPacket *BCPL_WaitPkt(struct Process *me);
 #endif
 
 ULONG CallEntry(STRPTR argptr, ULONG argsize, LONG_FUNC entry, struct Process *me);
+#ifndef __mc68000__
+/* The end hooks of the program the Process runs (exit.c, programend.c) */
+struct MinList *__dos_program_end_hooks(struct Process *me);
+#endif
 
 struct MsgPort *RunHandler(struct DeviceNode *deviceNode, const char *path, struct DosLibrary *DOSBase);
 BOOL namefrom_internal(struct DosLibrary *DOSBase, BPTR lock, STRPTR buffer, LONG length);

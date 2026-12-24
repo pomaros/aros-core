@@ -14,6 +14,7 @@
 #include <exec/lists.h>
 #include <exec/semaphores.h>
 #include <dos/dos.h>
+#include <dos/programend.h>
 #include <devices/timer.h>
 
 #include <limits.h>
@@ -157,11 +158,10 @@ struct PosixCIntBase {
     /* ptsname.c, ttyname.c: the name they return, at the end likewise */
     char tty_name[32];
 
-    /* __posixc_signal.c: the program this task runs in the process, at the
-       end likewise: the open count when it started, and the opens taken
-       during it and held at its end (see PROGRAM_ENDED, THREAD_ENDED) */
-    ULONG program_opens;
-    ULONG program_held;
+    /* __fdesc.c: called when the program whose base this is is over, at the
+       end likewise; linked while program_follows is set */
+    struct ProgramEndHook program_end;
+    BOOL program_follows;
 
     /* __stdio.c, at the end likewise: the standard streams once the base has
        ended while a library holds it. In no list and in no pool: their
@@ -185,17 +185,6 @@ struct PosixCIntBase *__cwd_runtime_base(void);
    execution of child code, even though that it's actually executed by parent
    process until execve() is called. */
 #define PRETEND_CHILD 0x00000004
-
-/* __posixc_signal.c: the program the task runs in this base's process has
-   ended (stdc's program end); program_held then counts the opens of this
-   base that libraries the program loaded took and keep, which do not keep
-   the process (__fdesc.c, __fd_program_close()). */
-#define PROGRAM_ENDED 0x00000008
-
-/* __cwd_runtime.c: the same for the base of one of the program's threads,
-   once the thread has left the program: all but its own open are then
-   libraries' it loaded. */
-#define THREAD_ENDED 0x00000010
 
 /* __threadhook.c: picks the malloc pool of the stdc bases this task opens */
 void __posixc_inherit_mempool(struct StdCBase *StdCBase, int inherit);

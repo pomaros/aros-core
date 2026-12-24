@@ -158,7 +158,7 @@ int __init_stdio(struct PosixCIntBase *PosixCIntBase)
     return 1;
 }
 
-/* A library that holds an ended base (__fdesc.c, __fd_program_close()) names
+/* A library that holds an ended base (__fdesc.c, program_over()) names
    its standard streams through it. The base's own went with its pool. A FILE
    only says which descriptor it is for, and that is looked up in the calling
    task's table: the base itself holds new ones, for as long as it is held. */

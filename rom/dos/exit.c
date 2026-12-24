@@ -7,6 +7,9 @@
 #include <aros/debug.h>
 #include <setjmp.h>
 
+#include <dos/programend.h>
+#include <proto/exec.h>
+
 #include "dos_intern.h"
 
 /*
@@ -31,8 +34,29 @@ struct StackState
     APTR stackLower;
     APTR stackUpper;
     ULONG retval;
+    struct MinList endHooks;    /* AddProgramEndHook() */
     jmp_buf state;
 };
+
+struct MinList *__dos_program_end_hooks(struct Process *me)
+{
+    struct StackState *ss = me->pr_ReturnAddr;
+
+    return ss ? &ss->endHooks : NULL;
+}
+
+/* The program is over: tell the libraries that asked. Its results stay as
+   they are. A hook may add others, which are called too. */
+static void program_over(struct StackState *ss, struct Process *me)
+{
+    struct ProgramEndHook *hook;
+    SIPTR result2 = me->pr_Result2;
+
+    me->pr_ReturnAddr = ss;
+    while ((hook = (struct ProgramEndHook *)RemHead((struct List *)&ss->endHooks)) != NULL)
+        hook->ph_Entry(hook->ph_Data);
+    me->pr_Result2 = result2;
+}
 
 /*****************************************************************************
 
@@ -107,6 +131,7 @@ ULONG CallEntry(STRPTR argptr, ULONG argsize, LONG_FUNC entry, struct Process *m
     /* Remember stack limits for Exit() */
     ss.stackLower = me->pr_Task.tc_SPLower;
     ss.stackUpper = me->pr_Task.tc_SPUpper;
+    NEWLIST((struct List *)&ss.endHooks);
     me->pr_ReturnAddr = &ss;
 
     if (setjmp(ss.state))
@@ -120,12 +145,13 @@ ULONG CallEntry(STRPTR argptr, ULONG argsize, LONG_FUNC entry, struct Process *m
         me->pr_Task.tc_SPUpper = ss.stackUpper;
 
         Enable(); /* We Disable()d in Exit() */
-
-        return ss.retval;
     }
     else
-        return AROS_UFC3(ULONG, entry,
+        ss.retval = AROS_UFC3(ULONG, entry,
                          AROS_UFCA(STRPTR, argptr, A0),
                          AROS_UFCA(ULONG, argsize, D0),
                          AROS_UFCA(struct ExecBase *, SysBase, A6));
+
+    program_over(&ss, me);
+    return ss.retval;
 }

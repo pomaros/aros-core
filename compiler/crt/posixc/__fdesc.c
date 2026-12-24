@@ -1130,33 +1130,50 @@ void __exit_fd(struct PosixCIntBase *PosixCBase)
 /* A library the program loaded may have opened this base in the program's
    task, from its initialisation (egl.library does, for the C runtime of its
    own code), and keeps it open for as long as it stays loaded: the last
-   close of the program and of what started it (a posix_spawn() launcher)
-   is then not the base's last one, and the base outlives the program. The
-   process must not: when the closes in the task leave only the opens those
-   libraries took during the program (program_held, __posixc_signal.c),
-   the base is ended at once, as at its last close (__GM_RetireBase()),
-   and the process with it, as POSIX exit() ends it: the descriptors are
-   closed, the record locks released, the children and signals let go,
-   the standard bases it published closed. The base then only serves
-   those references: the task's later opens get a new base, and the last
-   close frees it, from any task.
+   close of the program is then not the base's last one, and the base
+   outlives the program. The process must not. DOS says when the program is
+   over (<dos/programend.h>); a base still open then is ended at once, as at
+   its last close (__GM_RetireBase()), and the process with it, as POSIX
+   exit() ends it: the descriptors are closed, the record locks released,
+   the children and signals let go, the standard bases it published closed.
+   The base then only serves the libraries' references: the task's later
+   opens get a new base, and the last close frees it, from any task.
 
-   A thread of the program is in the same position with its own base, when
-   it is the one that loaded the library: that base would keep the program's
-   table, and the ended thread in its process, for as long as the library
-   stays loaded (THREAD_ENDED, __cwd_admission_leave()). */
-static int __fd_program_close(struct PosixCIntBase *base)
+   No count of opens can tell this: a library the program is linked with
+   opens the base before the program's first instruction, one it loads
+   later, after it.
+
+   A thread of the program is a Process of its own, with its own base: the
+   end of its entry function ends that one likewise, which would otherwise
+   keep the program's table for as long as a library the thread loaded. */
+static void program_over(APTR data)
 {
-    struct PosixCIntBase *owner = (base->flags & THREAD_ENDED) ? NULL : base;
+    struct PosixCIntBase *base = data;
 
-    if (!(base->flags & (PROGRAM_ENDED | THREAD_ENDED)) || !base->program_held ||
-        __GM_GetBaseOpenCount(base) != base->program_held + 1 ||
-        base->fd_owner != owner || !base->fd_namespace ||
-        base->sigthread.task != FindTask(NULL) || !__cwd_runtime_can_unbind(base))
-        return TRUE;
+    base->program_follows = FALSE;
+    if (!__cwd_runtime_can_unbind(base))
+    {
+        bug("[posixc] %s ended inside a C library call: its descriptors stay open\n",
+            FindTask(NULL)->tc_Node.ln_Name);
+        return;
+    }
     __GM_RetireBase(base);
     __stdio_orphan(base);
+}
+
+static int follow_program(struct PosixCIntBase *base)
+{
+    base->program_end.ph_Entry = program_over;
+    base->program_end.ph_Data = base;
+    base->program_follows = AddProgramEndHook(&base->program_end);
     return TRUE;
+}
+
+static void unfollow_program(struct PosixCIntBase *base)
+{
+    if (base->program_follows)
+        RemProgramEndHook(&base->program_end);
+    base->program_follows = FALSE;
 }
 
 /* Can another task be inside, or waiting for, this semaphore? */
@@ -1248,9 +1265,10 @@ void __updatestdio(void)
 
 ADD2OPENLIB(__init_fd, 2);
 ADD2CLOSELIB(__exit_fd, 2);
-/* after runtime_can_close(), which may refuse the close */
-ADD2CANCLOSELIB(__fd_program_close, 10);
 ADD2ABORTOPENLIB(__exit_fd, 2);
+ADD2OPENLIB(follow_program, 95);
+ADD2CLOSELIB(unfollow_program, 95);
+ADD2ABORTOPENLIB(unfollow_program, 95);
 
 /* Dispatch never borrows an owner table or object across an unprotected gap.
  * Existing owner2 still has to convert its provider teardown to retirement;

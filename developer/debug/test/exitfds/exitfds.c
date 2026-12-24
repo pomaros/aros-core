@@ -33,6 +33,8 @@
       must still get the lock.
     - lock-heldthread: the same, the library loaded by a thread that has
       ended since. Its standard streams must still work.
+    - lock-heldlinked: the same, a library the program is linked with: it
+      opened the C runtime before the program's first instruction.
 
     - thread-*: two workers wait on a condition, where the program's exit
       can end them, and the program has loaded a shared library linked
@@ -47,6 +49,8 @@
 */
 
 #include <proto/exec.h>
+#include <proto/dos.h>
+#include <aros/symbolsets.h>
 #include <libraries/posixc.h>
 #include <libraries/stdc.h>
 
@@ -212,6 +216,18 @@ static void *loader(void *arg)
     *(struct PosixCBase **)arg = (struct PosixCBase *)OpenLibrary((CONST_STRPTR)"posixc.library", 0);
     return NULL;
 }
+
+/* A library the program is linked with is opened, and its initialisation
+   run, before the C library starts the program. */
+static int linked_library(void)
+{
+    CONST_STRPTR args = GetArgStr();
+
+    if (args && strstr((const char *)args, "heldlinked"))
+        OpenLibrary((CONST_STRPTR)"posixc.library", 0);
+    return 1;
+}
+ADD2INIT(linked_library, 0);
 
 /* child <kind> <how> <tag>: kind pipe, lock or pty */
 static int child(const char *kind, const char *how, const char *tag)
@@ -613,6 +629,7 @@ int main(int argc, char **argv)
     case_lock("spin");
     case_lock("held");
     case_lock("heldthread");
+    case_lock("heldlinked");
     case_pty("read");
     case_pty("fread");
     case_thread("end");

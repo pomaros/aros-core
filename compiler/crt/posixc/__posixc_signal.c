@@ -921,35 +921,6 @@ static void provider_threadexit(APTR process, void (*threadexit)(int))
     ReleaseSemaphore(&thr->proc->lock);
 }
 
-/* The task that started the process starts a program in it: the base's
-   opens from here on are the program's, or the libraries' it loads. A
-   launcher that runs the program (posix_spawn(), vfork()) starts first,
-   for the program's exit; the program's own start comes last. */
-static void provider_programstart(APTR process)
-{
-    struct __posixc_sigthread *thr = process;
-    struct PosixCIntBase *base;
-
-    if (thr->task != thr->proc->main || self(&base) != thr)
-        return;
-    base->program_opens = __GM_GetBaseOpenCount(base);
-    base->flags &= ~PROGRAM_ENDED;
-}
-
-/* What the libraries the program loaded opened then and still hold must
-   not keep its process (__fdesc.c, __fd_program_close()). */
-static void program_ended(struct __posixc_sigthread *thr)
-{
-    struct PosixCIntBase *base;
-    ULONG opens;
-
-    if (self(&base) != thr)
-        return;
-    opens = __GM_GetBaseOpenCount(base);
-    base->program_held = opens > base->program_opens ? opens - base->program_opens : 0;
-    base->flags |= PROGRAM_ENDED;
-}
-
 static void provider_programend(APTR process)
 {
     struct __posixc_sigthread *thr = process;
@@ -957,7 +928,6 @@ static void provider_programend(APTR process)
 
     if (thr->task != proc->main)
         return;
-    program_ended(thr);
     proc->main_exiting = TRUE;
     ending(proc, DYING_EXIT, 0, 1, 0);
 }
@@ -1004,8 +974,7 @@ static const struct CRTSignalProvider provider =
     provider_threadexit,
     provider_programend,
     provider_deliver,
-    provider_interrupted,
-    provider_programstart
+    provider_interrupted
 };
 
 static int sig_init(LIBBASETYPEPTR base)

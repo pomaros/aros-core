@@ -281,7 +281,7 @@ static int runtime_open(struct PosixCIntBase *base)
        open this runtime only through admission with an owned descriptor table. */
     if (task->tc_Node.ln_Type != NT_PROCESS && !admission) return FALSE;
     if (DOSBase->dl_lib.lib_Version < 50 ||
-        (DOSBase->dl_lib.lib_Version == 50 && DOSBase->dl_lib.lib_Revision < 87)) return FALSE;
+        (DOSBase->dl_lib.lib_Version == 50 && DOSBase->dl_lib.lib_Revision < 95)) return FALSE;
     b = AllocVec(sizeof(*b), MEMF_PUBLIC | MEMF_CLEAR);
     if (!b) return FALSE;
     b->references = 1;
@@ -355,8 +355,8 @@ static void runtime_close(struct PosixCIntBase *base)
     }
     binding_release(b);
 }
-/* The program of this task has ended while another module keeps its base
- * open (__fdesc.c): can the base end now, as at its last close? Its binding
+/* The program of this task is over while a library keeps its base open
+ * (__fdesc.c, program_over()): can the base end now, as at its last close? Its binding
  * must be the innermost one, outside any POSIX scope (runtime_can_close()). */
 BOOL __cwd_runtime_can_unbind(struct PosixCIntBase *base)
 {
@@ -410,15 +410,6 @@ struct Library *__cwd_admission_leave(struct __cwd_admission *a)
 {
     struct Library *worker = a ? a->worker : NULL;
     if (a) {
-        struct PosixCIntBase *base = (struct PosixCIntBase *)worker;
-        /* The thread itself leaves, not one that abandons it frozen: what
-           else is open on its base belongs to libraries it loaded, and the
-           caller's close ends the base for all of them (__fdesc.c). */
-        if (base && base->cwd_runtime &&
-            base->cwd_runtime->owner_id == GetETaskID(FindTask(NULL))) {
-            base->program_held = __GM_GetBaseOpenCount(base) - 1;
-            base->flags |= THREAD_ENDED;
-        }
         __fd_namespace_drop(a->descriptors);
         __cwd_context_release(a->context);
         FreeVec(a);
