@@ -6,9 +6,7 @@
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <proto/dos.h>
-
-#include "__upath.h"
+#include <unistd.h>
 
 /*****************************************************************************
 
@@ -29,6 +27,8 @@
     A file descriptor of opened temporary file or -1 on error.
 
     NOTES
+        The names come from getentropy(), so two programs do not go through
+        the same sequence of names.
 
     EXAMPLE
 
@@ -40,49 +40,45 @@
 
 ******************************************************************************/
 {
-    char *c = template + strlen(template);
-    char *c_start;
-    BPTR  lock= BNULL;
-    int ctr = 0;
-    const char filename_letters[] = "01234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZFILLTO64";
-    const char *atemplate;
+    static const char letters[] =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    unsigned char noise[32];
+    size_t length, count = 0;
+    char *tail;
+    int attempt;
 
-    while (c > template && *--c == 'X') {
-        ctr++;
-    }
-
-    if (ctr < 6) {
+    if (template == NULL)
+    {
         errno = EINVAL;
         return -1;
     }
-    
-    c++;
-    c_start = c;
-
-    while (1) {
-        while (*c) {
-            *c = filename_letters[rand() & 0x3F];
-            c++;
-        }
-
-        atemplate = __path_u2a(template);
-        if(!atemplate)
-            return -1;
-        if (!(lock = Lock(atemplate, ACCESS_READ))) {
-            int fd = open(template, O_RDWR|O_CREAT|O_EXCL, 0600);
-            if (fd != -1)
-                return fd;
-        }
-        UnLock(lock);
-        c = c_start;
-        /*
-         * Try around 1000 filenames and then give up.
-         */
-        if (++ctr > 1000)
-            break;
+    length = strlen(template);
+    while (count < length && template[length - 1 - count] == 'X')
+        count++;
+    if (count < 6)
+    {
+        errno = EINVAL;
+        return -1;
     }
-    
+    if (count > sizeof(noise))
+        count = sizeof(noise);
+    tail = template + length - count;
+
+    for (attempt = 0; attempt < 1000; attempt++)
+    {
+        size_t i;
+        int fd;
+
+        if (getentropy(noise, count) != 0)
+            return -1;
+        for (i = 0; i < count; i++)
+            tail[i] = letters[noise[i] & 63];
+        fd = open(template, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (fd != -1)
+            return fd;
+        if (errno != EEXIST)
+            return -1;
+    }
     errno = EEXIST;
     return -1;
- 
 } /* mkstemp() */
