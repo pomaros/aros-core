@@ -970,6 +970,13 @@ IPTR IconWindowVolumeList__MUIM_IconList_Update
                         appentry->ie_User1 = (APTR)appicon;
                         appentry->ie_IconNode.ln_Pri = 0;
                         appentry->ie_IconListEntry.type = ILE_TYPE_APPICON;
+                        {
+                            ULONG width, height;
+
+                            if (AppIcon_Supports(appicon, WBAPPICONA_RenderHook)
+                                || AppIcon_TileSize(appicon, &width, &height))
+                                appentry->ie_Flags |= ICONENTRY_FLAG_OWNDRAWN;
+                        }
                         DoMethod(self, MUIM_Family_AddTail, (struct Node*)&appentry->ie_IconNode);
                     }
                 }

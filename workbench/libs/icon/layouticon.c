@@ -107,6 +107,7 @@ static void ScaleRect(ULONG *Target, const ULONG *Source, int SrcWidth, int SrcH
         if (image->ARGBMap && image->ARGBMap != image->ARGB) {
             FreeVec(image->ARGBMap);
         }
+        image->ARGBMap = NULL;
 
         if (image->Pen) {
             for (j = 0; j < image->Pens; j++) {

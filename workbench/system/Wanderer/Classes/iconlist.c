@@ -217,6 +217,21 @@ static void iconlist_release_render_icon(struct IconEntry *entry)
     entry->ie_RenderScale = 0;
 }
 
+/* What is drawn for an entry goes with the screen; Show reads the icon again
+ * from its file. An AppIcon has no file: its image is kept, off the screen. */
+static void iconlist_release_icon(struct IconEntry *entry)
+{
+    iconlist_release_render_icon(entry);
+    if (!entry->ie_DiskObj) return;
+    if (entry->ie_IconListEntry.type == ILE_TYPE_APPICON)
+    {
+        LayoutIconA(entry->ie_DiskObj, NULL, NULL);
+        return;
+    }
+    FreeDiskObject(entry->ie_DiskObj);
+    entry->ie_DiskObj = NULL;
+}
+
 static struct DiskObject *iconlist_render_icon(Object *obj,
     struct IconList_DATA *data, struct IconEntry *entry)
 {
@@ -3576,7 +3591,7 @@ IPTR IconList__MUIM_Family_AddHead(struct IClass *CLASS, Object *obj, struct MUI
         /* TODO: Use the correct _OBJECT() code when we switch to icon.mui */
 //        AddHead(&(data->icld_IconList), (struct Node *)_OBJECT(message->obj));
         AddHead(&(data->icld_IconList), (struct Node *)message->obj);
-        if (((struct IconEntry *)message->obj)->ie_IconListEntry.type == ILE_TYPE_APPICON)
+        if (((struct IconEntry *)message->obj)->ie_Flags & ICONENTRY_FLAG_OWNDRAWN)
             iconlist_requalify_context(obj, data);
         return TRUE;
     }
@@ -3598,7 +3613,7 @@ IPTR IconList__MUIM_Family_AddTail(struct IClass *CLASS, Object *obj, struct MUI
         /* TODO: Use the correct _OBJECT() code when we switch to icon.mui */
 //        AddTail(&(data->icld_IconList), (struct Node *)_OBJECT(message->obj));
         AddTail(&(data->icld_IconList), (struct Node *)message->obj);
-        if (((struct IconEntry *)message->obj)->ie_IconListEntry.type == ILE_TYPE_APPICON)
+        if (((struct IconEntry *)message->obj)->ie_Flags & ICONENTRY_FLAG_OWNDRAWN)
             iconlist_requalify_context(obj, data);
         return TRUE;
     }
@@ -3628,7 +3643,7 @@ IPTR IconList__MUIM_Family_Remove(struct IClass *CLASS, Object *obj, struct MUIP
         /* TODO: Use the correct _OBJECT() code when we switch to icon.mui */
 //        Remove((struct Node *)_OBJECT(message->obj));
         Remove((struct Node *)message->obj);
-        if (((struct IconEntry *)message->obj)->ie_IconListEntry.type == ILE_TYPE_APPICON)
+        if (((struct IconEntry *)message->obj)->ie_Flags & ICONENTRY_FLAG_OWNDRAWN)
             iconlist_requalify_context(obj, data);
         return TRUE;
     }
@@ -3801,7 +3816,12 @@ D(bug("[IconList]: %s()\n", __func__));
 
         ForeachNode(&data->icld_IconList, node)
         {
-            if (!node->ie_DiskObj)
+            if (node->ie_DiskObj)
+            {
+                if (node->ie_IconListEntry.type == ILE_TYPE_APPICON)
+                    LayoutIconA(node->ie_DiskObj, _screen(obj), NULL);
+            }
+            else
             {
                 if (!(node->ie_DiskObj = GetIconTags(node->ie_IconNode.ln_Name,
                                                     (iconlistScreen) ? ICONGETA_Screen : TAG_IGNORE, iconlistScreen,
@@ -3848,10 +3868,7 @@ D(bug("[IconList]: %s()\n", __func__));
 
         ForeachNode(&data->icld_IconList, node)
         {
-            iconlist_release_render_icon(node);
-            if (node->ie_DiskObj)
-                FreeDiskObject(node->ie_DiskObj);
-            node->ie_DiskObj = NULL;
+            iconlist_release_icon(node);
         }
         iconlist_release_buffer(data);
         data->icld_BufferRastPort = NULL;
@@ -3883,12 +3900,7 @@ IPTR IconList__MUIM_Cleanup(struct IClass *CLASS, Object *obj, struct MUIP_Clean
     IconList_HideTiles(obj, data);
     ForeachNode(&data->icld_IconList, node)
     {
-        iconlist_release_render_icon(node);
-        if (node->ie_DiskObj)
-        {
-            FreeDiskObject(node->ie_DiskObj);
-            node->ie_DiskObj = NULL;
-        }
+        iconlist_release_icon(node);
     }
 
     DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&data->ehn);
@@ -4947,7 +4959,7 @@ IPTR IconList__MUIM_IconList_Clear(struct IClass *CLASS, Object *obj, struct MUI
 ///IconList__MUIM_IconList_DestroyEntry()
 IPTR IconList__MUIM_IconList_DestroyEntry(struct IClass *CLASS, Object *obj, struct MUIP_IconList_DestroyEntry *message)
 {
-    if (message->entry && message->entry->ie_IconListEntry.type == ILE_TYPE_APPICON)
+    if (message->entry && (message->entry->ie_Flags & ICONENTRY_FLAG_OWNDRAWN))
         iconlist_requalify_context(obj, INST_DATA(CLASS, obj));
 
     struct IconList_DATA        *data = INST_DATA(CLASS, obj);
@@ -8459,14 +8471,16 @@ D(bug("[IconList]: %s()\n", __func__));
 
 /* AppIcon clients can draw through arbitrary render hooks or Tile RPC.
  * Their pixel contracts remain 100%; let the window compositor enlarge the
- * complete context until those clients declare a scaling capability. */
+ * complete context until those clients declare a scaling capability. An
+ * AppIcon with nothing but its image is scaled as any other icon: the window
+ * is not reopened for it, which would also take the focus. */
 IPTR IconList__MUIM_ScaleContextSupported(struct IClass *CLASS, Object *obj, Msg message)
 {
     struct IconList_DATA *data = INST_DATA(CLASS, obj);
     struct IconEntry *entry;
     if (!DoSuperMethodA(CLASS, obj, message)) return FALSE;
     ForeachNode(&data->icld_IconList, entry)
-        if (entry->ie_IconListEntry.type == ILE_TYPE_APPICON) return FALSE;
+        if (entry->ie_Flags & ICONENTRY_FLAG_OWNDRAWN) return FALSE;
     return TRUE;
 }
 
