@@ -33,6 +33,14 @@ const struct AROSCPUTopology *AROSCPUMonitorTopology(void) { return &topology; }
 unsigned AROSCPUCurrentIndex(void) { return current; }
 int AROSCPUIdle(unsigned cpu) { return cpu == 1; }
 void *AROSCPUTask(unsigned cpu) { return cpu == 2 ? NULL : &task; }
+static int page_map_owned = 1;
+int AROSAppleMemoryOwnerGet(struct AROSAppleMemoryOwner *owner)
+{
+    if (!page_map_owned)
+        return 0;
+    *owner = (struct AROSAppleMemoryOwner){ (const void *)0x1230, 6000000, 2, 1, 0x20 };
+    return 1;
+}
 void AROSCPUMasks(unsigned cpu, uint32_t *exclusions, uint32_t *interrupts)
 {
     *exclusions = cpu;
@@ -116,6 +124,8 @@ int main(void)
     CHECK(calls == 1 && strstr(out, "[KI] RESCUE by CPU 0x0, the log service is silent") != NULL);
     CHECK(strstr(out, "[KI] cpu 0x1 idle, last ") != NULL && strstr(out, " Chromium masks 0x1/0x0") != NULL);
     CHECK(strstr(out, "[KI] cpu 0x2 0x0 - ") != NULL);
+    CHECK(strstr(out, "[KI] page map lock: cpu 0x2 since 0x5b8d80 us at 0x1230 waits for the stop of cpus 0x20\n") != NULL);
+    page_map_owned = 0;
     said();
     AROSAppleKernelRescueTick();
     CHECK(calls == 2 && used == 0);

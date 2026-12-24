@@ -19,6 +19,15 @@ void AROSAppleKernelRescueStuck(void);
 /* 1 and the wait of that CPU, or 0. */
 int AROSAppleKernelLockWaited(unsigned cpu, const void **lock, const void **caller,
     uint64_t *seconds);
+/* Who has the page map lock (smp.c). waiting: 1 for the other CPUs to stop,
+ * 2 for them to go on, 0 for neither; missing: those that have not yet.
+ * Returns 0 when the lock is free. */
+struct AROSAppleMemoryOwner {
+    const void *caller;
+    uint64_t microseconds;
+    uint32_t cpu, waiting, missing;
+};
+int AROSAppleMemoryOwnerGet(struct AROSAppleMemoryOwner *owner);
 /* What every CPU runs, on the log (runtime.c). */
 void AROSAppleKernelRescueReport(void);
 #endif

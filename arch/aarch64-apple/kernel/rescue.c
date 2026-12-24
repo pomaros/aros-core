@@ -176,6 +176,29 @@ static void put_hex(uint64_t value)
         AROSAppleKernelDebugPutDirect("0123456789abcdef"[(value >> shift) & 15U]);
 }
 
+#if defined(__AROSEXEC_SMP__)
+/* The lock most waits lead to, and what its owner itself waits for. */
+static void report_memory_owner(void)
+{
+    struct AROSAppleMemoryOwner owner;
+
+    if (!AROSAppleMemoryOwnerGet(&owner))
+        return;
+    puts_direct("[KI] page map lock: cpu ");
+    put_hex(owner.cpu);
+    puts_direct(" since ");
+    put_hex(owner.microseconds);
+    puts_direct(" us at ");
+    put_hex((uint64_t)(uintptr_t)owner.caller);
+    if (owner.waiting != 0) {
+        puts_direct(owner.waiting == 1 ? " waits for the stop of cpus " :
+            " waits for the return of cpus ");
+        put_hex(owner.missing);
+    }
+    puts_direct("\n");
+}
+#endif
+
 /* One line for each CPU: its task, what masks it, the lock it waits for. */
 void AROSAppleKernelRescueReport(void)
 {
@@ -216,6 +239,9 @@ void AROSAppleKernelRescueReport(void)
         }
         puts_direct("\n");
     }
+#if defined(__AROSEXEC_SMP__)
+    report_memory_owner();
+#endif
 }
 
 static uintptr_t rescue_stop(void)

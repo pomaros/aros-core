@@ -199,6 +199,28 @@ void AROSAppleMemoryRendezvousPoll(void)
  if(AROSAppleMemoryRendezvousRequest(&memory_rendezvous,AROSCPUCurrentIndex()))
   AROSAppleRuntimeSupervisor(memory_participate);
 }
+/* For the report of a stopped machine (rescue.c). Written by the owner of the
+ * lock only, read without it: every other CPU may be waiting. */
+static struct {
+ const void *volatile caller;
+ volatile uint64_t since,token;
+ volatile uint32_t cpu,waiting;
+} memory_owner;
+int AROSAppleMemoryOwnerGet(struct AROSAppleMemoryOwner *owner)
+{
+ if(!__atomic_load_n(&AROSApplePageMapLock.held,__ATOMIC_ACQUIRE)) return 0;
+ owner->caller=memory_owner.caller;
+ owner->microseconds=AROSAppleSMPTimeUS()-memory_owner.since;
+ owner->cpu=memory_owner.cpu;
+ owner->waiting=memory_owner.waiting;
+ owner->missing=0;
+ uint64_t token=memory_owner.token;
+ const uint64_t *slots=owner->waiting==2 ? memory_rendezvous.departed : memory_rendezvous.arrived;
+ for(unsigned cpu=0;owner->waiting && cpu<32;++cpu)
+  if(((uint32_t)token&(UINT32_C(1)<<cpu)) && __atomic_load_n(&slots[cpu],__ATOMIC_ACQUIRE)!=token)
+   owner->missing|=UINT32_C(1)<<cpu;
+ return 1;
+}
 uint64_t AROSApplePageMapAcquire(void)
 {
  uint64_t saved=AROSAppleRuntimeIRQSave();
@@ -207,6 +229,10 @@ uint64_t AROSApplePageMapAcquire(void)
   AROSAppleMemoryRendezvousPoll();
   if(!__atomic_exchange_n(&AROSApplePageMapLock.held,1,__ATOMIC_ACQUIRE)) {
    if(turns>0xffffU) AROSAppleKernelLockWait(0,0);
+   memory_owner.waiting=0;
+   memory_owner.caller=__builtin_return_address(0);
+   memory_owner.cpu=AROSCPUCurrentIndex();
+   memory_owner.since=AROSAppleSMPTimeUS();
    return saved;
   }
   if((++turns&0xffffU)==0)
@@ -224,6 +250,8 @@ uint64_t AROSApplePageMutationBegin(void)
  mask&=~memory_claimed;
  uint64_t token=AROSAppleMemoryRendezvousBegin(&memory_rendezvous,mask);
  if(!token) { memory_release_parked(); return 0; }
+ memory_owner.token=token;
+ memory_owner.waiting=1;
  if(mask) AROSAppleSMPSendIPI(AROS_APPLE_MEMORY_IPI,0,mask);
  /* A masked lock spinner sleeps in wfe; the event wakes it to poll. */
  __asm__ volatile("dsb ish; sev" ::: "memory");
@@ -237,6 +265,7 @@ uint64_t AROSApplePageMutationBegin(void)
   if(now-start>=MEMORY_RENDEZVOUS_ARRIVAL_US) {
    AROSAppleMemoryRendezvousEnd(&memory_rendezvous);
    memory_release_parked();
+   memory_owner.waiting=0;
    bug("[SMP-MMU] rendezvous arrival timeout after %u resends, missing %08x; no mutation\n",resent,last_missing);
    return 0;
   }
@@ -254,11 +283,13 @@ uint64_t AROSApplePageMutationBegin(void)
   __asm__ volatile("yield" ::: "memory");
  }
  memory_stop_arrived=AROSAppleSMPTimeUS();
+ memory_owner.waiting=0;
  if(resent) bug("[SMP-MMU] rendezvous arrived after %u resends\n",resent);
  return token;
 }
 void AROSApplePageMutationEnd(uint64_t token)
 {
+ memory_owner.waiting=2;
  AROSAppleMemoryRendezvousRelease(&memory_rendezvous);
  uint64_t start=AROSAppleSMPTimeUS();
  uint64_t warning_after=MEMORY_RENDEZVOUS_TIMEOUT_US;
@@ -276,6 +307,7 @@ void AROSApplePageMutationEnd(uint64_t token)
   if(delayed>1) AROSAppleKernelRescueStuck();
   __asm__ volatile("yield" ::: "memory");
  }
+ memory_owner.waiting=0;
  memory_stop_report((uint32_t)token);
  if(delayed) bug("[SMP-MMU] rendezvous departure acknowledged token=%llx\n",(unsigned long long)token);
  AROSAppleMemoryRendezvousEnd(&memory_rendezvous);
