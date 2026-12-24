@@ -116,7 +116,7 @@ USER_INCLUDES += \
             -iquote $(top_srcdir)/src/gallium/include \
             -iquote $(top_srcdir)/src/gallium/auxiliary
 
-USER_CPPFLAGS += -DNDEBUG
+USER_CPPFLAGS += -DNDEBUG $(MESA_SHADERCACHEFLAGS)
 
 ifneq ($(mesa3dgl_ENTRYPOINTS),)
 MESA_COMPILEOPTIONS += $(CFLAGS_FUNCTION_SECTIONS)

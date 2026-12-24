@@ -93,6 +93,8 @@ MESA_UTIL_NEW_C_FILES := $(filter-out \
             cache_ops_aarch64.c \
             cache_ops_x86.c \
             cache_ops_x86_clflushopt.c \
+            disk_cache.c \
+            disk_cache_os.c \
             memstream.c \
             os_memory_fd.c \
             parson.c \
@@ -119,6 +121,7 @@ MESA3DGL_MESAUTIL_C_SOURCES := \
             $(MESA3DGL_MESAUTIL_GENERATED_C_SOURCES)
 MESA3DGL_MESAUTIL_CXX_SOURCES := \
             $(addprefix $(top_srcdir)/$(CUR_MESADIR)/, $(MESA_UTIL_NEW_CXX_FILES))
+MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/$(CURDIR)/mesa_disk_cache_aros.c
 MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/$(CURDIR)/mesa_memstream_aros.c
 MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/$(CURDIR)/mesa_u_dl_aros.c
 MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/workbench/libs/mesa/mesa_posix_compat_aros.c
@@ -158,11 +161,11 @@ ifeq ($(MESA_UTIL_LAYOUT),new)
 MESA_UTIL_OS_FLAGS := -DDETECT_OS_CYGWIN=1 -DDETECT_OS_POSIX=1 -DDETECT_OS_POSIX_LITE=1 -DHAVE_SYSCONF=1 -DHAVE_SC_PHYS_PAGES=1
 endif
 
-USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) $(MESA_UTIL_BLAKE3_FLAGS) $(MESA_UTIL_OS_FLAGS) -DNDEBUG
+USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) $(MESA_UTIL_BLAKE3_FLAGS) $(MESA_UTIL_OS_FLAGS) $(MESA_SHADERCACHEFLAGS) -DNDEBUG
 
 %build_linklib mmake=mesa3d-linklib-mesautil libname=mesautil libdir=$(top_libdir) objdir=$(top_builddir)/$(CUR_MESADIR)/util files="$(MESA3DGL_MESAUTIL_SOURCES_C)" cxxfiles="$(MESA3DGL_MESAUTIL_SOURCES_CXX)"
 
-USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) -DEMBEDDED_DEVICE $(MESA_UTIL_BLAKE3_FLAGS) $(MESA_UTIL_OS_FLAGS) -DNDEBUG
+USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) -DEMBEDDED_DEVICE $(MESA_UTIL_BLAKE3_FLAGS) $(MESA_UTIL_OS_FLAGS) $(MESA_SHADERCACHEFLAGS) -DNDEBUG
 
 %build_linklib mmake=mesa3d-linklib-mesadevutil libname=mesadevutil libdir=$(top_libdir) objdir=$(top_builddir)/$(CUR_MESADIR)/devutil files="$(MESA3DGL_MESAUTIL_SOURCES_C)" cxxfiles="$(MESA3DGL_MESAUTIL_SOURCES_CXX)"
 
