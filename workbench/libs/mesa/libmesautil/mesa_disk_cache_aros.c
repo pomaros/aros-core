@@ -32,9 +32,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "util/crc32.h"
 #include "util/disk_cache.h"
 #include "mesa_disk_cache_aros.h"
+
+#define XXH_INLINE_ALL
+#include "util/xxhash.h"
 
 #define CACHE_FILE_MAGIC  0x3143534d            /* "MSC1" */
 #define CACHE_REC_MAGIC   0x4352534d            /* "MSRC" */
@@ -54,7 +56,7 @@ struct cache_file_header
 
 struct cache_record
 {
-    ULONG magic, type, size, crc;               /* crc: key and data */
+    ULONG magic, type, size, sum;               /* sum: type, key and data */
     UBYTE key[CACHE_KEY_SIZE];
 };
 
@@ -79,9 +81,9 @@ struct disk_cache
 
 static const char filelock_name[] = "Mesa shader cache";
 
-static ULONG record_crc(const struct cache_record *rec, const void *data)
+static ULONG record_sum(const struct cache_record *rec, const void *data)
 {
-    return util_hash_crc32(data, rec->size) ^ util_hash_crc32(rec->key, sizeof(rec->key));
+    return XXH32(data, rec->size, XXH32(rec->key, sizeof(rec->key), rec->type));
 }
 
 /* dos.library for the calling task; NULL when it is not a process. */
@@ -257,7 +259,7 @@ begin:
             Close(fh);
             goto begin;
         }
-        if ((rec.size && FRead(fh, e->data, rec.size, 1) != 1) || record_crc(&rec, e->data) != rec.crc)
+        if ((rec.size && FRead(fh, e->data, rec.size, 1) != 1) || record_sum(&rec, e->data) != rec.sum)
         {
             drop_entry(cache, e);
             break;
@@ -422,11 +424,11 @@ static void put_record(struct disk_cache *cache, const cache_key key, ULONG type
     if (size > CACHE_MAX_ITEM)
         return;
     memcpy(rec.key, key, sizeof(rec.key));
-    rec.crc = record_crc(&rec, data);
+    rec.sum = record_sum(&rec, data);
 
     ObtainSemaphore(&cache->lock);
     e = *find_entry(cache, key, type);
-    if (!(e && e->rec.size == rec.size && e->rec.crc == rec.crc) && (e = new_entry(cache, &rec)))
+    if (!(e && e->rec.size == rec.size && e->rec.sum == rec.sum) && (e = new_entry(cache, &rec)))
     {
         memcpy(e->data, data, size);
         link_entry(cache, e);
