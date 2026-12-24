@@ -97,6 +97,81 @@ static ULONG mask_for_bits(UBYTE bits)
     return ((1UL << bits) - 1UL);
 }
 
+/* A big-endian cell of a flattened device tree. */
+static ULONG FlatCell(const UBYTE *p)
+{
+    return ((ULONG)p[0] << 24) | ((ULONG)p[1] << 16) | ((ULONG)p[2] << 8) | p[3];
+}
+
+/* Compared by hand: this resource starts before the C library can be opened. */
+static BOOL FlatSame(const UBYTE *have, const char *want, ULONG length)
+{
+    while (length && *have == (UBYTE)*want)
+        have++, want++, length--;
+    return length == 0;
+}
+
+/*
+ * The bootargs string of /chosen in a flattened device tree, or NULL. Only a
+ * property that ends with a zero inside the tree is returned.
+ */
+static const char *FlatTreeBootArgs(const UBYTE *fdt)
+{
+    ULONG total, structs, strings, offset;
+    LONG depth = 0;
+    BOOL chosen = FALSE;
+
+    if (FlatCell(fdt) != 0xd00dfeed)
+        return NULL;
+    total = FlatCell(fdt + 4);
+    structs = FlatCell(fdt + 8);
+    strings = FlatCell(fdt + 12);
+    for (offset = structs; offset + 4 <= total; )
+    {
+        ULONG token = FlatCell(fdt + offset);
+
+        offset += 4;
+        if (token == 1)             /* a node begins: its name follows */
+        {
+            const char *name = (const char *)fdt + offset;
+            ULONG length = 0;
+
+            while (offset + length < total && name[length])
+                length++;
+            if (offset + length >= total)
+                return NULL;
+            depth++;
+            chosen = depth == 2 && length == 6 && FlatSame((const UBYTE *)name, "chosen", 6);
+            offset = (offset + length + 4) & ~3UL;
+        }
+        else if (token == 2)        /* a node ends */
+        {
+            if (chosen && depth == 2)
+                return NULL;
+            depth--;
+        }
+        else if (token == 3)        /* a property: length, name offset, value */
+        {
+            ULONG length, name;
+
+            if (offset + 8 > total)
+                return NULL;
+            length = FlatCell(fdt + offset);
+            name = strings + FlatCell(fdt + offset + 4);
+            offset += 8;
+            if (length > total - offset || name + 9 > total)
+                return NULL;
+            if (chosen && depth == 2 && FlatSame(fdt + name, "bootargs", 9))
+                return (length > 1 && fdt[offset + length - 1] == 0) ?
+                    (const char *)fdt + offset : NULL;
+            offset = (offset + length + 3) & ~3UL;
+        }
+        else if (token != 4)        /* neither a filler: the end, or not a tree */
+            return NULL;
+    }
+    return NULL;
+}
+
 static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
 {
     struct TagItem *tag, *bootinfo;
@@ -114,6 +189,7 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
     IPTR fb_format = KRN_FB_FORMAT_NONE;
     IPTR fb_size = 0;
     BOOL cmdline = FALSE;
+    const UBYTE *fdt = NULL;
 
     D(bug("[BootLdr] Init\n"));
 
@@ -138,6 +214,10 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
         case KRN_CmdLine:
             GetCmdLine((char *)tag->ti_Data, BootLoaderBase);
             cmdline = TRUE;
+            break;
+
+        case KRN_FlattenedDeviceTree:
+            fdt = (const UBYTE *)tag->ti_Data;
             break;
 
         case KRN_VBEModeInfo:
@@ -187,7 +267,8 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
     }
 
     /* A device-tree boot has no command line tag: its arguments are the
-     * bootargs property of /chosen. */
+     * bootargs property of /chosen, read through openfirmware.resource where
+     * the port has one and from the flattened tree itself otherwise. */
     if (!cmdline)
     {
         APTR OpenFirmwareBase = OpenResource("openfirmware.resource");
@@ -203,6 +284,8 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR BootLoaderBase)
                 GetCmdLine(value, BootLoaderBase);
             OF_CloseKey(key);
         }
+        else if (fdt)
+            GetCmdLine((char *)FlatTreeBootArgs(fdt), BootLoaderBase);
     }
 
     /* Get VESA mode information */
