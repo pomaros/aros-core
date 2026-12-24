@@ -40,6 +40,14 @@ struct KernelBase;
 #if (defined(__x86_64__) || defined(__arm__) || defined(__aarch64__)) && \
     !defined(__AROSPLATFORM_WXSEG__)
 #define ELF_MODULE_ARENA 1
+#define ARENA_SECTION(sh) TRUE
+#elif defined(__AROSPLATFORM_WXSEG__)
+/* Executable sections are allocated and protected one by one. The others all
+ * stay writable, so they can share one allocation; on their own each takes
+ * whole pages, and a program can have tens of thousands of small ones
+ * (.gcc_except_table.<function>). */
+#define ELF_MODULE_ARENA 1
+#define ARENA_SECTION(sh) (!((sh)->flags & SHF_EXECINSTR))
 #endif
 
 /* ELF hunks are ordinary DOS segments - the layout lives in dos/bptr.h */
@@ -361,19 +369,22 @@ _Static_assert(sizeof(struct FullJumpVec) == 16, "branch pool slot size");
 
 /* Partial links can canonicalize a local function reference to a section
  * symbol plus an addend. Retain proof of actual function entry points instead
- * of treating arbitrary intra-section labels as veneer-safe functions. */
+ * of treating arbitrary intra-section labels as veneer-safe functions. The
+ * table of symbol table i is made when the first such branch is out of reach:
+ * most programs have none, and sorting takes a noticeable part of a second
+ * with half a million functions. FALSE means an error, not an answer. */
 static BOOL branch_symbols(struct sheader *sh, ULONG count, struct sheader *extended,
-    struct elf_branch_symbols *tables, struct DosLibrary *DOSBase)
+    struct elf_branch_symbols *tables, ULONG i, struct DosLibrary *DOSBase)
 {
-    ULONG i, j;
-    for (i = 0; i < count; ++i) {
-        struct symbol *symbols;
-        ULONG total, functions = 0;
-        if (sh[i].type != SHT_SYMTAB) continue;
-        symbols = sh[i].addr; total = sh[i].size / sizeof(*symbols);
-        for (j = 0; j < total; ++j)
-            if (ELF_ST_TYPE(symbols[j].info) == STT_FUNC) ++functions;
-        if (!functions) continue;
+    struct symbol *symbols;
+    ULONG j, total, functions = 0;
+
+    if (tables[i].built || sh[i].type != SHT_SYMTAB)
+        return TRUE;
+    symbols = sh[i].addr; total = sh[i].size / sizeof(*symbols);
+    for (j = 0; j < total; ++j)
+        if (ELF_ST_TYPE(symbols[j].info) == STT_FUNC) ++functions;
+    if (functions) {
         if (functions > UINT32_MAX / sizeof(*tables[i].entries) ||
             !(tables[i].entries = AllocVec(functions * sizeof(*tables[i].entries), MEMF_ANY))) {
             SetIoErr(ERROR_NO_FREE_STORE);
@@ -396,19 +407,58 @@ static BOOL branch_symbols(struct sheader *sh, ULONG count, struct sheader *exte
         }
         elf_branch_function_sort(&tables[i]);
     }
+    tables[i].built = 1;
+    return TRUE;
+}
+
+/* The relocations of the executable sections, read once: they are looked at
+ * before the sections are allocated (branch_prepare) and applied afterwards. */
+struct elf_code_relocs { UBYTE *mem; ULONG size; };
+
+static BOOL code_relocs_load(BPTR file, struct sheader *sh, ULONG count,
+    struct elf_code_relocs *relocs, SIPTR *funcarray, struct SRBuffer *srb, struct DosLibrary *DOSBase)
+{
+    uint64_t total = 0;
+    UBYTE *next;
+    ULONG i;
+
+    for (i = 0; i < count; ++i)
+        if (sh[i].type == SHT_RELA && sh[i].size && sh[i].info < count &&
+            (sh[sh[i].info].flags & (SHF_ALLOC | SHF_EXECINSTR)) == (SHF_ALLOC | SHF_EXECINSTR))
+            total += AROS_ROUNDUP2((uint64_t)sh[i].size, 8);
+    if (!total)
+        return TRUE;
+    if (total > UINT32_MAX) {
+        SetIoErr(ERROR_BAD_HUNK);
+        return FALSE;
+    }
+    if (!(relocs->mem = ilsAllocMem((ULONG)total, MEMF_ANY))) {
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return FALSE;
+    }
+    relocs->size = (ULONG)total;
+    next = relocs->mem;
+    for (i = 0; i < count; ++i)
+        if (sh[i].type == SHT_RELA && sh[i].size && sh[i].info < count &&
+            (sh[sh[i].info].flags & (SHF_ALLOC | SHF_EXECINSTR)) == (SHF_ALLOC | SHF_EXECINSTR)) {
+            if (elf_read_block(file, sh[i].offset, next, sh[i].size, funcarray, srb, DOSBase))
+                return FALSE;
+            sh[i].addr = next;
+            next += AROS_ROUNDUP2(sh[i].size, 8);
+        }
     return TRUE;
 }
 
 /* Reserve only branches that can need veneers. Same-section distances are
- * already known; cross-section placement is not known until allocation. The
- * scan retains no relocation array and uses the existing bounded read cache. */
-static BOOL branch_prepare(BPTR file, struct sheader *sh, ULONG count,
+ * already known; cross-section placement is not known until allocation. */
+static BOOL branch_prepare(struct sheader *sh, ULONG count,
     struct sheader *extended, struct elf_branch_pool *pools,
-    struct elf_branch_symbols *functions, SIPTR *funcarray, struct SRBuffer *srb, struct DosLibrary *DOSBase)
+    struct elf_branch_symbols *functions, struct DosLibrary *DOSBase)
 {
     ULONG i;
     for (i = 0; i < count; ++i) {
         struct sheader *r = &sh[i], *symbols, *code;
+        const struct rela *rel;
         ULONG n;
         if (r->type != SHT_RELA || !r->size) continue;
         if (r->info >= count || r->link >= count) goto invalid;
@@ -418,16 +468,13 @@ static BOOL branch_prepare(BPTR file, struct sheader *sh, ULONG count,
         if (r->entsize != sizeof(struct rela) || r->size % r->entsize ||
             symbols->type != SHT_SYMTAB || !symbols->addr ||
             symbols->size % sizeof(struct symbol)) goto invalid;
-        for (n = 0; n < r->size / r->entsize; ++n) {
-            struct rela rel;
+        rel = (const struct rela *)r->addr;
+        for (n = r->size / r->entsize; n; --n, ++rel) {
             struct symbol *symbol;
             ULONG type, index, section;
-            uint64_t position = (uint64_t)r->offset + (uint64_t)n * r->entsize;
-            if (position > UINT32_MAX - sizeof(rel) || elf_read_block(file, (ULONG)position,
-                    &rel, sizeof(rel), funcarray, srb, DOSBase)) return FALSE;
-            type = ELF_R_TYPE(rel.info);
+            type = ELF_R_TYPE(rel->info);
             if (type != R_AARCH64_CALL26 && type != R_AARCH64_JUMP26) continue;
-            index = ELF_R_SYM(rel.info);
+            index = ELF_R_SYM(rel->info);
             if (index >= symbols->size / sizeof(struct symbol)) goto invalid;
             symbol = &((struct symbol *)symbols->addr)[index];
             section = symbol->shindex;
@@ -437,14 +484,17 @@ static BOOL branch_prepare(BPTR file, struct sheader *sh, ULONG count,
                 section = ((ULONG *)extended->addr)[index];
             }
             if (section != SHN_ABS && section >= count) goto invalid;
-            if (section == r->info && elf_branch_reachable(rel.offset,
-                    symbol->value + rel.addend)) continue;
+            if (section == r->info && elf_branch_reachable(rel->offset,
+                    symbol->value + rel->addend)) continue;
             if (ELF_ST_TYPE(symbol->info) != STT_FUNC &&
-                (section == SHN_ABS || section == r->info) &&
-                !(ELF_ST_TYPE(symbol->info) == STT_SECTION &&
-                  elf_branch_function_contains(&functions[r->link], section,
-                      symbol->value + rel.addend))) continue;
-            if (!elf_branch_reserve(&pools[r->info], code->size, rel.offset)) goto invalid;
+                (section == SHN_ABS || section == r->info)) {
+                if (ELF_ST_TYPE(symbol->info) != STT_SECTION) continue;
+                if (!branch_symbols(sh, count, extended, functions, r->link, DOSBase))
+                    return FALSE;
+                if (!elf_branch_function_contains(&functions[r->link], section,
+                        symbol->value + rel->addend)) continue;
+            }
+            if (!elf_branch_reserve(&pools[r->info], code->size, rel->offset)) goto invalid;
         }
     }
     return TRUE;
@@ -1395,7 +1445,12 @@ static int relocate
                 /* signed 26-bit immediate: [-2^25, 2^25 - 1] */
                 if (imm26 < -((SIPTR)1 << 25) || imm26 > (((SIPTR)1 << 25) - 1)) {
                     IPTR slot = 0;
-                    BOOL eligible = ELF_ST_TYPE(sym->info) == STT_FUNC ||
+                    BOOL eligible;
+
+                    if (functions && ELF_ST_TYPE(sym->info) == STT_SECTION &&
+                        !branch_symbols(sh, shnum, symtab_shndx, functions, shrel->link, DOSBase))
+                        return 0;
+                    eligible = ELF_ST_TYPE(sym->info) == STT_FUNC ||
                         (sym->shindex != SHN_ABS && shindex < shnum &&
                          shindex != shrel->info) ||
                         (functions && ELF_ST_TYPE(sym->info) == STT_SECTION &&
@@ -2192,6 +2247,7 @@ static BPTR load_seg_elf_int
     struct elf_tls *tls = NULL;
     struct elf_branch_pool *branches = NULL;
     struct elf_branch_symbols *functions = NULL;
+    struct elf_code_relocs code_relocs = { 0 };
 #endif
 
     /* load and validate ELF header */
@@ -2277,9 +2333,9 @@ static BPTR load_seg_elf_int
         !(functions = AllocVec(int_shnum * sizeof(*functions), MEMF_ANY | MEMF_CLEAR))) {
         SetIoErr(ERROR_NO_FREE_STORE); goto error;
     }
-    if (!branch_symbols(sh, int_shnum, symtab_shndx, functions, DOSBase) ||
-        !branch_prepare(file, sh, int_shnum, symtab_shndx, branches,
-            functions, funcarray, &srb, DOSBase)) goto error;
+    if (!code_relocs_load(file, sh, int_shnum, &code_relocs, funcarray, &srb, DOSBase) ||
+        !branch_prepare(sh, int_shnum, symtab_shndx, branches,
+            functions, DOSBase)) goto error;
     if (!tls_prepare(&tls_state, sh, int_shnum, symtab_shndx, DOSBase))
         goto error;
     if (tls_state.offset)
@@ -2314,10 +2370,11 @@ static BPTR load_seg_elf_int
         if ((sh[i].flags & SHF_ALLOC) && sh[i].size)
         {
             if (sh[i].flags & SHF_EXECINSTR)
-            {
                 exec_hunk_seen = TRUE;
+            if (!ARENA_SECTION(&sh[i]))
+                continue;
+            if (sh[i].flags & SHF_EXECINSTR)
                 arena_flags |= MEMF_EXECUTABLE;
-            }
 
             do_align = (exec_hunk_seen && sh[i].addralign >= 2) ? TRUE : FALSE;
             arena_size += AROS_ROUNDUP2(elf_hunk_size(&sh[i], do_align,
@@ -2347,6 +2404,7 @@ static BPTR load_seg_elf_int
         arena = ilsAllocMem(arena_size,
             arena_flags | MEMF_PUBLIC | MEMF_CLEAR | (force31 ? MEMF_31BIT : 0));
 
+#if !defined(__AROSPLATFORM_WXSEG__)
         if (arena && TypeOfMem(arena) == 0)
         {
             /*
@@ -2358,6 +2416,7 @@ static BPTR load_seg_elf_int
             ilsFreeMem(arena, arena_size);
             arena = NULL;
         }
+#endif
 
         if (arena)
         {
@@ -2393,7 +2452,11 @@ static BPTR load_seg_elf_int
 #else
                                NULL,
 #endif
-                               arena ? &arena_cursor : NULL,
+#if defined(ELF_MODULE_ARENA)
+                               arena && ARENA_SECTION(&sh[i]) ? &arena_cursor : NULL,
+#else
+                               NULL,
+#endif
                                force31 ? MEMF_31BIT : 0, &srb, DOSBase))
                     goto error;
             }
@@ -2452,7 +2515,17 @@ static BPTR load_seg_elf_int
             }
             if (!sh[sh[i].info].addr)
                 continue;
-            sh[i].addr = load_block(file, sh[i].offset, sh[i].size, funcarray, &srb, DOSBase);
+#if defined(__aarch64__)
+            /* The header comes from the file: only an address inside our own
+               block says that the relocations are in memory already. */
+            BOOL loaded = code_relocs.mem && (UBYTE *)sh[i].addr >= code_relocs.mem &&
+                (UBYTE *)sh[i].addr < code_relocs.mem + code_relocs.size;
+#else
+            BOOL loaded = FALSE;
+#endif
+
+            if (!loaded)
+                sh[i].addr = load_block(file, sh[i].offset, sh[i].size, funcarray, &srb, DOSBase);
             if (!sh[i].addr || !relocate(&eh, sh, i, int_shnum, symtab_shndx, reloc_out_of_range,
 #if defined(__aarch64__)
                                          tls, branches, functions,
@@ -2462,7 +2535,8 @@ static BPTR load_seg_elf_int
                                          DOSBase))
                 goto error;
 
-            ilsFreeMem(sh[i].addr, sh[i].size);
+            if (!loaded)
+                ilsFreeMem(sh[i].addr, sh[i].size);
             sh[i].addr = NULL;
         }
     }
@@ -2567,6 +2641,8 @@ end:
         for (i = 0; i < int_shnum; ++i) FreeVec(functions[i].entries);
         FreeVec(functions);
     }
+    if (code_relocs.mem)
+        ilsFreeMem(code_relocs.mem, code_relocs.size);
     FreeVec(branches);
     FreeVec(tls_state.by_sym);
     FreeVec(tls_state.offset);

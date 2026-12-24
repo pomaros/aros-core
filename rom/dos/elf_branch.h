@@ -8,7 +8,7 @@
 #include <stddef.h>
 
 struct elf_branch_function { uint64_t value; uint32_t section; };
-struct elf_branch_symbols { struct elf_branch_function *entries; uint32_t count; };
+struct elf_branch_symbols { struct elf_branch_function *entries; uint32_t count; uint32_t built; };
 
 static inline int elf_branch_function_less(struct elf_branch_function a,
                                             struct elf_branch_function b)
