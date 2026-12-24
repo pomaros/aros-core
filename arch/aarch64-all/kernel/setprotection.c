@@ -33,6 +33,57 @@ static void replace(const struct AArch64ProtectionOps *ops,
     ops->invalidate(ops->context);
 }
 
+int AArch64PublishPages(const struct AArch64ProtectionOps *ops, uint64_t ttbr0,
+    uint64_t tcr, uint64_t address, uint64_t end, enum AArch64PublishStep step)
+{
+    const uint64_t closed = AP_USER | AP_RO | PXN | UXN;
+    unsigned tg = (unsigned)((tcr >> 14) & 3), page_bits = tg == 0 ? 12 : 14;
+    unsigned stride = page_bits - 3, va_bits = 64 - (unsigned)(tcr & 63);
+    uint64_t page_size = UINT64_C(1) << page_bits, count = page_size / 8;
+    uint64_t mask = UINT64_C(0x0000ffffffffffff) & ~(page_size - 1);
+
+    /* The same limits as below. */
+    if (!ops || !ops->resolve || !ops->clean || (tg != 0 && tg != 2) ||
+        (tcr & ((UINT64_C(1) << 7) | (UINT64_C(3) << 39) | (UINT64_C(1) << 59))) ||
+        ((tcr >> 32) & 7) > 5 || va_bits < 25 || va_bits > 48 ||
+        address >= end || (end - 1) >> va_bits || ((address | end) & (page_size - 1)))
+        return 0;
+    while (address < end) {
+        uint64_t *table = ops->resolve(ops->context, ttbr0 & mask), *first;
+        unsigned level = 3 - (va_bits - page_bits - 1) / stride;
+        uint64_t index, changed = 0;
+        int good = 1;
+
+        for (; table && level < 3; ++level) {
+            uint64_t desc = table[(address >> (page_bits + stride * (3 - level))) & (count - 1)];
+            if ((desc & TYPE) != TABLE || (desc & TABLE_RESTRICTIONS))
+                return 0;
+            table = ops->resolve(ops->context, desc & mask);
+        }
+        if (!table)
+            return 0;
+        index = (address >> page_bits) & (count - 1);
+        first = &table[index];
+        for (; index < count && address < end; ++index, address += page_size) {
+            uint64_t desc = table[index];
+            if ((desc & (CONTIGUOUS | GUARDED | TYPE)) != TABLE ||
+                (desc & (PXN | UXN)) != (PXN | UXN) ||
+                (step == AARCH64_PUBLISH_EXECUTE && (desc & closed) != closed)) {
+                good = 0;
+                break;
+            }
+            __atomic_store_n(&table[index], step == AARCH64_PUBLISH_SEAL ?
+                desc | closed : desc & ~(PXN | UXN), __ATOMIC_RELAXED);
+            ++changed;
+        }
+        if (changed)
+            ops->clean(ops->context, first, (size_t)changed * sizeof(*first));
+        if (!good)
+            return 0;
+    }
+    return 1;
+}
+
 int AArch64ProtectPage(const struct AArch64ProtectionOps *ops, uint64_t ttbr0,
     uint64_t tcr, uint64_t address, unsigned permissions)
 {

@@ -58,4 +58,23 @@ struct AArch64ProtectionOps {
 int AArch64ProtectPage(const struct AArch64ProtectionOps *, uint64_t ttbr0,
     uint64_t tcr, uint64_t address, unsigned permissions);
 
+/* Two steps that give the data pages [address, end) execution at EL0 and EL1
+ * without a moment in which a page has no translation: only permission bits of
+ * live leaves change, for which the architecture asks no break-before-make, so
+ * nobody has to be stopped. AARCH64_PUBLISH_SEAL makes readable, writable or
+ * already read-only NX leaves read-only for EL0 and EL1, still NX.
+ * AARCH64_PUBLISH_EXECUTE grants execution to leaves that are in exactly that
+ * state. Each returns 1, or 0 at the first leaf in another state: guard, block,
+ * hole, executable page. Leaves before it are changed; the caller may finish
+ * with AArch64ProtectPage, or give the pages back.
+ *
+ * Only resolve and clean are used. The caller serializes mutations, and owes,
+ * after the SEAL of the whole range, an invalidation of the range in the whole
+ * inner shareable domain and then cache maintenance of the code; after EXECUTE,
+ * an invalidation again. Nobody may write the pages, or run them, before the
+ * second one is complete. */
+enum AArch64PublishStep { AARCH64_PUBLISH_SEAL, AARCH64_PUBLISH_EXECUTE };
+int AArch64PublishPages(const struct AArch64ProtectionOps *, uint64_t ttbr0,
+    uint64_t tcr, uint64_t address, uint64_t end, enum AArch64PublishStep step);
+
 #endif

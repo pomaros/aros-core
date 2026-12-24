@@ -130,8 +130,8 @@ the migration and concurrent mask changes in developer/debug/test/smp/smpaffinit
 ## Large native executable mappings on Apple SMP
 
 Keep both scheduling policies off. Record the initial mode with
-`Placement rx` before changing it. The current kernel starts in `pace`.
-Earlier RX2 images started in `off`. On one boot compare one candidate at
+`Placement rx` before changing it. The current kernel starts in `publish`.
+Earlier RX2 images started in `pace` or `off`. On one boot compare one candidate at
 a time to `Placement rx off`. Restore the recorded mode after the series.
 Use `Placement rx off` to revert to per-page publication if needed.
 Only read/execute requests for at least 1 MiB wholly inside the code window
@@ -148,10 +148,16 @@ back to full invalidation.
 | burst | 16 | single VA | none |
 | gap | 16 | full | 12 µs |
 | pace | 16 | single VA | 12 µs |
+| publish | none | full, twice per program | none |
 
-For the last two modes the publisher briefly waits between groups with the
+`publish` changes the permission bits of live leaves in place: read-only and
+not executable, cache maintenance, then executable. No page is without a
+translation, so no processor is stopped. A range with a page in another state
+(a guard, a hole, code that already runs) is done as in `pace`.
+
+In `gap` and `pace` the publisher briefly waits between groups with the
 lock released. It skips the interval for masked interrupts, Disable, Forbid
-and missing task context. RX2 counts intervals reaching the deadline as
+and missing task context. RX3 counts intervals reaching the deadline as
 `gaps`. Reject a paced run with no gaps. The private control version changed
 so build Placement from the matching sources.
 
@@ -165,6 +171,6 @@ timeout, crash, failed close or unexpected policy. Check the kernel log for
 long individual stops. A switch cannot cancel an in-flight call.
 
 Run `python3 ../restricted_alias_host/rxbatch.py` from this directory.
-It checks all six modes with the native protection loop and the AArch64 page
+It checks all seven modes with the native protection loop and the AArch64 page
 table walker on host memory. The host spies verify calls to cache and TLB
 operations. Actual CPU stop duration and coherence need target testing.

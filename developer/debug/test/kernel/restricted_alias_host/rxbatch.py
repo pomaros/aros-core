@@ -24,17 +24,22 @@ invalidate = invalidate.replace(
     'assert(held && locked && va == (base >> 12) + invalidations / 4); ++narrow; ++invalidations;')
 invalidate = invalidate.replace(
     '__asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");',
-    'assert(held && locked); ++invalidations;')
+    'assert(locked && (held || in_place())); ++invalidations;')
 body = body.replace('__asm__ volatile("yield" ::: "memory");', 'assert(!held && !locked);')
 body = body[:body.index("static void clean_descriptors(")] + r"""
 static void clean_descriptors(void *c,const void *slot,size_t n) {
-    assert(c && slot && n==8 && locked && held);
+    assert(c && slot && locked);
+    if(held)assert(n==8);else{assert(n>=8 && n%8==0);cleaned+=n/8;}
 }
 """ + invalidate + r"""
 static void synchronize_code_page(void *c,uint64_t p,size_t n) {
-    assert(c && held && p==base+syncs*4096 && n==4096);
-    uint64_t v=leaf[origin+syncs++];
-    assert((v&(PXN|UXN|AP_RO))==(PXN|UXN|AP_RO));
+    assert(!!c==!!held && p==base+syncs*4096 && (held ? n==4096 : n && n<=64*4096));
+    /* Never while a stale translation may still allow writing. */
+    if(!held)assert(invalidations==1);
+    for(;n;n-=4096){
+        uint64_t v=leaf[origin+syncs++];
+        assert((v&(PXN|UXN|AP_RO))==(PXN|UXN|AP_RO));
+    }
 }
 """ + body[body.index("static uintptr_t protect_operation("):]
 for register, variable, value in [("ttbr0_el1","ttbr0","(uintptr_t)tables"),
@@ -77,7 +82,8 @@ pre = r"""
 typedef struct {int ThisTask,IDNestCnt,TDNestCnt;} tls_t;
 static tls_t tls;
 static struct AROSAppleRuntimeLocal {unsigned interrupt_depth; tls_t *exec_tls;} local;
-static unsigned narrow,saved,stalled;
+static unsigned narrow,saved,stalled,cleaned;
+static int in_place(void);
 static _Alignas(4096) uint64_t tables[3][512], leaf[1024];
 static uint64_t base,clock_us;
 static unsigned locked,held,stops,fail_at,origin,syncs,invalidations,aliases,records,arena;
@@ -98,6 +104,12 @@ static int AROSAppleRestrictedProtectAliases(uintptr_t p,uint64_t t,unsigned f){
 """
 post = r"""
 #define control AROSAppleRXBatchControl
+/* Whole TLB: only once all pages are sealed, or all are executable. */
+static int in_place(void) {
+    uint64_t want=invalidations ? 0 : (PXN|UXN);
+    for(unsigned i=0;i<257;++i)if((leaf[origin+i]&(PXN|UXN|AP_RO))!=(AP_RO|want))return 0;
+    return 1;
+}
 static void reset(unsigned mode) {
     memset(tables,0,sizeof tables);
     origin=505; /* batch crosses a 2 MiB table boundary */
@@ -107,12 +119,12 @@ static void reset(unsigned mode) {
     tables[2][0]=(uintptr_t)leaf|3;
     tables[2][1]=(uintptr_t)(leaf+512)|3;
     for(unsigned i=0;i<1024;++i) leaf[i]=((i+1)*4096)|3|AF|AP_USER|PXN|UXN;
-    locked=held=stops=fail_at=syncs=invalidations=aliases=records=arena=0;
+    locked=held=stops=fail_at=syncs=invalidations=aliases=records=arena=cleaned=0;
     local.exec_tls=&tls;
     tls=(tls_t){1,-1,-1};
     saved=0x80; /* native FIQ enabled */
     stalled=narrow=control.gaps=0;
-    control.policy=mode | (27U << 3);
+    control.policy=mode | (27U << 4);
     control.ranges=control.pages=control.rendezvous=control.failures=control.elapsed_us=0;
 }
 int main(void) {
@@ -132,6 +144,26 @@ int main(void) {
             assert(leaf[i]==(((i+1)*4096)|3|AF|AP_USER|perms));
         }
     }
+    /* In place: nobody is stopped, two invalidations for the whole program. */
+    reset(15);
+    assert(AROSApplePageProtect((void *)(base+1),256*4096,RX));
+    assert(!stops && !control.rendezvous && !control.gaps && !aliases && !narrow);
+    assert(syncs==257 && invalidations==2 && cleaned==2*257 && !held && !locked);
+    assert(records==1 && control.pages==257 && control.ranges==1 && !control.failures);
+    for(unsigned i=0;i<1024;++i) {
+        uint64_t perms=(i>=origin && i<origin+257)?AP_RO:(PXN|UXN);
+        assert(leaf[i]==(((i+1)*4096)|3|AF|AP_USER|perms));
+    }
+    /* A page in another state: the whole range goes the old way. */
+    for(unsigned odd=0;odd<257;odd+=64) {
+        reset(AROS_RX_PUBLISH|AROS_RX_GROUP);leaf[origin+odd]=(leaf[origin+odd]&~(PXN|UXN))|AP_RO;
+        assert(AROSApplePageProtect((void *)base,257*4096,RX));
+        assert(stops==17 && syncs==257 && invalidations>=257 && records==1);
+        for(unsigned i=0;i<257;++i) assert(leaf[origin+i]==(((origin+i+1)*4096)|3|AF|AP_USER|AP_RO));
+    }
+    reset(AROS_RX_PUBLISH|AROS_RX_GROUP);leaf[origin+19]=0;
+    assert(!AROSApplePageProtect((void *)base,256*4096,RX));
+    assert(!locked && !held && !records && control.failures==1);
     for(unsigned guard=0;guard<6;++guard) {
         reset(7);
         switch(guard){
@@ -186,7 +218,7 @@ int main(void) {
     assert(!AROSApplePageProtect((void *)base,8*4096,MAP_Readable|MAP_Writable));
     assert(!records && !held && !locked);
     puts("PASS data pages already as asked: no stop, one stop per page that differs");
-    puts("PASS 257 RX pages, 6 modes, 257 vs 17 stops, TLB addresses, gap guards, failures and scope");
+    puts("PASS 257 RX pages, 7 modes, 257, 17 and no stops, TLB addresses, gap guards, failures and scope");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

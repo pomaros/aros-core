@@ -23,7 +23,7 @@ static uint64_t allocate(void *ctx, unsigned bits)
 static void clean(void *ctx, const void *p, size_t size)
 {
     (void)ctx; (void)p;
-    assert(size == 8 || size == (1U << pagebits));
+    assert(size % 8 == 0 && size <= (1U << pagebits));
     ++cleans;
 }
 static void invalidate(void *ctx) { (void)ctx; ++invalidations; }
@@ -122,6 +122,56 @@ static void exercise(unsigned bits, unsigned va_bits)
     assert(cleans >= invalidations);
 }
 
+/* Code published in place: only permission bits of live leaves change. */
+static void publish(unsigned bits)
+{
+    const uint64_t rw = 3 | (1 << 10) | (1 << 6) | (UINT64_C(3) << 53), ro = 1 << 7;
+    uint64_t tcr = 64 - 39 + (bits == 14 ? UINT64_C(2) << 14 : 0), root = UINT64_C(1) << bits;
+    uint64_t size = root, count = size / 8, from = (count - 3) * size, to = (count + 5) * size;
+    unsigned level2 = 1, i;
+    uint64_t *a = tables[level2 + 1], *b = tables[level2 + 2];
+    pagebits = bits;
+    for (unsigned odd = 0; odd <= 8; ++odd) {
+        static const uint64_t states[] = { 0, 1, UINT64_C(1) << 52, UINT64_C(1) << 58, 1 << 7 };
+        for (unsigned state = 0; state < (odd == 8 ? 1 : 5); ++state) {
+            memset(tables, 0, sizeof(tables));
+            tables[0][0] = UINT64_C(2) << bits | 3;
+            tables[level2][0] = (uint64_t)(level2 + 2) << bits | 3;
+            tables[level2][1] = (uint64_t)(level2 + 3) << bits | 3;
+            for (i = 0; i < count; ++i) { a[i] = i * size | rw; b[i] = (i + count) * size | rw; }
+            uint64_t *slot = odd < 3 ? &a[count - 3 + odd] : &b[odd - 3];
+            /* hole, block, contiguous, guard, and a page that already runs */
+            if (odd < 8)
+                *slot = state < 2 ? states[state] : state == 4 ? (*slot & ~(UINT64_C(3) << 53)) | ro :
+                    *slot | states[state];
+            uint64_t before = odd < 8 ? *slot : 0;
+            cleans = invalidations = 0;
+            int done = AArch64PublishPages(&ops, root, tcr, from, to, AARCH64_PUBLISH_SEAL);
+            assert(done == (odd == 8) && !invalidations);
+            if (odd < 8) { assert(*slot == before); continue; }
+            for (i = 0; i < count; ++i) {
+                assert(a[i] == ((i * size) | rw | (i >= count - 3 ? ro : 0)));
+                assert(b[i] == (((i + count) * size) | rw | (i < 5 ? ro : 0)));
+            }
+            assert(!AArch64PublishPages(&ops, root, tcr, from, to + size, AARCH64_PUBLISH_EXECUTE));
+            assert(!(b[4] & (UINT64_C(3) << 53)) && b[5] == (((5 + count) * size) | rw));
+            for (i = 0; i < 5; ++i) b[i] |= UINT64_C(3) << 53;
+            for (i = 0; i < 3; ++i) a[count - 3 + i] |= UINT64_C(3) << 53;
+            assert(AArch64PublishPages(&ops, root, tcr, from, to, AARCH64_PUBLISH_EXECUTE));
+            for (i = 0; i < count; ++i) {
+                uint64_t open = (rw & ~(UINT64_C(3) << 53)) | ro;
+                assert(a[i] == ((i * size) | (i >= count - 3 ? open : rw)));
+                assert(b[i] == (((i + count) * size) | (i < 5 ? open : rw)));
+            }
+        }
+    }
+    assert(!AArch64PublishPages(&ops, root, tcr, from, from, AARCH64_PUBLISH_SEAL));
+    assert(!AArch64PublishPages(&ops, root, tcr, from + 8, to, AARCH64_PUBLISH_SEAL));
+    assert(!AArch64PublishPages(&ops, root, tcr, from, (UINT64_C(1) << 39) + size, AARCH64_PUBLISH_SEAL));
+    tables[level2][0] |= UINT64_C(1) << 61;
+    assert(!AArch64PublishPages(&ops, root, tcr, from, to, AARCH64_PUBLISH_SEAL));
+}
+
 int main(void)
 {
     extern void test_guarded_stack(void);
@@ -134,6 +184,8 @@ int main(void)
     exercise(14, 48);
     exercise(14, 39);
     exercise(14, 32);
+    publish(12);
+    publish(14);
     puts("AARCH64-PROTECTION HOST PASS granules=4K,16K roots=L0,L1,L2 guard-restore wx-rejected bounds");
     return 0;
 }

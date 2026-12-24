@@ -30,7 +30,7 @@ struct AROSAppleRXBatch AROSAppleRXBatchControl = {
     .version = AROS_RX_BATCH_VERSION, .size = sizeof(struct AROSAppleRXBatch),
     /* Groups of sixteen pages, leaf invalidation, a pause between groups:
      * loading a large program no longer stops the other CPUs page by page. */
-    .policy = AROS_RX_GROUP | AROS_RX_LEAF | AROS_RX_GAP
+    .policy = AROS_RX_GROUP | AROS_RX_LEAF | AROS_RX_GAP | AROS_RX_PUBLISH
 };
 #endif
 
@@ -199,6 +199,65 @@ static unsigned rx_peer_gap(void)
 }
 #endif
 
+#if defined(__AROSEXEC_SMP__)
+/* A large program becomes executable: its pages are changed in place, in a few
+ * passes over the leaf tables under the map lock, with one invalidation of the
+ * TLBs after each pass. Page by page, with a rendezvous for every sixteen, a
+ * 225 MB program stopped all processors 3600 times and took 160 ms. The code
+ * window has no aliases in restricted domains (ProtectAliases). */
+#define PUBLISH_TABLE_PAGES 512U
+#define PUBLISH_CODE_PAGES 64U
+static enum AArch64PublishStep publish_step;
+static uintptr_t publish_pages(void)
+{
+    const struct AArch64ProtectionOps ops={.context=&protection_operation,
+        .resolve=resolve_table,.clean=clean_descriptors};
+    uint64_t ttbr0,tcr;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
+    __asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));
+    return AArch64PublishPages(&ops,ttbr0,tcr,protection_operation.address,
+        protection_operation.end,publish_step);
+}
+static uintptr_t publish_invalidate(void)
+{
+    protection_operation.leaf_only=0;
+    invalidate_translation(&protection_operation);
+    return 1;
+}
+static uintptr_t publish_code(void)
+{
+    synchronize_code_page(NULL,protection_operation.address,
+        protection_operation.end-protection_operation.address);
+    return 1;
+}
+static uintptr_t publish_pass(uintptr_t (*work)(void),enum AArch64PublishStep step,
+    uintptr_t start,uintptr_t end,uintptr_t pages)
+{
+    uintptr_t done=1;
+    while (done && start<end) {
+        uintptr_t next=(end-start)/AROS_APPLE_PAGE_SIZE>pages ?
+            start+pages*AROS_APPLE_PAGE_SIZE : end;
+        uint64_t saved=AROSApplePageMapAcquire();
+        protection_operation.address=start;
+        protection_operation.end=next;
+        publish_step=step;
+        done=AROSAppleRuntimeSupervisor(work);
+        AROSAppleMemoryLockRelease(&AROSApplePageMapLock,saved);
+        start=next;
+    }
+    return done;
+}
+/* 0: some page was in another state, and the loop below has to do it all. */
+static uintptr_t publish_range(uintptr_t start,uintptr_t end)
+{
+    return publish_pass(publish_pages,AARCH64_PUBLISH_SEAL,start,end,PUBLISH_TABLE_PAGES) &&
+        publish_pass(publish_invalidate,AARCH64_PUBLISH_SEAL,start,start+1,1) &&
+        publish_pass(publish_code,AARCH64_PUBLISH_SEAL,start,end,PUBLISH_CODE_PAGES) &&
+        publish_pass(publish_pages,AARCH64_PUBLISH_EXECUTE,start,end,PUBLISH_TABLE_PAGES) &&
+        publish_pass(publish_invalidate,AARCH64_PUBLISH_EXECUTE,start,start+1,1);
+}
+#endif
+
 /* Status-bearing internal entry: never release backing after a failed restore.
  * Public KrnSetProtection has a historical void return type. */
 int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
@@ -252,6 +311,10 @@ int AROSApplePageProtect(void *address, uint32_t length, uint32_t flags)
     uint64_t began = measure ? AROSAppleSMPTimeUS() : 0;
     uint64_t stops = 0;
     uintptr_t pages = (end - start) / AROS_APPLE_PAGE_SIZE;
+    if ((mode & AROS_RX_PUBLISH) && permissions == (AARCH64_PROTECT_READ |
+            AARCH64_PROTECT_EXEC | AARCH64_PROTECT_USER | AARCH64_PROTECT_EXEC_BOTH) &&
+            publish_range(start, end))
+        start = end;
 #endif
     while (start < end) {
         /* Arena leaves are already split. Bound the rendezvous to 64 pages
