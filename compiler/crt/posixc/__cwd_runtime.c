@@ -409,10 +409,15 @@ BOOL __cwd_admission_enter(struct __cwd_admission *a)
 struct Library *__cwd_admission_leave(struct __cwd_admission *a)
 {
     struct Library *worker = a ? a->worker : NULL;
+    struct PosixCIntBase *base = (struct PosixCIntBase *)worker;
     if (a) {
         __fd_namespace_drop(a->descriptors);
         __cwd_context_release(a->context);
         FreeVec(a);
+        /* the thread itself leaves, not one that abandons it frozen */
+        if (base && base->cwd_runtime &&
+            base->cwd_runtime->owner_id == GetETaskID(FindTask(NULL)))
+            __fd_thread_over(base);
     }
     return worker; /* caller closes after returning out of this module */
 }

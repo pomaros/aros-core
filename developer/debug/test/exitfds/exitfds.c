@@ -602,6 +602,14 @@ static void case_thread(const char *how)
         PASS(name);
 }
 
+/* ExitFdsTest <name>: only the cases whose name contains it */
+static const char *only;
+
+static int wanted(const char *name)
+{
+    return !only || strstr(name, only);
+}
+
 int main(int argc, char **argv)
 {
     self = argv[0];
@@ -620,20 +628,21 @@ int main(int argc, char **argv)
         return idle(argv[2], argv[3]);
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    case_pipe("read");
-    case_pipe("fread");
-    case_pipe("poll");
-    case_lock("wait");
-    case_lock("fread");
-    case_lock("flock");
-    case_lock("spin");
-    case_lock("held");
-    case_lock("heldthread");
-    case_lock("heldlinked");
-    case_pty("read");
-    case_pty("fread");
-    case_thread("end");
-    case_thread("exit");
+    only = argc == 2 ? argv[1] : NULL;
+    if (wanted("pipe-read")) case_pipe("read");
+    if (wanted("pipe-fread")) case_pipe("fread");
+    if (wanted("pipe-poll")) case_pipe("poll");
+    if (wanted("lock-wait")) case_lock("wait");
+    if (wanted("lock-fread")) case_lock("fread");
+    if (wanted("lock-flock")) case_lock("flock");
+    if (wanted("lock-spin")) case_lock("spin");
+    if (wanted("lock-held")) case_lock("held");
+    if (wanted("lock-heldthread")) case_lock("heldthread");
+    if (wanted("lock-heldlinked")) case_lock("heldlinked");
+    if (wanted("pty-read")) case_pty("read");
+    if (wanted("pty-fread")) case_pty("fread");
+    if (wanted("thread-end")) case_thread("end");
+    if (wanted("thread-exit")) case_thread("exit");
     printf("[XFD] result=%s pass=%d fail=%d\n", failed ? "FAIL" : "PASS", passed, failed);
     return failed ? 5 : 0;
 }

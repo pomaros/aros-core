@@ -1143,9 +1143,10 @@ void __exit_fd(struct PosixCIntBase *PosixCBase)
    opens the base before the program's first instruction, one it loads
    later, after it.
 
-   A thread of the program is a Process of its own, with its own base: the
-   end of its entry function ends that one likewise, which would otherwise
-   keep the program's table for as long as a library the thread loaded. */
+   A thread of the program is a Process of its own, with its own base, which
+   would keep the program's table for as long as a library the thread loaded:
+   it ends likewise, but already when the thread leaves the program
+   (__fd_thread_over()). */
 static void program_over(APTR data)
 {
     struct PosixCIntBase *base = data;
@@ -1159,6 +1160,19 @@ static void program_over(APTR data)
     }
     __GM_RetireBase(base);
     __stdio_orphan(base);
+}
+
+/* The calling thread leaves its program and closes its base next
+   (__cwd_admission_leave()). What else is open on it belongs to libraries the
+   thread loaded, so the base ends here, and not only with the thread's
+   Process: that is after pthread_join() has returned, when the program may
+   use the standard streams those libraries name. */
+void __fd_thread_over(struct PosixCIntBase *base)
+{
+    if (!base->program_follows || __GM_GetBaseOpenCount(base) < 2)
+        return;
+    RemProgramEndHook(&base->program_end);
+    program_over(base);
 }
 
 static int follow_program(struct PosixCIntBase *base)

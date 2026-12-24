@@ -97,6 +97,7 @@ void __fcb_put(fcb *file);
    is frozen inside the table, nothing was given back. */
 struct PosixCIntBase;
 BOOL __fd_abandon(struct PosixCIntBase *frozen);
+void __fd_thread_over(struct PosixCIntBase *base);
 
 /* privflags */
 #define _FCB_ISDIR        ((unsigned int)1<<0)
