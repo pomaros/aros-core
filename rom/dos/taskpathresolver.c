@@ -17,6 +17,17 @@ struct DosPathResolver *__dos_task_path_resolver(void)
     return (struct DosPathResolver *)GetTaskStorageSlot(slot);
 }
 
+struct DosPathResolver *__dos_task_path_resolver_swap(struct DosPathResolver *resolver)
+{
+    struct DosPathResolver *old = __dos_task_path_resolver();
+    APTR TaskResBase;
+
+    /* A Task that has a resolver has its storage slot: this cannot fail. */
+    if (old != resolver && (TaskResBase = OpenResource("task.resource")))
+        SetTaskStorageSlot(path_slot, (IPTR)resolver);
+    return old;
+}
+
 /* Install one resolver instance per Task, or remove it with NULL. The caller
  * owns its callback, data and resolver until it unregisters them, and must
  * own the callback module throughout registration and any admitted call.

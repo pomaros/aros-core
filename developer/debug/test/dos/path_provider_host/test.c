@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sched.h>
 typedef int32_t LONG;
+typedef uint8_t UBYTE;
 typedef uint32_t ULONG;
 typedef intptr_t SIPTR;
 typedef uintptr_t IPTR, BPTR;
@@ -95,6 +96,8 @@ static void *worker(void *data)
  assert(aros_SetTaskPathResolver(&own,&dos));assert(__dos_task_path_resolver()==&own);
  assert(boundary_Open("relative-name",17,&dos)==456 && aros_IoErr(&dos)==789);
  assert(aros_SetIoErr(123,&dos)==789 && aros_IoErr(&dos)==123);
+ assert(__dos_task_path_resolver_swap(NULL)==&own && !__dos_task_path_resolver());
+ assert(!__dos_task_path_resolver_swap(&own) && __dos_task_path_resolver()==&own);
  struct DosPathResolver invalid=own;invalid.version++;
  assert(!aros_SetTaskPathResolver(&invalid,&dos) && __dos_task_path_resolver()==&own);
  fail_set=TRUE;assert(!aros_SetTaskPathResolver(NULL,&dos));fail_set=FALSE;

@@ -4,6 +4,7 @@
 #include <dos/context.h>
 #include <dos/dostags.h>
 #include <proto/dos.h>
+#include "taskpathresolver.h"
 
 struct ContextCall {
     struct Task *caller;
@@ -68,10 +69,35 @@ static BPTR context_copy(BPTR lock, SIPTR *error, struct DosLibrary *DOSBase)
     return copy;
 }
 
-/* Run a DOS-only callback under owned cwd/progdir locks in a temporary
- * Process. Returns its primary result and explicit IoErr through result2.
+/* A Process makes the call itself: it is in the two directories, without a
+ * path resolver and without requesters, for as long as the callback runs. The
+ * locks stay the caller's, which waits for the call in any case. A helper
+ * Process for each open() or stat() of a program cost three to six times the
+ * operation itself, and all of them went through the system's task lists. */
+static SIPTR context_direct(struct Process *me, BPTR cwd, BPTR progdir,
+    DosContextCallback callback, APTR data, SIPTR *error, struct DosLibrary *DOSBase)
+{
+    struct DosPathResolver *resolver = __dos_task_path_resolver_swap(NULL);
+    BPTR current = CurrentDir(cwd), home = SetProgramDir(progdir ? progdir : cwd);
+    APTR window = me->pr_WindowPtr;
+    SIPTR value;
+
+    me->pr_WindowPtr = (APTR)-1;
+    SetIoErr(0);
+    value = callback(data, DOSBase);
+    *error = IoErr();
+    me->pr_WindowPtr = window;
+    SetProgramDir(home);
+    CurrentDir(current);
+    __dos_task_path_resolver_swap(resolver);
+    return value;
+}
+
+/* Run a DOS-only callback with cwd and progdir as its directories: in the
+ * calling Process, or, for a plain Task and for the boot root as cwd, under
+ * owned copies of the locks in a temporary Process. Returns its primary result and explicit IoErr through result2.
  * Zero with a nonzero result2 can also mean admission failure. The caller
- * must keep data and callback code alive until return. This synchronous API
+ * must keep data, callback code and both locks alive until return. This synchronous API
  * has no forced-caller-removal or cancellation guarantee: that transport
  * lifecycle remains a separate requirement. Introduced in DOS 50.86, after DoPktResult228. BNULL cwd denotes
  * the boot root and is materialized by LOCATE_OBJECT; BNULL progdir inherits
@@ -104,6 +130,11 @@ AROS_LH5(SIPTR, RunWithContext,
         {NP_ConsoleTask, 0}, {TAG_DONE, 0}
     };
     if (!callback) { error = ERROR_BAD_NUMBER; goto done; }
+    process = (struct Process *)FindTask(NULL);
+    if (cwd && process->pr_Task.tc_Node.ln_Type == NT_PROCESS) {
+        value = context_direct(process, cwd, progdir, callback, data, &error, DOSBase);
+        goto done;
+    }
     /* The gate does not cast its caller to Process. Capture locks by explicit
      * packets; DOS creation itself may consult its normal Process defaults. */
     current = context_copy(cwd, &error, DOSBase);

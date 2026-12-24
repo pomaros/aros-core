@@ -4,11 +4,12 @@
 #define DOS_CONTEXT_H
 #include <exec/types.h>
 struct DosLibrary;
-/* Runs synchronously in a temporary real Process with owned cwd/progdir
- * copies. Use the supplied resident DOS base; return normally. Do not call
- * per-Task CRT services without initializing a runtime in this Process, change
- * its directories, or retain its Process/locks/data beyond the call. The caller
- * keeps its callback code and request data alive until RunWithContext returns.
+/* Runs synchronously in a real Process whose current and program directories
+ * are the ones asked for: the calling Process itself, or a temporary one when
+ * the caller is a plain Task. Use the supplied DOS base; return normally. Do
+ * not call per-Task CRT services, change the Process's directories, or retain
+ * the Process or its locks beyond the call. The caller keeps its callback
+ * code, its request data and both locks alive until RunWithContext returns.
  * No cancellation or forced-caller-removal guarantee is provided. */
 typedef SIPTR (*DosContextCallback)(APTR data, struct DosLibrary *dos);
 /* DupAssignLock231 (DOS 50.87) captures the primary lock of a bound assign.
