@@ -59,6 +59,9 @@ static Image load(const char *name)
                     *w &= 0xfc000000;
                 } else *w = (*w & 0xfc000000) | ((d >> 2) & 0x3ffffff);
                 break;
+            case 0: im.relocs--; break;
+            case 562: case 563: case 564: case 569: /* TLS descriptors: the same variable at the same place */
+                im.fars[im.far++] = (Far){ P ^ (uint64_t)type << 48, S }; break;
             default: fprintf(stderr, "type %u\n", type); bad("relocation type");
             }
         }
