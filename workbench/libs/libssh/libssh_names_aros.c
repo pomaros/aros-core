@@ -1,10 +1,13 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    File names between SFTP and DOS. SFTP clients send and expect UTF-8;
-    the DOS calls take ISO-8859-1. A name with characters ISO-8859-1 lacks
-    has no DOS form: it keeps its UTF-8 bytes in both directions, so the
-    client that created it still finds it under the same name.
+    File names between SFTP and DOS. SFTP clients send and expect UTF-8.
+    Most AROS file systems hold ISO-8859-1, the character set of the
+    system; some (AFS+) hold UTF-8 and refuse anything else. So the volume
+    decides which form a name takes (aros_sftp_message_names()), and a name
+    read from a directory that is valid UTF-8 is taken for what it is: as
+    ISO-8859-1 it would be a letter followed by control characters or signs.
+    A name with characters ISO-8859-1 lacks keeps its UTF-8 bytes anywhere.
 */
 #include <stdlib.h>
 #include <string.h>
@@ -94,7 +97,7 @@ static int to_latin1(const char *name, unsigned char *out)
     return value == 0;
 }
 
-char *aros_name_from_wire(const char *name)
+char *aros_name_latin1(const char *name)
 {
     size_t size = strlen(name) + 1;
     char *result = malloc(size);
@@ -110,16 +113,13 @@ char *aros_name_to_wire(const char *name)
     size_t size = strlen(name) + 1;
     char *result = malloc(2 * size);
     unsigned char *end = (unsigned char *)result;
-    int foreign = 0;
     long value;
 
     if (result == NULL)
         return NULL;
-    /* The bytes aros_name_from_wire() left alone */
     while ((value = next_char(&at)) > 0)
-        if (value > 0xff)
-            foreign = 1;
-    if (value == 0 && foreign && !to_latin1(name, (unsigned char *)result)) {
+        ;
+    if (value == 0) {
         memcpy(result, name, size);
         return result;
     }

@@ -167,6 +167,23 @@ int aros_sftp_close(int fd, int restore_time)
     return result;
 }
 
+/* The form of a client's name the volume knows: ISO-8859-1, unless the
+ * volume refuses that as a name (it holds UTF-8), or only a file with the
+ * UTF-8 bytes is there. */
+static char *name_from_wire(const char *name)
+{
+    char *latin1 = aros_name_latin1(name), *copy;
+    struct stat st;
+
+    if (latin1 == NULL || strcmp(latin1, name) == 0 || lstat(latin1, &st) == 0)
+        return latin1;
+    if (errno != EINVAL && lstat(name, &st) != 0)
+        return latin1;
+    copy = strdup(name);
+    free(latin1);
+    return copy;
+}
+
 /* The names in a request, as the DOS calls take them. data holds the second
  * name of a request that has two, and file contents in a WRITE. */
 int aros_sftp_message_names(sftp_client_message msg)
@@ -174,7 +191,7 @@ int aros_sftp_message_names(sftp_client_message msg)
     char *name;
 
     if (msg->filename != NULL) {
-        name = aros_name_from_wire(msg->filename);
+        name = name_from_wire(msg->filename);
         if (name == NULL)
             return -1;
         free(msg->filename);
@@ -185,7 +202,7 @@ int aros_sftp_message_names(sftp_client_message msg)
         char *wire = ssh_string_to_char(msg->data);
         ssh_string data;
 
-        name = wire ? aros_name_from_wire(wire) : NULL;
+        name = wire ? name_from_wire(wire) : NULL;
         data = name ? ssh_string_from_char(name) : NULL;
         free(name);
         ssh_string_free_char(wire);
