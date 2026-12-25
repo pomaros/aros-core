@@ -1566,7 +1566,6 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
      * back from here still says where it stopped. */
     proof->detail = UINT32_C(0x9a1);
     hold_puts("[stage] 60 desktop\n");
-    reveal_desktop();
     /* The architectural counter runs from the SoC's reset: the time to a
      * stable desktop, firmware and loader included, for boot-time checks. */
     hold_puts("[KI] desktop stable at ");
@@ -1592,6 +1591,7 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
      */
     if ((!forever && (seconds == 0 || seconds > HOLD_MAX_SECONDS)) ||
         frequency == 0) {
+        reveal_desktop();
         proof->detail = 0;
         return;
     }
@@ -1668,6 +1668,16 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
      * (widgetstart.h) may open their windows now. */
     hold_puts(SetVar(WIDGET_DESKTOP_VAR, "1", 1, GVF_GLOBAL_ONLY)
         ? "[KI] desktop accepted\n" : "[KI] desktop accepted, variable failed\n");
+    /*
+     * The Shell, the other processors and the widgets start behind a closed
+     * curtain, so what it reveals is the desktop as it stays. Without a
+     * curtain this returns at once.
+     */
+    reveal_desktop();
+    hold_puts("[KI] desktop shown at ");
+    hold_put_decimal(hold_frequency() >= 1000 ?
+        hold_counter() / (hold_frequency() / 1000) : 0);
+    hold_puts(" ms after reset\n");
 #if defined(__AROSEXEC_SMP__)
     if (probe_started) {
         /* Sample before and after ordinary work so the log records both
