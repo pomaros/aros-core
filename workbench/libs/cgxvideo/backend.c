@@ -124,6 +124,8 @@ static void cgxv_PushGeometry(struct VLayerHandle *vh)
         HIDD_Display_UpdateSurface(vh->display, &vh->req);
 }
 
+static void cgxv_FillKey(struct VLayerHandle *vh);
+
 /*
  * Deferred recompute, called first by every public entry point with
  * vh->lock held. May block on the layer lock (client task).
@@ -135,13 +137,15 @@ void cgxv_Refresh(struct VLayerHandle *vh)
     if (!(vh->flags & VHF_ATTACHED) || (vh->flags & VHF_NULL) || !vh->window)
         return;
 
-    if (!st_IsStale(&vh->track))
-        return;
-
-    cgxv_InnerRect(vh, vh->window, &inner);
-    if (st_Compute(&vh->track, vh->window, &inner, NULL, NULL, TRUE) &&
-        st_Changed(&vh->track))
-        cgxv_PushGeometry(vh);
+    if (st_IsStale(&vh->track))
+    {
+        cgxv_InnerRect(vh, vh->window, &inner);
+        if (st_Compute(&vh->track, vh->window, &inner, NULL, NULL, TRUE) &&
+            st_Changed(&vh->track))
+            cgxv_PushGeometry(vh);
+    }
+    if (vh->fill)
+        cgxv_FillKey(vh);
 }
 
 /*****************************************************************************/
@@ -200,6 +204,8 @@ AROS_UFH3(static IPTR, cgxv_SurfaceHook,
     {
         /* The fill serves both places (cgxv_FillRect()): only reported */
         vh->shown     = (msg->Type == vHidd_SurfaceHook_PlaneGained);
+        if (vh->shown && !vh->filled)
+            vh->fill = TRUE;
         vh->underlaid = (msg->Type == vHidd_SurfaceHook_PlaneGained) && (msg->Flags & SHF_UNDERLAY);
         return 0;
     }
@@ -268,6 +274,11 @@ static void cgxv_FillRect(struct VLayerHandle *vh, struct RastPort *rp, struct R
 static void cgxv_FillKey(struct VLayerHandle *vh)
 {
     struct Rectangle inner;
+
+    vh->fill   = FALSE;
+    vh->filled = TRUE;
+    if (!(vh->flags & (VHF_COLORKEY | VHF_UNDERLAY)))
+        return;
 
     cgxv_InnerRect(vh, vh->window, &inner);
     /* RPort coordinates are WLayer relative, as the inner rectangle is */
@@ -432,6 +443,8 @@ ULONG cgxv_Attach(struct VLayerHandle *vh, struct Window *window, struct TagItem
         vh->req.Flags     = CRF_PLANE_REQUIRED | ((vh->flags & VHF_UNDERLAY) ? CRF_UNDERLAY_OK : 0);
         vh->underlaid     = FALSE;
         vh->shown         = FALSE;
+        vh->filled        = FALSE;
+        vh->fill          = FALSE;
         vh->req.ZOrder    = 0;
         vh->req.UserData  = NULL;
         if ((dest.MaxX - dest.MinX) != (LONG)(vh->width - 1) ||
@@ -460,7 +473,12 @@ ULONG cgxv_Attach(struct VLayerHandle *vh, struct Window *window, struct TagItem
 
     if (!(vh->flags & VHF_NULL))
     {
-        if (vh->flags & (VHF_COLORKEY | VHF_UNDERLAY))
+        /*
+         * Only where the layer is on the display. One it cannot take, for
+         * its scale say, leaves the window as it was; should that change,
+         * cgxv_Refresh() fills.
+         */
+        if (vh->shown)
             cgxv_FillKey(vh);
 
         /* Also without a fill: it tells of uncovered parts (cgxv_BackfillHook()) */

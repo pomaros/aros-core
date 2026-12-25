@@ -105,6 +105,8 @@ struct VLayerHandle
     LONG                         indents[4];/* left, top, right, bottom                */
 
     BOOL                         shown;     /* on the display now */
+    BOOL                         filled;    /* the key is in the window */
+    volatile BOOL                fill;      /* put it there at the next call */
     BOOL                         underlaid; /* shown below the screen now (SHF_UNDERLAY) */
     BOOL                         locked;
     ULONG                        lockedBuffer;
