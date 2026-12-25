@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include LC_LIBDEFS_FILE
 #include "__dl.h"
 #include "__upath.h"
 
