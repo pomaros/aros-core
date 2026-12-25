@@ -1545,6 +1545,27 @@ static void reveal_desktop(void)
     DeleteMsgPort(reply);
 }
 
+/* What the loader made of the boot arguments: "quiet" is the logo, "debug" in its
+ * place the log on the panel (a held key, or AROS/DIAGNOSE on the boot volume). */
+static void hold_boot_arguments(void)
+{
+    const void *fdt;
+    uint64_t size;
+    const uint8_t *value;
+    uint32_t length, index;
+    char text[2] = { 0, 0 };
+
+    if (!AROSAppleKernelRetainedDeviceTree(&fdt, &size) ||
+            !AROSAppleKernelChosenProperty(fdt, size, "bootargs", &value, &length))
+        return;
+    hold_puts("[KI] boot arguments: ");
+    for (index = 0; index < length && value[index] != 0; ++index) {
+        text[0] = value[index] >= 0x20 && value[index] <= 0x7e ? (char)value[index] : '?';
+        hold_puts(text);
+    }
+    hold_puts("\n");
+}
+
 static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
 {
     BPTR console;
@@ -1572,6 +1593,7 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
     hold_put_decimal(hold_frequency() >= 1000 ?
         hold_counter() / (hold_frequency() / 1000) : 0);
     hold_puts(" ms after reset\n");
+    hold_boot_arguments();
     hold_puts("[KI] idle mode ");
     hold_put_hex(AROSAppleKernelIdleMode);
     hold_puts(" entries ");
