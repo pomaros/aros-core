@@ -133,6 +133,9 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     char path[512];
     const char *afile;
     BPTR seglist;
+    struct StdCBase *program_stdc;
+    struct StdCIOBase *program_stdcio;
+    BOOL initialised;
 
     if (mode & RTLD_GLOBAL)
     {
@@ -217,7 +220,16 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
         __dl_seterror(PosixCBase, path, "out of memory");
         return NULL;
     }
-    if (!desc->dm_Init())
+    /* The module's startup names its own C library bases in the task's
+       posixc base, as a program's does (posixc_startup.c). The base is the
+       program's: with the module's bases, which no program was started on,
+       signals would wait for a program to start and exit() would find none. */
+    program_stdc = PosixCBase->PosixCBase.StdCBase;
+    program_stdcio = PosixCBase->PosixCBase.StdCIOBase;
+    initialised = desc->dm_Init();
+    PosixCBase->PosixCBase.StdCBase = program_stdc;
+    PosixCBase->PosixCBase.StdCIOBase = program_stdcio;
+    if (!initialised)
     {
         FreeVec(module);
         UnLoadSeg(seglist);

@@ -16,8 +16,10 @@
 
 #include <dlfcn.h>
 #include <proto/dos.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int failures;
 
@@ -26,6 +28,13 @@ static void check(int ok, const char *what)
     printf("DLTest: %s %s\n", what, ok ? "PASS" : "FAIL");
     if (!ok)
         failures++;
+}
+
+static volatile sig_atomic_t signalled;
+
+static void on_term(int sig)
+{
+    signalled = sig;
 }
 
 int main(int argc, char **argv)
@@ -87,6 +96,16 @@ int main(int argc, char **argv)
           "C library through the module's bases");
     lock_ram = (int (*)(void))dlsym(h, "dltest_lock_ram");
     check(lock_ram != NULL && lock_ram() == 1, "dos.library through the module's base");
+    {
+        /* The module opens posixc.library as this program does. The program
+           stays the process: kill() on it still delivers. */
+        long (*pid)(void) = (long (*)(void))dlsym(h, "dltest_pid");
+
+        check(pid != NULL && pid() == (long)getpid(), "posixc.library through the module's base");
+        signal(SIGTERM, on_term);
+        check(kill(getpid(), SIGTERM) == 0 && signalled == SIGTERM, "a signal is delivered with the module loaded");
+        signalled = 0;
+    }
     check(dlsym(h, "dltest_no_such_symbol") == NULL && dlerror() != NULL, "unknown symbol refused");
     check(dlsym(h, "dltest_dtor") == NULL, "static symbols not exported");
     check(dlsym(RTLD_DEFAULT, "dltest_add") == (void *)add, "RTLD_DEFAULT searches loaded modules");
@@ -109,6 +128,7 @@ int main(int argc, char **argv)
     check(dlclose(h) == 0, "last reference released");
     check(dlclose(h) == -1 && dlerror() != NULL, "closed handle refused");
     check(dlopen(path, RTLD_NOLOAD) == NULL, "NOLOAD after unloading");
+    check(kill(getpid(), SIGTERM) == 0 && signalled == SIGTERM, "a signal is delivered after unloading");
 
     h = dlopen(path, RTLD_NOW);
     bump = h ? (int (*)(void))dlsym(h, "dltest_bump") : NULL;

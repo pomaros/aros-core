@@ -10,6 +10,7 @@
 #include <proto/exec.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int constructed;
 
@@ -63,4 +64,10 @@ int dltest_lock_ram(void)
         return 0;
     UnLock(lock);
     return 1;
+}
+
+/* A call of posixc.library, so that the module opens it too. */
+long dltest_pid(void)
+{
+    return (long)getpid();
 }

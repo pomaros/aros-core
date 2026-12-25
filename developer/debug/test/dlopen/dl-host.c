@@ -96,8 +96,10 @@ struct StdCIntBase { struct List atexit_list; };
 static struct StdCIntBase stdcbase;
 static struct StdCIntBase *__aros_getbase_StdCBase(void) { return &stdcbase; }
 
+struct PosixCBase { APTR StdCBase, StdCIOBase; };
 struct PosixCIntBase
 {
+    struct PosixCBase PosixCBase;
     struct PosixCIntBase *fd_owner;
     struct MinList dl_modules;
     struct SignalSemaphore dl_sem;
@@ -107,6 +109,7 @@ struct PosixCIntBase
 static struct PosixCIntBase owner_base, worker_base;
 static _Thread_local struct PosixCIntBase *current_base;
 static struct PosixCIntBase *__aros_getbase_PosixCBase(void) { return current_base ? current_base : &owner_base; }
+static struct PosixCIntBase *__cwd_runtime_base(void) { return __aros_getbase_PosixCBase(); }
 static const char *__path_u2a(const char *path) { return path; }
 static int (*test_openlib)(struct PosixCIntBase *);
 #define ADD2OPENLIB(f, pri) static int (*test_openlib_##f)(struct PosixCIntBase *) __attribute__((unused)) = f; \
@@ -132,7 +135,16 @@ static const struct AROSDLExport alpha_exports[] = {
 static const struct AROSDLExport beta_exports[] = { {"beta_a", &beta_a}, {"shared", &beta_a} };
 static atomic_int alpha_inits, alpha_expunges, beta_inits, beta_expunges;
 static int fail_init;
-static BOOL alpha_init(void) { if (fail_init) return FALSE; alpha_inits++; return TRUE; }
+/* A module's startup names its own C library bases in the task's posixc base. */
+static int module_stdc, module_stdcio;
+static BOOL alpha_init(void)
+{
+    __aros_getbase_PosixCBase()->PosixCBase.StdCBase = &module_stdc;
+    __aros_getbase_PosixCBase()->PosixCBase.StdCIOBase = &module_stdcio;
+    if (fail_init) return FALSE;
+    alpha_inits++;
+    return TRUE;
+}
 static void alpha_expunge(void) { alpha_expunges++; }
 static BOOL beta_init(void) { beta_inits++; return TRUE; }
 static void beta_expunge(void) { beta_expunges++; }
@@ -187,8 +199,11 @@ static LONG Fault(LONG code, CONST_STRPTR header, STRPTR buf, LONG size)
    seglist points at, then the code: a branch, the mark, the version; or,
    for an aligned code section, a FullJumpVec to that code further on. */
 struct code { ULONG branch, magic, version; } __attribute__((packed));
-struct segment { ULONG size; BPTR next; union { struct code direct; struct FullJumpVec jump; } start;
+struct AROSSegment { ULONG seg_Pad, seg_Size; BPTR seg_Next; char seg_Data[]; } __attribute__((packed));
+#define AROS_SEG_FROMBPTR(seg) ((struct AROSSegment *)((UBYTE *)(seg) - sizeof(BPTR)))
+struct segment { ULONG pad, size; BPTR next; union { struct code direct; struct FullJumpVec jump; } start;
                  struct code aligned; const struct file *file; } __attribute__((packed));
+_Static_assert(offsetof(struct segment, next) == sizeof(BPTR), "the segment's prefix");
 #define SEG(bptr) ((struct segment *)((UBYTE *)(bptr) - offsetof(struct segment, next)))
 static atomic_int loads, unloads, entries;
 static BPTR LoadSeg(CONST_STRPTR name)
@@ -269,6 +284,14 @@ static void *worker(void *arg)
     return NULL;
 }
 
+/* The program keeps its own C library bases whatever the module's startup did. */
+static int program_stdc, program_stdcio;
+static void assert_program_bases(void)
+{
+    assert(owner_base.PosixCBase.StdCBase == &program_stdc);
+    assert(owner_base.PosixCBase.StdCIOBase == &program_stdcio);
+}
+
 int main(void)
 {
     void *a, *a2, *b, *self;
@@ -279,10 +302,13 @@ int main(void)
     assert(test_openlib(&owner_base) == 1);
     assert(test_openlib(&worker_base) == 1);
     worker_base.fd_owner = &owner_base;
+    owner_base.PosixCBase.StdCBase = &program_stdc;
+    owner_base.PosixCBase.StdCIOBase = &program_stdcio;
 
     /* Lookup: explicit path, PROGDIR: before LIBS:dl/, the version fallback. */
     a = aros_test_dlopen("Work:Mods/alpha.so", RTLD_NOW);
     assert(a && alpha_inits == 1);
+    assert_program_bases();
     assert(aros_test_dlopen("alpha.so", RTLD_LAZY) == a);          /* PROGDIR:, same file */
     b = aros_test_dlopen("beta.so", RTLD_NOW);                      /* PROGDIR: wins */
     assert(b && strcmp(((struct __dl_module *)b)->path, "Work:Prog/beta.so") == 0);
@@ -308,6 +334,7 @@ int main(void)
     fail_init = 1;
     assert(aros_test_dlopen("Work:Mods/alpha.so", RTLD_NOW) == NULL);
     assert(strstr(aros_test_dlerror(), "initialisation failed"));
+    assert_program_bases();
     fail_init = 0;
 
     /* Modes. */
