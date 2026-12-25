@@ -50,15 +50,17 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
     struct timerequest timerio;
     struct Task *task;
     BOOL timedout = FALSE, signal_ready;
+    int error;
 
     DB2(bug("%s(%p, %p, %p, %d)\n", __FUNCTION__, cond, mutex, abstime, relative));
 
     if (cond == NULL || mutex == NULL)
         return EINVAL;
 
-    // initialize static conditions
-    if (SemaphoreIsInvalid(&cond->semaphore))
-        pthread_cond_init(cond, NULL);
+    // set up a static condition on its first use
+    error = _pthread_cond_ensure_init(cond);
+    if (error)
+        return error;
 
     task = GET_THIS_TASK;
 
@@ -244,7 +246,8 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
 
     RESULT
         0 after a nontimeout wake; ETIMEDOUT if the timer signal was observed.
-        EINVAL for NULL cond/mutex, an invalid nanosecond field, failure to open
+        EINVAL for NULL cond/mutex, a condition that is neither initialized nor
+        a static initializer, an invalid nanosecond field, failure to open
         timer.device, or failure to read the selected clock. Setup errors occur
         before releasing mutex. Errors are returned directly. Cancellation can
         exit the worker after the mutex has been reacquired.
@@ -268,7 +271,6 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const 
         do not fully release mutex. Signal-allocation failure uses CTRL_D for
         the timer and CTRL_E for the condition; those bits are not cleared by
         the fallback setup and can collide with application signal use.
-        Explicit initialization before sharing avoids unsynchronized lazy init.
 
     SEE ALSO
         pthread_cond_wait(),

@@ -35,22 +35,24 @@ static struct Task creator, child, replacement;
 typedef struct { void *(*start)(void *); void *arg; struct Task *parent, *task; pthread_attr_t attr; struct List cleanup; int cancelstate,canceltype,detached; } ThreadInfo;
 static ThreadInfo slot, *threads[PTHREAD_THREADS_MAX];
 static unsigned threads_used;
-static int thread_sem, locked, allocation_fails, creation_fails, exhausted, release_action;
+static int thread_sem, locked, prepared, allocation_fails, creation_fails, exhausted, release_action;
 static void ObtainSemaphore(int *p) { (void)p;assert(!locked);locked=1; }
 static void ReleaseSemaphore(int *p) {
  (void)p;assert(locked);locked=0;
  if(release_action==1) { assert(slot.task==&child);memset(&slot,0,sizeof(slot)); }
  if(release_action==2) { memset(&slot,0,sizeof(slot));slot.parent=&replacement; }
 }
-static pthread_t GetThreadId(void *p) { (void)p;return exhausted ? PTHREAD_THREADS_MAX : 0; }
+/* The creator asks for a free record only once the workers' own-index slot exists. */
+static pthread_t GetThreadId(void *p) { assert(p || (locked && prepared));return exhausted ? PTHREAD_THREADS_MAX : 0; }
 static ThreadInfo *GetThreadInfo(pthread_t t) { assert(t==0);return &slot; }
 static void *AllocVec(size_t n,int flags) { (void)n;(void)flags;return allocation_fails ? NULL : &slot; }
 static void pthread_attr_init(pthread_attr_t *p) { memset(p,0,sizeof(*p)); }
 static void StarterFunc(void) {}
+static void PrepareSelfSlot(void) { assert(locked);prepared=1; }
 static struct Task *CreateNewProcTags(int tag,...) { (void)tag;assert(locked);return creation_fails ? NULL : &child; }
 #include "actual.c"
 static void *entry(void *p) { return p; }
-static void reset(void) { memset(&slot,0,sizeof(slot));threads_used=1;locked=allocation_fails=creation_fails=exhausted=release_action=0; }
+static void reset(void) { memset(&slot,0,sizeof(slot));threads_used=1;locked=prepared=allocation_fails=creation_fails=exhausted=release_action=0; }
 int main(void) {
  pthread_t id=99;pthread_attr_t detached={.detachstate=PTHREAD_CREATE_DETACHED};
  reset();release_action=1;

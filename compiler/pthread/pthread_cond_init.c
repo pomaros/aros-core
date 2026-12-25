@@ -20,8 +20,46 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 
+/* Altered (2026 John KNIPPER): a static condition is set up once through Exec. */
 #include "pthread_intern.h"
 #include "debug.h"
+
+// Make a condition usable that its first users find as PTHREAD_COND_INITIALIZER
+// or zero-filled memory left it; any number of them may arrive at once, in
+// any copy of this library. Exec initialises the semaphore exactly once. The
+// waiter list and the clock are then set up under that semaphore, and the
+// mark that lets a caller pass is stored after them: nobody adds a waiter to
+// a list that is still to be cleared, or reads the clock before it is set.
+// Zero-filled memory names CLOCK_MONOTONIC, so the clock is stored here.
+int _pthread_cond_ensure_init(pthread_cond_t *cond)
+{
+    struct SignalSemaphore *sem = &cond->semaphore;
+    struct Node *mark;
+
+    if (_pthread_cond_ready(cond))
+        return 0;
+
+    if (!InitSemaphoreOnce(sem, _pthread_sem_state(sem), 0))
+        return EINVAL;
+
+    ObtainSemaphore(sem);
+    mark = __atomic_load_n(&sem->ss_Link.ln_Succ, __ATOMIC_ACQUIRE);
+    if (mark == NULL)
+    {
+#ifdef CLOCK_REALTIME
+        cond->cond_clock = CLOCK_REALTIME;
+#else
+        cond->cond_clock = 0;
+#endif
+        NEWLIST((struct List *)&cond->waiters);
+        mark = PTHREAD_COND_READY;
+        __atomic_store_n(&sem->ss_Link.ln_Succ, mark, __ATOMIC_RELEASE);
+    }
+    ReleaseSemaphore(sem);
+
+    // anything else was never a static initializer
+    return mark == PTHREAD_COND_READY ? 0 : EINVAL;
+}
 
 /****************************************************************************
     NAME */
@@ -55,8 +93,9 @@
 
     BUGS
         Process-sharing attributes are ignored. Reinitialization of an active
-        condition is not detected. Static lazy initialization elsewhere in
-        this implementation is not serialized against simultaneous first use.
+        condition is not detected. Calling this while another task uses or
+        initializes the same condition is invalid; only the first use of a
+        statically initialized condition is serialized.
 
     SEE ALSO
         pthread_cond_wait(),
@@ -81,11 +120,14 @@
 #ifdef CLOCK_REALTIME
     /* The clock every absolute pthread_cond_timedwait() deadline on this
      * condvar is read against. NULL attr (and the static initializer, and
-     * the timedwait lazy-init path) means the POSIX realtime default. */
+     * the first use of a static condition) means the POSIX realtime default. */
     cond->cond_clock = (attr != NULL) ? attr->cond_clock : CLOCK_REALTIME;
 #else
     cond->cond_clock = (attr != NULL) ? attr->cond_clock : 0;
 #endif
+    // last: with these two marks the first use takes the condition as it is
+    _pthread_sem_publish(&cond->semaphore);
+    __atomic_store_n(&cond->semaphore.ss_Link.ln_Succ, PTHREAD_COND_READY, __ATOMIC_RELEASE);
 
     return 0;
 }

@@ -27,15 +27,17 @@
 int _pthread_cond_broadcast(pthread_cond_t *cond, BOOL onlyfirst)
 {
     CondWaiter *waiter, *next;
+    int error;
 
     DB2(bug("%s(%p, %d)\n", __FUNCTION__, cond, onlyfirst));
 
     if (cond == NULL)
         return EINVAL;
 
-    // initialize static conditions
-    if (SemaphoreIsInvalid(&cond->semaphore))
-        pthread_cond_init(cond, NULL);
+    // set up a static condition on its first use
+    error = _pthread_cond_ensure_init(cond);
+    if (error)
+        return error;
 
     // signal the waiting threads, taking each off the list: a waiter only
     // leaves it once it has the mutex back, so one left in place would take
@@ -77,7 +79,8 @@ int _pthread_cond_broadcast(pthread_cond_t *cond, BOOL onlyfirst)
 
     RESULT
         0 after signalling, including when no waiter is present. EINVAL if cond
-        is NULL. Errors are returned directly.
+        is NULL, or neither initialized nor a static initializer. Errors are
+        returned directly.
 
     NOTES
         Include <pthread.h>; link with pthread. Call from task context; acquiring
@@ -85,7 +88,8 @@ int _pthread_cond_broadcast(pthread_cond_t *cond, BOOL onlyfirst)
         or asynchronous signal-handler interface. Protect the predicate with
         the same mutex used by waiters and recheck it in a loop after waking.
         A woken task must reacquire that mutex before returning from its wait.
-        Explicit initialization before sharing avoids the lazy-init race.
+        A statically initialized condition is set up exactly once by its first
+        users, however many arrive together.
 
     BUGS
         Signals are task bits, not queued notifications. Repeated broadcasts

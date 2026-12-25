@@ -45,7 +45,8 @@
 
     RESULT
         0 after waking and reacquiring a valid mutex. EINVAL if cond or mutex
-        is NULL. Errors are returned directly. Pending enabled cancellation
+        is NULL, or if cond is neither initialized nor a static initializer.
+        Errors are returned directly. Pending enabled cancellation
         observed after a CTRL_C wake exits the worker instead of returning.
 
     NOTES

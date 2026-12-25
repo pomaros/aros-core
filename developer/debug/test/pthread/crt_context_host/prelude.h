@@ -70,6 +70,17 @@ static inline ULONG SetSignal(ULONG n, ULONG m) { pthread_mutex_lock(&this_task-
 static inline void Signal(struct Task *t, ULONG m) { pthread_mutex_lock(&t->m); t->sigs |= m; pthread_cond_broadcast(&t->c); pthread_mutex_unlock(&t->m); }
 static inline ULONG Wait(ULONG m) { pthread_mutex_lock(&this_task->m); while (!(this_task->sigs & m)) pthread_cond_wait(&this_task->c, &this_task->m); ULONG r = this_task->sigs & m; this_task->sigs &= ~m; pthread_mutex_unlock(&this_task->m); return r; }
 
+/* The host table has no initial thread: record 0 is a worker's like the others. */
+#define mainthread (*threads[0])
+/* task.resource's slot in which a worker keeps its own index plus one, for
+   GetThreadId(): taken by the creator under thread_sem, before it looks
+   for a free record */
+static LONG selfslot;
+static struct Library *tlstaskres;
+static inline IPTR GetTaskStorageSlot(LONG slot) { assert(slot == selfslot); return this_task->storage[slot]; }
+static inline void PrepareSelfSlot(void) { assert(sem_depth > 0); selfslot = 1; }
+static inline void SetSelfSlot(unsigned int thread) { assert(selfslot && sem_depth == 0); this_task->storage[selfslot] = (IPTR)thread + 1; }
+
 /* libraries: per-name open counts; a library with no opener and an expunge
    request is unloaded, which also unregisters its provider */
 extern struct Library *OpenLibrary(CONST_STRPTR name, ULONG v);

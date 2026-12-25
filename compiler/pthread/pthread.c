@@ -120,18 +120,13 @@ static pthread_t foreignids;
 // Its clean-up handlers are its own too: a third slot holds the newest one,
 // and each handler's mln_Pred the one before.
 static LONG cleanupslot;
+// A worker's own index + 1, so GetThreadId() need not search threads[].
+static LONG selfslot;
 #endif
 
 //
 // Helper functions
 //
-
-int SemaphoreIsInvalid(struct SignalSemaphore *sem)
-{
-    DB2(bug("%s(%p)\n", __FUNCTION__, sem));
-
-    return (!sem || sem->ss_Link.ln_Type != NT_SIGNALSEM || sem->ss_WaitQueue.mlh_Tail != NULL);
-}
 
 int SemaphoreIsMine(struct SignalSemaphore *sem)
 {
@@ -212,6 +207,31 @@ ThreadInfo *GetSelfInfo(void)
     pthread_t thread = GetThreadId(GET_THIS_TASK);
 
     return GetThreadInfo(thread == PTHREAD_THREADS_MAX ? 0 : thread);
+}
+
+// Called with thread_sem held before the first worker starts: the slot
+// workers keep their index in. Without it GetThreadId() searches.
+void PrepareSelfSlot(void)
+{
+#if defined(__AROS__)
+    // __pthread_Init_Func() has opened the resource. tls_sem is not taken:
+    // a destructor that creates a thread runs with it held.
+    struct Library *TaskResBase = tlstaskres;
+
+    if (!selfslot && TaskResBase)
+        selfslot = AllocTaskStorageSlot();
+#endif
+}
+
+// A starting worker records its index for GetThreadId().
+void SetSelfSlot(pthread_t thread)
+{
+#if defined(__AROS__)
+    struct Library *TaskResBase = tlstaskres;
+
+    if (selfslot && thread < PTHREAD_THREADS_MAX)
+        SetTaskStorageSlot(selfslot, thread + 1);
+#endif
 }
 
 // The identifier of a calling task that is not a pthread: the same value on
@@ -336,6 +356,18 @@ pthread_t GetThreadId(struct Task *task)
     pthread_t i, used = __atomic_load_n(&threads_used, __ATOMIC_ACQUIRE);
 
     DB2(bug("%s(%p)\n", __FUNCTION__, task));
+
+#if defined(__AROS__)
+    // the calling worker's slot, checked as the search below would
+    if (selfslot && task && task == GET_THIS_TASK)
+    {
+        struct Library *TaskResBase = tlstaskres;
+
+        i = (pthread_t)GetTaskStorageSlot(selfslot);
+        if (i-- && i < used && threads[i]->task == task && !threads[i]->finished)
+            return i;
+    }
+#endif
 
     // 0 is main task, First thread id will be 1 so that it is different than default value of pthread_t
     for (i = 0; i < used; i++)
@@ -701,6 +733,12 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return pthread_mutex_lock(mutex);
     else if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000)
         return EINVAL;
+
+    // pthread_mutex_trylock() does not wait for a static mutex to be set up
+    // and reports EBUSY instead: the timed wait must not get it as it is
+    result = _pthread_mutex_ensure_init(mutex, FALSE);
+    if (result != 0)
+        return result;
 
     result = pthread_mutex_trylock(mutex);
     if (result == 0)
@@ -1188,6 +1226,23 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 // Read-write lock functions
 //
 
+// Make a lock usable that its first users find as PTHREAD_RWLOCK_INITIALIZER
+// or zero-filled memory left it; any number of them may arrive at once, in
+// any copy of this library, also before __pthread_Init_Func() has run. Exec
+// initialises the semaphore exactly once. The calls that do not wait for the
+// lock wait for Exec's gate all the same: it is held for the length of one
+// InitSemaphore(), and a lock that nobody holds is never reported busy.
+static int _pthread_rwlock_ensure_init(pthread_rwlock_t *lock)
+{
+    struct SignalSemaphore *sem = &lock->semaphore;
+
+    if (_pthread_sem_published(sem))
+        return 0;
+
+    // refused: this was never a static initializer
+    return InitSemaphoreOnce(sem, _pthread_sem_state(sem), 0) ? 0 : EINVAL;
+}
+
 /****************************************************************************
     NAME */
         int pthread_rwlock_init(
@@ -1227,6 +1282,8 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         return EINVAL;
 
     InitSemaphore(&lock->semaphore);
+    // last: with this mark the first use takes the lock as it is
+    _pthread_sem_publish(&lock->semaphore);
 
     return 0;
 }
@@ -1269,8 +1326,8 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
     if (lock == NULL)
         return EINVAL;
 
-    // probably a statically allocated rwlock
-    if (SemaphoreIsInvalid(&lock->semaphore))
+    // a static rwlock that nobody has used: there is nothing to undo
+    if (!_pthread_sem_published(&lock->semaphore))
         return 0;
 
     if (AttemptSemaphore(&lock->semaphore) == FALSE)
@@ -1296,17 +1353,19 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         lock - Reader-writer lock to acquire.
 
     RESULT
-        0 on acquisition; EINVAL if lock is NULL; EBUSY if the shared attempt
-        fails.
+        0 on acquisition; EINVAL if lock is NULL, or neither initialized nor a
+        static initializer; EBUSY if the shared attempt fails.
 
     NOTES
         Lazily initializes a statically initialized lock and calls
         AttemptSemaphoreShared(). Unlock once for each successful acquisition.
+        The first use of a static lock is serialized, which can take as long
+        as another task's semaphore initialization; EBUSY always means that
+        the lock is held.
 
     BUGS
-        Lazy initialization is not serialized; initialize explicitly before
-        concurrent first use. Deadlock checks for a caller already holding the
-        write lock are absent.
+        Deadlock checks for a caller already holding the write lock are
+        absent.
 
     SEE ALSO
         pthread_rwlock_rdlock()
@@ -1315,15 +1374,17 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 *****************************************************************************/
 {
     ULONG ret;
+    int error;
 
     D(bug("%s(%p)\n", __FUNCTION__, lock));
 
     if (lock == NULL)
         return EINVAL;
 
-    // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
-        pthread_rwlock_init(lock, NULL);
+    // set up a static rwlock on its first use
+    error = _pthread_rwlock_ensure_init(lock);
+    if (error)
+        return error;
 
     ret = AttemptSemaphoreShared(&lock->semaphore);
 
@@ -1344,17 +1405,19 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
         lock - Reader-writer lock to acquire.
 
     RESULT
-        0 on acquisition; EINVAL for NULL; EBUSY if exclusive acquisition
+        0 on acquisition; EINVAL for NULL, or for a lock that is neither
+        initialized nor a static initializer; EBUSY if exclusive acquisition
         fails.
 
     NOTES
         Initializes a static semaphore lazily, then uses Exec
-        AttemptSemaphore().
+        AttemptSemaphore(). The first use of a static lock is serialized,
+        which can take as long as another task's semaphore initialization;
+        EBUSY always means that the lock is held.
 
     BUGS
         Exec semaphore ownership can make recursive acquisition succeed; this
         wrapper does not explicitly reject a writer already owning the lock.
-        Concurrent lazy initialization is also unguarded.
 
     SEE ALSO
         pthread_rwlock_wrlock()
@@ -1363,15 +1426,17 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 *****************************************************************************/
 {
     ULONG ret;
+    int error;
 
     D(bug("%s(%p)\n", __FUNCTION__, lock));
 
     if (lock == NULL)
         return EINVAL;
 
-    // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
-        pthread_rwlock_init(lock, NULL);
+    // set up a static rwlock on its first use
+    error = _pthread_rwlock_ensure_init(lock);
+    if (error)
+        return error;
 
     ret = AttemptSemaphore(&lock->semaphore);
 
@@ -1403,8 +1468,7 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
     BUGS
         No explicit deadlock test is active for a caller already holding a
-        write lock; the source contains a disabled ownership check. Concurrent
-        lazy initialization is unguarded.
+        write lock; the source contains a disabled ownership check.
 
     SEE ALSO
         pthread_rwlock_tryrdlock()
@@ -1413,6 +1477,8 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
 *****************************************************************************/
 {
+    int error;
+
     D(bug("%s(%p)\n", __FUNCTION__, lock));
 
     if (lock == NULL)
@@ -1420,9 +1486,10 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
     pthread_testcancel();
 
-    // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
-        pthread_rwlock_init(lock, NULL);
+    // set up a static rwlock on its first use
+    error = _pthread_rwlock_ensure_init(lock);
+    if (error)
+        return error;
 
     // "Results are undefined if the calling thread holds a write lock on rwlock at the time the call is made."
     /*
@@ -1463,7 +1530,6 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
     BUGS
         NULL abstime is accepted as an unbounded operation. The timed helper
         uses gettimeofday(), not a condition-variable clock attribute.
-        Concurrent lazy initialization is unguarded.
 
     SEE ALSO
         pthread_rwlock_rdlock()
@@ -1515,7 +1581,7 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
     BUGS
         No fairness, writer-preference, or lock-upgrade guarantee is
-        established. Concurrent lazy initialization is unguarded.
+        established.
 
     SEE ALSO
         pthread_rwlock_trywrlock()
@@ -1524,6 +1590,8 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
 *****************************************************************************/
 {
+    int error;
+
     D(bug("%s(%p)\n", __FUNCTION__, lock));
 
     if (lock == NULL)
@@ -1531,9 +1599,10 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
     pthread_testcancel();
 
-    // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
-        pthread_rwlock_init(lock, NULL);
+    // set up a static rwlock on its first use
+    error = _pthread_rwlock_ensure_init(lock);
+    if (error)
+        return error;
 
     if (SemaphoreIsMine(&lock->semaphore))
         return EDEADLK;
@@ -1632,14 +1701,17 @@ static int _obtain_sema_timed(struct SignalSemaphore *sema, const struct timespe
 
 *****************************************************************************/
 {
+    int error;
+
     D(bug("%s(%p)\n", __FUNCTION__, lock));
 
     if (lock == NULL)
         return EINVAL;
 
-    // initialize static rwlocks
-    if (SemaphoreIsInvalid(&lock->semaphore))
-        pthread_rwlock_init(lock, NULL);
+    // set up a static rwlock on its first use
+    error = _pthread_rwlock_ensure_init(lock);
+    if (error)
+        return error;
 
     //if (!SemaphoreIsMine(&lock->semaphore))
     // if no one has obtained the semaphore don't unlock the rwlock
@@ -3320,6 +3392,13 @@ void __pthread_Exit_Func(void)
         SetTaskStorageSlot(cleanupslot, 0);
         FreeTaskStorageSlot(cleanupslot);
         cleanupslot = 0;
+    }
+    if (selfslot)
+    {
+        struct Library *TaskResBase = tlstaskres;
+
+        FreeTaskStorageSlot(selfslot);
+        selfslot = 0;
     }
 #endif
 }

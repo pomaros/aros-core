@@ -19,6 +19,8 @@
      misrepresented as being the original software.
   3. This notice may not be removed or altered from any source distribution.
 */
+
+/* Altered (2026 John KNIPPER): a static condition is set up once through Exec. */
 #include <string.h>
 
 #include "pthread_intern.h"
@@ -40,7 +42,8 @@
             before destruction and until its storage has been released.
 
     RESULT
-        0 on success, including an uninitialized static condition (left as is).
+        0 on success, and for a condition without the mark of a completed
+        set-up, which is left as is: a static condition that nobody has used.
         EINVAL if cond is NULL. EBUSY if its semaphore cannot be acquired
         immediately or its waiter list is nonempty. Errors are returned directly.
 
@@ -67,8 +70,8 @@
     if (cond == NULL)
         return EINVAL;
 
-    // probably a statically allocated condition
-    if (SemaphoreIsInvalid(&cond->semaphore))
+    // a static condition that nobody has used: there is nothing to undo
+    if (!_pthread_cond_ready(cond))
         return 0;
 
     if (AttemptSemaphore(&cond->semaphore) == FALSE)

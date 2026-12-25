@@ -41,7 +41,8 @@
 
     RESULT
         0 after signalling, including when no waiter is present. EINVAL if cond
-        is NULL. Errors are returned directly.
+        is NULL, or neither initialized nor a static initializer. Errors are
+        returned directly.
 
     NOTES
         Include <pthread.h>; link with pthread. Call from task context; acquiring
@@ -49,7 +50,8 @@
         or asynchronous signal-handler interface. Protect the predicate with
         the same mutex used by waiters and recheck it in a loop after waking.
         A woken task must reacquire that mutex before returning from its wait.
-        Explicit initialization before sharing avoids the lazy-init race.
+        A statically initialized condition is set up exactly once by its first
+        users, however many arrive together.
 
     BUGS
         Signalling does not remove or reserve the selected waiter. Repeated

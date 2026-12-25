@@ -206,14 +206,70 @@ void __pthread_TaskExit(int returncode);
 // and ends it later. Call it holding nothing another thread waits for.
 void __pthread_ExitPoint(void);
 
+/*
+ * A condition or a read-write lock that its first user finds as the static
+ * initializer or zero-filled memory left it is set up by that user. Its
+ * state is kept in its own semaphore's ss_Link, in fields that are zero in
+ * such an object and that Exec neither writes nor needs for a semaphore on
+ * no list, as these are. The public types keep their size and layout that
+ * way. The name of such a semaphore is not a string.
+ *
+ * ln_Name holds the state word of Exec's InitSemaphoreOnce(): 1 once the
+ * semaphore is initialised. Exec's gate serialises the first users of every
+ * copy of this static library, and is valid before __pthread_Init_Func().
+ * Exec accepts the word wherever a ULONG may lie.
+ *
+ * ln_Succ, of a condition only, is PTHREAD_COND_READY once the waiter list
+ * and the clock are valid as well. Only this mark makes a condition usable:
+ * Exec publishes the state word before the list exists.
+ *
+ * Every copy of this library that can meet one of these objects has to keep
+ * these marks. One that sets an object up without storing them, or that
+ * judges a semaphore by its type instead, does not exclude a copy that reads
+ * them, and the object is set up twice: binaries that share such objects are
+ * linked with the same generation of this library.
+ */
+#define PTHREAD_COND_READY ((struct Node *)1)
+
+// The state word is a ULONG that lies in a pointer: every access to it goes
+// through a type that may alias the pointer, so that no compiler reorders
+// the accesses.
+typedef ULONG __mayalias _pthread_sem_state_t;
+
+static inline _pthread_sem_state_t *_pthread_sem_state(struct SignalSemaphore *sem)
+{
+    return (_pthread_sem_state_t *)&sem->ss_Link.ln_Name;
+}
+
+static inline BOOL _pthread_sem_published(struct SignalSemaphore *sem)
+{
+    return __atomic_load_n(_pthread_sem_state(sem), __ATOMIC_ACQUIRE) == 1;
+}
+
+// The last step of an explicit initialisation, which no other task may see
+// in progress: everything stored before is visible to whoever reads the 1.
+// The memory may hold anything, and the word may be shorter than the pointer:
+// the whole pointer is cleared first, as bytes.
+static inline void _pthread_sem_publish(struct SignalSemaphore *sem)
+{
+    memset(&sem->ss_Link.ln_Name, 0, sizeof(sem->ss_Link.ln_Name));
+    __atomic_store_n(_pthread_sem_state(sem), 1, __ATOMIC_RELEASE);
+}
+
+static inline BOOL _pthread_cond_ready(pthread_cond_t *cond)
+{
+    return __atomic_load_n(&cond->semaphore.ss_Link.ln_Succ, __ATOMIC_ACQUIRE) == PTHREAD_COND_READY;
+}
+
 /* .c */
-extern int SemaphoreIsInvalid(struct SignalSemaphore *sem);
 extern int SemaphoreIsMine(struct SignalSemaphore *sem);
 extern ThreadInfo *GetThreadInfo(pthread_t thread);
 extern pthread_t GetThreadId(struct Task *task);
 extern ThreadInfo *GetSelfInfo(void);
 extern CleanupHandler *PopCleanup(void);
 extern pthread_t GetForeignThreadId(void);
+extern void PrepareSelfSlot(void);
+extern void SetSelfSlot(pthread_t thread);
 extern void **GetTLSValues(BOOL create);
 
 /* .c */
@@ -221,6 +277,9 @@ extern int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 
 /* .c */
 extern int _pthread_cond_broadcast(pthread_cond_t *cond, BOOL onlyfirst);
+
+/* .c */
+extern int _pthread_cond_ensure_init(pthread_cond_t *cond);
 
 /* .c */
 extern int _pthread_mutex_ensure_init(pthread_mutex_t *mutex, BOOL nonblocking);

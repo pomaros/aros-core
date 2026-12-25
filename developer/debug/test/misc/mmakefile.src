@@ -26,6 +26,7 @@ FILES := \
     pthreadexitstack \
     pthreadselftest \
     pthreadspintest \
+    pthreadstaticinit \
     pthreadtest \
     pthreaderrno \
     pthreadtimedlocktest \
