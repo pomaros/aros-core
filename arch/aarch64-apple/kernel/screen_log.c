@@ -230,7 +230,7 @@ static void newline(void)
  */
 #define DIAG_SILENT_SECONDS 60U
 #define DIAG_TOTAL_SECONDS 240U
-enum { DIAG_WATCHING, DIAG_SHOWN, DIAG_OFF };
+enum { DIAG_WATCHING, DIAG_SHOWN, DIAG_MOVING, DIAG_OFF };
 static uint32_t diag_state;
 
 /*
@@ -325,7 +325,10 @@ static int diag_line_public(const char *line)
 {
     static const char *const from[] = { "[KI] ", "[stage] ", "[NVME] ", "[PMGR] ", "[DART] ", "[curtain] " };
     static const char *const never[] = { "erial", "ERIAL", "net ", "ssid", "SSID", "192.", "wl0", "[KI] tick",
-        "[KI] resident " };
+        "[KI] resident ", "[KI] aic ", "[KI] spihid polls", "[KI] cpu ", "[NVME] io requests",
+        /* Of a crash: who, why and where, not the registers and the stack. */
+        "crash x", "crash sp", "crash esr", "crash frame1", "crash frame2", "crash frame3",
+        "crash frame4", "crash frame5", "crash frame6", "crash frame7", "crash frame8", "crash frame9" };
     uint32_t index, at, length;
     int known = 0;
 
@@ -387,11 +390,42 @@ static void diag_collect(struct BootDiagReport *report)
     report->lines = taken;
 }
 
-static void diag_show(const char *stopped, uint64_t code)
+static struct BootDiagPanel diag_panel;
+static uint64_t diag_shown_at;
+
+static uint64_t diag_now(void)
+{
+    uint64_t now;
+
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(now));
+    return now;
+}
+
+/* Milliseconds since the screen went up; it saturates after some weeks. */
+static uint32_t diag_elapsed(void)
+{
+    uint64_t frequency, ms;
+
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+    ms = (diag_now() - diag_shown_at) / (frequency / 1000U);
+    return ms > UINT32_MAX ? UINT32_MAX : (uint32_t)ms;
+}
+
+/* Several CPUs take the timer interrupt: one of them draws. */
+static void diag_animate(void)
+{
+    static uint32_t busy;
+
+    if (__atomic_exchange_n(&busy, 1U, __ATOMIC_ACQUIRE) != 0)
+        return;
+    BootDiagStep(&diag_panel, diag_elapsed());
+    __atomic_store_n(&busy, 0U, __ATOMIC_RELEASE);
+}
+
+static int diag_show(const char *stopped, uint64_t code)
 {
     static struct BootDiagReport report;
     struct AROSAppleFramebufferInfo info;
-    struct BootDiagPanel panel;
     static struct AROSApplePayloadIdentity identity;
     uint32_t expected = DIAG_WATCHING;
     intptr_t model = 0;
@@ -400,7 +434,7 @@ static void diag_show(const char *stopped, uint64_t code)
             info.physical_address == 0 || info.depth != 30U ||
             !__atomic_compare_exchange_n(&diag_state, &expected, DIAG_SHOWN, 0,
                 __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-        return;
+        return 0;
     stage_state = -1;
     screen_state = -1;
     diag_collect(&report);
@@ -417,18 +451,26 @@ static void diag_show(const char *stopped, uint64_t code)
             ((uint32_t)identity.sha256[1] << 16) | ((uint32_t)identity.sha256[2] << 8) |
             identity.sha256[3];
     }
-    panel.pixels = (volatile uint32_t *)(uintptr_t)info.physical_address;
-    panel.pitch = info.pitch;
-    panel.width = info.width;
-    panel.height = info.height;
-    panel.ten_bit = info.format == AROS_BOOTINFO_FB_X2R10G10B10;
-    (void)BootDiagDraw(&panel, &report);
+    diag_panel.pixels = (volatile uint32_t *)(uintptr_t)info.physical_address;
+    diag_panel.pitch = info.pitch;
+    diag_panel.width = info.width;
+    diag_panel.height = info.height;
+    diag_panel.ten_bit = info.format == AROS_BOOTINFO_FB_X2R10G10B10;
+    (void)BootDiagDraw(&diag_panel, &report);
+    diag_shown_at = diag_now();
+    /* Not when the desktop took the panel meanwhile. */
+    expected = DIAG_SHOWN;
+    return __atomic_compare_exchange_n(&diag_state, &expected, DIAG_MOVING, 0,
+        __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
 
 /* A CPU halts before the desktop: called after its report is in the log. */
 void AROSAppleKernelBootDiagHalt(uint64_t code)
 {
-    diag_show("The system stopped on an error it cannot recover from.", code);
+    /* This CPU never comes back, and it may be the last one that draws. */
+    if (diag_show("The system stopped on an error it cannot recover from.", code))
+        while (diag_elapsed() < 1000U)
+            diag_animate();
 }
 
 /* The timer interrupt: is this boot still going somewhere? */
@@ -439,7 +481,10 @@ void AROSAppleKernelBootDiagTick(void)
     uint64_t now, frequency;
     uint32_t progress;
 
-    if (__atomic_load_n(&diag_state, __ATOMIC_RELAXED) != DIAG_WATCHING)
+    progress = __atomic_load_n(&diag_state, __ATOMIC_ACQUIRE);
+    if (progress == DIAG_MOVING)
+        diag_animate();
+    if (progress != DIAG_WATCHING)
         return;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
@@ -458,7 +503,7 @@ void AROSAppleKernelBootDiagTick(void)
         moved = now;
     }
     if (now - started > frequency * DIAG_TOTAL_SECONDS)
-        diag_show("The desktop did not appear within 4 minutes.", UINT64_C(0xb0070002));
+        (void)diag_show("The desktop did not appear within 4 minutes.", UINT64_C(0xb0070002));
     else if (now - moved > frequency * DIAG_SILENT_SECONDS)
-        diag_show("The boot made no progress for 60 seconds.", UINT64_C(0xb0070001));
+        (void)diag_show("The boot made no progress for 60 seconds.", UINT64_C(0xb0070001));
 }

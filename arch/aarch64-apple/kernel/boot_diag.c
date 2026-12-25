@@ -269,22 +269,126 @@ static uint32_t text_at(const struct BootDiagPanel *panel, uint32_t x, uint32_t 
     return y + (GLYPH_H + 4U) * scale;
 }
 
+/* The screen's measures: the shorter side decides, so that a small panel still shows it all. */
+struct layout {
+    uint32_t scale, margin, frame;
+    uint32_t inner;                     /* height inside the Guru's frame */
+};
+
+static int measure(const struct BootDiagPanel *panel, struct layout *l)
+{
+    if (panel->pixels == NULL || panel->pitch < (uint64_t)panel->width * 4U ||
+            panel->width < 640U || panel->height < 400U)
+        return 0;
+    l->scale = panel->height / 400U < panel->width / 640U ?
+        panel->height / 400U : panel->width / 640U;
+    l->margin = 16U * l->scale;
+    l->frame = 3U * l->scale;
+    l->inner = 52U * l->scale;
+    return 1;
+}
+
+/* An apple that has fallen and now thinks about it: eyes closed, one leaf. */
+#define APPLE_W 18U
+#define APPLE_H 17U
+static const char apple[APPLE_H][APPLE_W + 1U] = {
+    ".........W.LLL....",
+    ".........WLLLL....",
+    ".........WLL......",
+    "...AAAA..W.AAAA...",
+    "..AAAAAAAAAAAAAA..",
+    ".AHHAAAAAAAAAAAAA.",
+    ".AHAAAAAAAAAAAAAD.",
+    "AAHAAAAAAAAAAAAADD",
+    "AAAAAAAAAAAAAAAADD",
+    "AAAKAAKAAAAKAAKADD",
+    "AAAAKKAAAAAAKKAADD",
+    "AAAAAAAAAAAAAAAADD",
+    ".AAAAAAKAAKAAAADD.",
+    ".AAAAAAAKKAAAAADD.",
+    "..AAAAAAAAAAAADD..",
+    "...AAAAAAAAADDD...",
+    "....DDDD..DDDD....",
+};
+
+#define APPLE_FLOOR 3U                  /* dots between the apple and the frame */
+
+/* The apple, up units of the scale above its resting place: it falls from the top of the
+ * panel, in front of the frame, and what it uncovers is drawn again. */
+static void apple_at(const struct BootDiagPanel *panel, const struct layout *l, uint32_t up)
+{
+    const uint32_t dot = 2U * l->scale;
+    const uint32_t x = panel->width - l->margin - l->frame - (APPLE_W + 4U) * dot;
+    const uint32_t top = l->margin + l->frame;
+    const uint32_t y = top + l->inner - (APPLE_H + APPLE_FLOOR) * dot - up * l->scale;
+    const uint32_t end = y + APPLE_H * dot;
+    uint32_t row, column;
+
+    box(panel, x, 0, APPLE_W * dot, y, 0);
+    if (y > l->margin)
+        box(panel, x, l->margin, APPLE_W * dot, y < top ? y - l->margin : l->frame,
+            colour(panel, 0xffb547U));
+    for (row = 0; row < APPLE_H; ++row)
+        for (column = 0; column < APPLE_W; ++column) {
+            char c = apple[row][column];
+            uint32_t rgb = c == 'A' ? 0xffb547U : c == 'D' ? 0xc97f1cU : c == 'H' ? 0xffe2b0U :
+                c == 'L' ? 0x7aa5ffU : c == 'W' ? 0xf0f0f0U : 0;
+
+            box(panel, x + column * dot, y + row * dot, dot, dot, colour(panel, rgb));
+        }
+    box(panel, x, end, APPLE_W * dot, top + l->inner - end, 0);
+}
+
+static void frame_in(const struct BootDiagPanel *panel, const struct layout *l, uint32_t value)
+{
+    const uint32_t width = panel->width - 2U * l->margin, height = l->inner + 2U * l->frame;
+
+    box(panel, l->margin, l->margin, width, l->frame, value);
+    box(panel, l->margin, l->margin + height - l->frame, width, l->frame, value);
+    box(panel, l->margin, l->margin, l->frame, height, value);
+    box(panel, l->margin + width - l->frame, l->margin, l->frame, height, value);
+}
+
+/* The apple falls, bounces once, and the frame blinks while it thinks. */
+void BootDiagStep(const struct BootDiagPanel *panel, uint32_t elapsed_ms)
+{
+    enum { FALL = 450, BOUNCE = 350, REST = 1000, BLINK = 750, HEIGHT = 31, HOP = 8 };
+    static uint32_t drawn = ~0U;
+    uint32_t t = elapsed_ms, up = 0, lit = 1, state;
+    struct layout l;
+
+    if (!measure(panel, &l))
+        return;
+    if (t < FALL)
+        up = HEIGHT * (FALL * FALL - t * t) / (FALL * FALL);
+    else if (t < FALL + BOUNCE) {
+        t -= FALL;
+        up = HOP * 4U * t * (BOUNCE - t) / (BOUNCE * BOUNCE);
+    } else if (t >= REST)
+        lit = ((t - REST) / BLINK) & 1U;
+    state = up * 2U + lit;
+    if (state == drawn)
+        return;
+    if (drawn == ~0U || drawn / 2U != up)
+        apple_at(panel, &l, up);
+    if (drawn == ~0U || ((drawn ^ state) & 1U))
+        frame_in(panel, &l, lit ? colour(panel, 0xffb547U) : 0);
+    drawn = state;
+}
+
 int BootDiagDraw(const struct BootDiagPanel *panel, const struct BootDiagReport *report)
 {
     const uint32_t amber = colour(panel, 0xffb547U), blue = colour(panel, 0x7aa5ffU);
     const uint32_t white = colour(panel, 0xf0f0f0U), black = 0;
-    uint32_t scale, margin, frame, left, right, y, row, module, qr_x, qr_y, side;
+    struct layout l;
+    uint32_t scale, margin, left, right, y, row, module, qr_x, qr_y, side;
     char text[BOOT_DIAG_LINE];
     int size = 0, qx, qy;
 
-    if (panel->pixels == NULL || panel->pitch < (uint64_t)panel->width * 4U ||
-            panel->width < 640U || panel->height < 400U)
+    if (!measure(panel, &l))
         return 0;
-    /* The shorter of the two decides, so that a small panel still shows it all. */
-    scale = panel->height / 400U < panel->width / 640U ?
-        panel->height / 400U : panel->width / 640U;
-    margin = 16U * scale;
-    frame = 3U * scale;
+    scale = l.scale;
+    margin = l.margin;
 
     if (BootDiagUrl(report, url, sizeof(url)) != 0 &&
             qrcodegen_encodeText(url, qr_work, qr_code, qrcodegen_Ecc_LOW,
@@ -293,13 +397,23 @@ int BootDiagDraw(const struct BootDiagPanel *panel, const struct BootDiagReport 
 
     box(panel, 0, 0, panel->width, panel->height, black);
 
-    /* The Guru's frame, in the logo's amber. */
-    y = 11U * scale + 4U * frame;
-    box(panel, margin, margin, panel->width - 2U * margin, y + 2U * frame, amber);
-    box(panel, margin + frame, margin + frame, panel->width - 2U * (margin + frame), y, black);
-    (void)text_at(panel, margin + 4U * frame, margin + 3U * frame, panel->width - margin - frame,
-        2U * scale, amber, "PomAROS could not start");
-    y += margin + 2U * frame + margin;
+    /* The Guru's frame, in the logo's amber, with the last stage and the code as its number. */
+    frame_in(panel, &l, amber);
+    {
+        struct writer w = { text, 0, sizeof(text), 0 };
+
+        put_text(&w, "Newton Meditation #");
+        put_decimal(&w, report->stage, 8);
+        put_chr(&w, '.');
+        put_hex(&w, report->code, 8);
+        text[w.length] = 0;
+    }
+    y = text_at(panel, margin + 4U * l.frame, margin + l.frame + 10U * scale,
+        panel->width - margin - 48U * scale, 2U * scale, amber, text);
+    (void)text_at(panel, margin + 4U * l.frame, y - 4U * scale, panel->width - margin - 48U * scale,
+        scale, white, "An apple has fallen. Think about it.");
+    apple_at(panel, &l, 0);
+    y = 2U * margin + 2U * l.frame + l.inner;
 
     /* The QR code: whole pixels a module, its quiet zone of four modules white. */
     right = panel->width - margin;
@@ -325,6 +439,7 @@ int BootDiagDraw(const struct BootDiagPanel *panel, const struct BootDiagReport 
     }
 
     left = margin;
+    y = text_at(panel, left, y, right, scale, white, "PomAROS could not start.");
     y = text_at(panel, left, y, right, scale, white, report->stopped);
     y += 4U * scale;
     for (row = 0; row < ROW_COUNT; ++row) {

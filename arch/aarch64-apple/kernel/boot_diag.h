@@ -48,6 +48,12 @@ struct BootDiagReport {
 /* Draws the screen. Returns the QR code's size in modules, 0 without one. Not reentrant. */
 int BootDiagDraw(const struct BootDiagPanel *panel, const struct BootDiagReport *report);
 
+/*
+ * Moves the screen BootDiagDraw left: the apple falls during the first second,
+ * then the frame blinks. A caller that cannot come back leaves a finished screen.
+ */
+void BootDiagStep(const struct BootDiagPanel *panel, uint32_t elapsed_ms);
+
 /* Writes the URL the QR code carries, for the tests. Returns its length. */
 uint32_t BootDiagUrl(const struct BootDiagReport *report, char *out, uint32_t capacity);
 
