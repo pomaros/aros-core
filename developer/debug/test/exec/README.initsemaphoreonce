@@ -7,10 +7,15 @@ The actual InitSemaphoreOnce body executes under ASan/UBSan with sixteen host
 clients racing one shared publication word and an Exec gate represented by a
 host mutex. All 1,600 successful calls observe a completely initialized object,
 with exactly one initializer invocation. Invalid arguments/state and a busy
-nonwaiting gate must be refused. A published word bypasses the gate.
+nonwaiting gate must be refused. A published word bypasses the gate. The
+fixture runs a second time with a ULONG aligned to two bytes, as on m68k: a
+word at 2 modulo 4, where that layout puts the state words of the pthread
+objects, is accepted there and refused where a ULONG needs four.
 
 This checks publication protocol and control flow; host pthread scheduling is
 not AROS scheduling. Rebuild Exec, pthread, headers, consumers and SDK artifacts
 coherently, and qualify native first use before claiming runtime acceptance.
-The publication word belongs to pthread_types.h, the common C-only public
-layout; a new Exec function and private gate require matching Exec imports.
+A mutex's publication word belongs to pthread_types.h, the common C-only
+public layout. A condition and a read-write lock keep theirs in the
+ss_Link.ln_Name of their own semaphore (compiler/pthread/pthread_intern.h).
+A new Exec function and private gate require matching Exec imports.

@@ -80,6 +80,19 @@ static APTR GetAArch64LVOCaller(void)
 #endif
 }
 
+/*
+ * The name to print for a semaphore. InitSemaphoreOnce() lets its caller keep
+ * the state word, zero or one, where the name pointer lies: such a value is
+ * no string and must not be read as one.
+ */
+static const char *SemaphoreName(struct SignalSemaphore *sigSem)
+{
+    if (sigSem == NULL || (IPTR)sigSem->ss_Link.ln_Name <= 1)
+        return "(null)";
+
+    return sigSem->ss_Link.ln_Name;
+}
+
 BOOL CheckSemaphore(struct SignalSemaphore *sigSem, struct TraceLocation *caller, struct ExecBase *SysBase)
 {
     /* TODO: Introduce AlertContext for this */
@@ -97,7 +110,7 @@ BOOL CheckSemaphore(struct SignalSemaphore *sigSem, struct TraceLocation *caller
                 "caller = 0x%p lvo-caller = 0x%p stack = 0x%p\n",
                 caller->function, (int)KrnIsSuper(), sigSem,
                 sigSem ? (int)sigSem->ss_Link.ln_Type : -1,
-                (sigSem && sigSem->ss_Link.ln_Name) ? sigSem->ss_Link.ln_Name : "(null)",
+                SemaphoreName(sigSem),
                 sigSem ? sigSem->ss_Owner : NULL,
                 sigSem ? (int)sigSem->ss_QueueCount : -1,
                 sigSem ? (int)sigSem->ss_NestCount : 0,
