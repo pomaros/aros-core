@@ -1284,6 +1284,9 @@ struct Gadget *FindCycleGadget(struct Window *win, struct Requester *req,
 void FixWindowCoords(struct Window *win, LONG *left, LONG *top, LONG *width, LONG *height,struct IntuitionBase *IntuitionBase)
 {
     struct Screen *scr = win->WScreen;
+    LONG maxwidth = scr->Width, maxheight = scr->Height;
+    BOOL offscreen = (GetPrivIBase(IntuitionBase)->IControlPrefs.ic_Flags & ICF_OFFSCREENLAYERS)
+        && (scr->LayerInfo.Flags & LIFLG_SUPPORTS_OFFSCREEN_LAYERS);
 
     if (!WindowFitConstrain(win, left, top, width, height, IntuitionBase))
     {
@@ -1295,10 +1298,19 @@ void FixWindowCoords(struct Window *win, LONG *left, LONG *top, LONG *width, LON
     if (*width < 1) *width = 1;
     if (*height < 1) *height = 1;
 
-    if (*width > scr->Width) *width = scr->Width;
-    if (*height > scr->Height) *height = scr->Height;
+    /* A window put with its border just outside the screen may be larger by
+     * that border: its inside then fills the screen. A program goes to full
+     * screen and back like that without another window. */
+    if (offscreen && !win->parent && (win->BorderLeft || win->BorderTop)
+        && (*left == -win->BorderLeft) && (*top == -win->BorderTop))
+    {
+        maxwidth  += win->BorderLeft + win->BorderRight;
+        maxheight += win->BorderTop + win->BorderBottom;
+    }
+    if (*width > maxwidth) *width = maxwidth;
+    if (*height > maxheight) *height = maxheight;
 
-    if ((GetPrivIBase(IntuitionBase)->IControlPrefs.ic_Flags & ICF_OFFSCREENLAYERS) && (win->WScreen->LayerInfo.Flags & LIFLG_SUPPORTS_OFFSCREEN_LAYERS))
+    if (offscreen)
     {
         if (*left > scr->Width - 1) *left = scr->Width - 1;
         if (*top > scr->Height - 1) *top = scr->Height -1;

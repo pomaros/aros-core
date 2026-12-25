@@ -52,6 +52,10 @@ static VOID int_changewindowbox(struct ChangeWindowBoxActionMsg *msg,
         This call is deferred. Wait() for IDCMP_CHANGEWINDOW if your
         program depends on the new size.
 
+        A window is never larger than its screen, with one exception: at
+        left = -BorderLeft and top = -BorderTop it may be larger by its
+        borders. Its inside then fills the screen.
+
     EXAMPLE
 
     BUGS
@@ -99,14 +103,13 @@ static VOID int_changewindowbox(struct ChangeWindowBoxActionMsg *msg,
         if (msg->width < window->MinWidth) msg->width = window->MinWidth;
         if (msg->width > (UWORD)window->MaxWidth) msg->width = (UWORD)window->MaxWidth;
     }
-    if (msg->width > window->WScreen->Width) msg->width = window->WScreen->Width;
 
     if (window->Flags & WFLG_SIZEGADGET)
     {
         if (msg->height < window->MinHeight) msg->height = window->MinHeight;
         if (msg->height > (UWORD)window->MaxHeight) msg->height = (UWORD)window->MaxHeight;
     }
-    if (msg->height > window->WScreen->Height) msg->height = window->WScreen->Height;
 
+    /* DoMoveSizeWindow() keeps it within the screen */
     DoMoveSizeWindow(window, msg->left, msg->top, msg->width, msg->height, TRUE, IntuitionBase);
 }
