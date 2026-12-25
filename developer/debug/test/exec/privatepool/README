@@ -51,6 +51,12 @@ Scheduling checks keep a pending reschedule deferred across Allocate and
 Deallocate, preserve existing nesting, and allow NULL-SysBase early boot.
 These are allocator tests, not a boot of a complete 64-bit AROS kernel.
 
+The chunkindex run of the same script keeps the allocator's context and the
+page index of a system header (rom/exec/memindex.h). It compares the index
+with the free list during random allocations and frees through AllocMem,
+AllocAbs, Allocate and their counterparts, and bounds the time that freeing
+interleaved blocks takes.
+
 To exercise eight-byte chunks on a host, use WASI SDK and Node.js:
 
     python3 host_test.py --wasi-sdk /path/to/wasi-sdk

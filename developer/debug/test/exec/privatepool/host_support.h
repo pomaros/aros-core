@@ -17,6 +17,8 @@
 typedef uintptr_t IPTR;
 typedef intptr_t SIPTR;
 typedef uint32_t ULONG;
+typedef int32_t LONG;
+typedef char *STRPTR;
 typedef uint8_t UBYTE;
 typedef void *APTR;
 typedef int BOOL;
@@ -52,7 +54,7 @@ typedef int BOOL;
 #define MM_FREE 1
 #define MM_OVERLAP 2
 
-struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; const char *ln_Name; };
+struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; char *ln_Name; };
 struct MemChunk { struct MemChunk *mc_Next; IPTR mc_Bytes; };
 struct MemHeader {
     struct Node mh_Node;
@@ -73,7 +75,7 @@ struct MemHeaderExt {
     IPTR (*mhe_Avail)(struct MemHeaderExt *, ULONG);
 };
 struct List { struct Node *lh_Head, *lh_Tail, *lh_TailPred; };
-struct ExecBase { struct List MemList; int DebugAROSBase; signed char TDNestCnt; unsigned IntFlags; unsigned pending_switch, switches; };
+struct ExecBase { struct List MemList, AllocatorCtxList; _Atomic unsigned AllocatorCtxListSpinLock; int DebugAROSBase; signed char TDNestCnt; unsigned IntFlags; unsigned pending_switch, switches; };
 static struct ExecBase host_sys = {.TDNestCnt = -1};
 #define PrivExecBase(sys) (sys)
 #define EXECF_MungWall 1
@@ -90,8 +92,15 @@ static void host_permit(struct ExecBase *sys) {
     }
 }
 #define ForeachNode(list, node) \
-    for (node = (void *)(list)->lh_Head; node->mh_Node.ln_Succ; \
-         node = (void *)node->mh_Node.ln_Succ)
+    for (node = (void *)(list)->lh_Head; ((struct Node *)node)->ln_Succ; \
+         node = (void *)((struct Node *)node)->ln_Succ)
+#define EXEC_MEMORY_BARRIER() atomic_thread_fence(memory_order_seq_cst)
+static void AddTail(struct List *list, struct Node *node) {
+    node->ln_Succ = (void *)&list->lh_Tail;
+    node->ln_Pred = list->lh_TailPred;
+    list->lh_TailPred->ln_Succ = node;
+    list->lh_TailPred = node;
+}
 static void host_memlist(struct ExecBase *sys, struct MemHeader *mh) {
     sys->MemList.lh_Head = &mh->mh_Node;
     sys->MemList.lh_Tail = NULL;
@@ -101,7 +110,8 @@ static void host_memlist(struct ExecBase *sys, struct MemHeader *mh) {
     sys->DebugAROSBase = 1;
     sys->TDNestCnt = -1;
 }
-struct MemHeaderAllocatorCtx { int unused; };
+struct MemHeaderAllocatorCtx;
+struct ProtectedPool;
 struct TraceLocation { const char *function; APTR caller, stack; };
 struct MMContext {
     struct MemHeader *mh;
@@ -111,8 +121,25 @@ struct MMContext {
     IPTR size;
     UBYTE op;
 };
-struct Task { struct Node tc_Node; };
+struct Task { struct Node tc_Node; unsigned tc_Flags, tc_State; };
 static struct Task host_task;
+/* No ETask: an alert is then posted at once, once the header is unlocked */
+struct IntETask {
+    ULONG iet_AlertCode;
+    UBYTE iet_AlertType;
+    unsigned iet_AlertFlags;
+    APTR iet_AlertLocation, iet_AlertStack;
+};
+#define TF_ETASK 8
+#define TS_REMOVED 1
+#define AF_Alert 1
+#define AF_Location 2
+#define AF_MemPending 4
+#define AT_NONE 0
+#define GET_THIS_TASK (&host_task)
+#define GetIntETask(task) ((void)(task), (struct IntETask *)NULL)
+#define ETaskAlertData(iet) ((void)(iet), (APTR)NULL)
+#define CopyMem(from, to, n) memcpy(to, from, n)
 static _Atomic unsigned allocator_alerts;
 static _Atomic ULONG last_alert;
 #define SPINLOCK_MODE_WRITE 1
@@ -141,6 +168,7 @@ static void Exec_ExtAlert(ULONG code, APTR caller, APTR stack, UBYTE type,
 }
 static struct Task *FindTask(APTR name) { (void)name; return &host_task; }
 static BOOL IsManagedMem(struct MemHeader *mh) { return mh->mh_Attributes & 0x8000; }
+#ifndef HOST_ALLOCATOR_CONTEXT
 static struct MemChunk *mhac_GetBetterPrevMemChunk(struct MemChunk *p, IPTR size,
     struct MemHeaderAllocatorCtx *ctx) { (void)size; (void)ctx; return p; }
 static struct MemChunk *mhac_GetCloserPrevMemChunk(struct MemChunk *p, APTR addr,
@@ -152,9 +180,16 @@ static void mhac_MemChunkCreated(struct MemChunk *p, struct MemChunk *prev,
 static BOOL mhac_IsIndexEmpty(struct MemHeaderAllocatorCtx *ctx) { (void)ctx; return TRUE; }
 static struct MemHeaderAllocatorCtx *mhac_GetSysCtx(struct MemHeader *mh,
     struct ExecBase *sys) { (void)mh; (void)sys; return NULL; }
-static void mhac_ClearSysCtx(struct MemHeader *mh, struct ExecBase *sys)
+static struct MemHeaderAllocatorCtx *mhac_FindSysCtx(struct MemHeader *mh,
+    struct ExecBase *sys) { (void)mh; (void)sys; return NULL; }
+static void mhac_ResetSysCtx(struct MemHeader *mh, struct ExecBase *sys)
     { (void)mh; (void)sys; }
 static void mhac_ClearIndex(struct MemHeaderAllocatorCtx *ctx) { (void)ctx; }
+static struct MemChunk *mhac_GetPrevByAddr(APTR addr,
+    struct MemHeaderAllocatorCtx *ctx) { (void)addr; (void)ctx; return NULL; }
+#define mhac_ChunkInserted(mc, ctx)
+#define mhac_ChunkRemoved(mc, next, ctx)
+#endif
 static APTR AllocMem(IPTR n, ULONG flags) { return flags & MEMF_CLEAR ? calloc(1,n) : malloc(n); }
 static void FreeMem(APTR p, IPTR n) { (void)n; free(p); }
 APTR stdAlloc(struct MemHeader *, struct MemHeaderAllocatorCtx *, IPTR, ULONG,
@@ -163,4 +198,5 @@ void stdDealloc(struct MemHeader *, struct MemHeaderAllocatorCtx *, APTR, IPTR,
     struct TraceLocation *, struct ExecBase *);
 static APTR Allocate(struct MemHeader *, IPTR);
 static void Deallocate(struct MemHeader *, APTR, IPTR);
+void mmPostPendingAlert(struct ExecBase *);
 #endif

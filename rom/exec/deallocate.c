@@ -95,7 +95,7 @@
         if(!byteSize || !memoryBlock)
             return;
 
-        stdDealloc(freeList, NULL /* by design */, memoryBlock, byteSize, &tp, SysBase);
+        stdDealloc(freeList, mhac_FindSysCtx(freeList, SysBase), memoryBlock, byteSize, &tp, SysBase);
         mmPostPendingAlert(SysBase);
 
     }

@@ -22,6 +22,8 @@ text = source.read_text()
 start = text.index('#ifdef NO_CONSISTENCY_CHECKS')
 end = text.index('/*\n * TODO:\n * During transition', start)
 core = text[start:end]
+# The same allocator with its context and page index, for system headers.
+indexed = text[text.index('/* #define NO_ALLOCATOR_CONTEXT */'):end] if 'mpi_' in text else None
 nommu = source.with_name("memory_nommu.c").read_text()
 nommu = nommu[nommu.index("APTR nommu_AllocMem("):]
 # Exercise the public wrapper bodies as well as their allocator core.
@@ -37,27 +39,35 @@ with tempfile.TemporaryDirectory(prefix='aros-privatepool-') as temporary:
     unit = root / 'allocator_test.c'
     unit.write_text('#include "host_support.h"\n' + core + '\n' + nommu + '\n' + wrappers +
                     '\n#include "privatepool.c"\n')
+    units = [('privatepool', unit)]
+    if indexed:
+        index_unit = root / 'index_test.c'
+        index_unit.write_text('#define HOST_ALLOCATOR_CONTEXT\n#include "host_support.h"\n' + indexed +
+                              '\n' + nommu + '\n' + wrappers + '\n#include "chunkindex.c"\n')
+        units.append(('chunkindex', index_unit))
     configurations = [(16, False), (32, False)]
     if args.wasi_sdk:
         configurations.append((8, True))
     for smp in (False, True):
         for alignment, wasi in configurations:
-            binary = root / f'privatepool-{alignment}-{smp}'
-            options = ['-D__AROSEXEC_SMP__'] if smp else []
-            compiler = [str(args.wasi_sdk / 'bin/clang')] if wasi else shlex.split(args.cc)
-            sanitizers = [] if wasi else ['-fsanitize=address,undefined',
-                                         '-fno-sanitize-recover=all', '-pthread']
-            subprocess.run(compiler + [
-                '-std=gnu11', '-O1', '-g', '-DPRIVATEPOOL_HOST_TEST',
-                f'-DHOST_ALIGNMENT={alignment}', '-I', str(here), str(unit),
-                '-o', str(binary)] + options + sanitizers, check=True)
-            runner = [args.node, '--disable-warning=ExperimentalWarning',
-                      str(here / 'run_wasi.mjs')] if wasi else []
-            result = subprocess.run(runner + [str(binary)])
-            print(f'{32 if wasi else 64}-bit host, alignment {alignment}, SMP {smp}: '
-                  f'exit {result.returncode}', flush=True)
-            if args.expect_failure:
-                if result.returncode != 20:
-                    raise SystemExit('Expected assertion failures (exit 20) from the original allocator')
-            elif result.returncode:
-                raise SystemExit(result.returncode)
+            for test, unit in units:
+                binary = root / f'{test}-{alignment}-{smp}'
+                options = ['-D__AROSEXEC_SMP__'] if smp else []
+                compiler = [str(args.wasi_sdk / 'bin/clang')] if wasi else shlex.split(args.cc)
+                sanitizers = [] if wasi else ['-fsanitize=address,undefined',
+                                             '-fno-sanitize-recover=all', '-pthread']
+                subprocess.run(compiler + [
+                    '-std=gnu11', '-O1', '-g', '-DPRIVATEPOOL_HOST_TEST',
+                    f'-DHOST_ALIGNMENT={alignment}', '-I', str(here),
+                    '-I', str(source.parent), str(unit),
+                    '-o', str(binary)] + options + sanitizers, check=True)
+                runner = [args.node, '--disable-warning=ExperimentalWarning',
+                          str(here / 'run_wasi.mjs')] if wasi else []
+                result = subprocess.run(runner + [str(binary)])
+                print(f'{test}, {32 if wasi else 64}-bit host, alignment {alignment}, SMP {smp}: '
+                      f'exit {result.returncode}', flush=True)
+                if args.expect_failure:
+                    if result.returncode != 20:
+                        raise SystemExit('Expected assertion failures (exit 20) from the original allocator')
+                elif result.returncode:
+                    raise SystemExit(result.returncode)

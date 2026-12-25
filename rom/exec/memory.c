@@ -120,8 +120,13 @@ ULONG mhac_GetCtxSize()
     return 0;
 }
 
-void mhac_ClearSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
+void mhac_ResetSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
 {
+}
+
+struct MemHeaderAllocatorCtx * mhac_FindSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
+{
+    return NULL;
 }
 
 #define mhac_MemChunkClaimed(a, b)
@@ -130,11 +135,16 @@ void mhac_ClearSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
 #define mhac_MemChunkCreated(a, b, c)       { (void)b; }
 #define mhac_GetBetterPrevMemChunk(a, b, c) (a)
 #define mhac_GetCloserPrevMemChunk(a, b, c) (a)
+#define mhac_ChunkInserted(a, b)
+#define mhac_ChunkRemoved(a, b, c)
+#define mhac_GetPrevByAddr(a, b)            (NULL)
 #define mhac_PoolMemHeaderGetCtx(a)         (NULL)
 #define mhac_PoolMemHeaderGetPool(a)        (a->mh_Node.ln_Name)
 
 #else
 /* Allocator optimization support */
+
+#include "memindex.h"
 
 /*
  * The array contains pointers to chunk previous to first chunk of at least size N
@@ -164,6 +174,7 @@ struct MemHeaderAllocatorCtx
 
     ULONG                   mhac_IndexSize;
     struct MemChunk         *mhac_PrevChunks[ALLOCATORCTXINDEXSIZE];
+    struct MemPageIndex     mhac_Pages;     /* System headers: chunks by address */
 };
 
 ULONG mhac_GetCtxSize()
@@ -213,21 +224,56 @@ static void mhac_SetupMemHeaderAllocatorCtx(struct MemHeader * mh, ULONG maxinde
 
     mhac->mhac_MemHeader = mh;
     mhac->mhac_IndexSize = indexsize;
+    mhac->mhac_Pages.mpi_Pages = 0;
     mhac_ClearIndex(mhac);
 }
 
-void mhac_ClearSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
+/* The ctx of a system header, if it has been used already. Legal before the
+ * list exists. The list only grows, see mhac_GetSysCtx(). */
+struct MemHeaderAllocatorCtx * mhac_FindSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
 {
-    struct MemHeaderAllocatorCtx * mhac = NULL;
+    struct MemHeaderAllocatorCtx * mhac;
 
+    if (!SysBase || !PrivExecBase(SysBase)->AllocatorCtxList.lh_Head)
+        return NULL;
     ForeachNode(&PrivExecBase(SysBase)->AllocatorCtxList, mhac)
     {
         if (mhac->mhac_MemHeader == mh)
-        {
-            mhac_ClearIndex(mhac);
-            break;
-        }
+            return mhac;
     }
+    return NULL;
+}
+
+/* The free list was changed without the ctx */
+void mhac_ResetSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
+{
+    struct MemHeaderAllocatorCtx * mhac = mhac_FindSysCtx(mh, SysBase);
+
+    if (mhac)
+    {
+        mhac_ClearIndex(mhac);
+        mpi_Rebuild(&mhac->mhac_Pages, mh);
+    }
+}
+
+static inline void mhac_ChunkInserted(struct MemChunk * mc, struct MemHeaderAllocatorCtx * mhac)
+{
+    if (mhac)
+        mpi_Insert(&mhac->mhac_Pages, mc);
+}
+
+static inline void mhac_ChunkRemoved(struct MemChunk * mc, struct MemChunk * next, struct MemHeaderAllocatorCtx * mhac)
+{
+    if (mhac)
+        mpi_Remove(&mhac->mhac_Pages, mc, next);
+}
+
+/* A chunk shortly before addr; NULL if there is none, or no index */
+static inline struct MemChunk * mhac_GetPrevByAddr(APTR addr, struct MemHeaderAllocatorCtx * mhac)
+{
+    if (!mhac || !mhac->mhac_Pages.mpi_Pages)
+        return NULL;
+    return mpi_Before(&mhac->mhac_Pages, addr);
 }
 
 struct MemHeaderAllocatorCtx * mhac_GetSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
@@ -274,6 +320,13 @@ struct MemHeaderAllocatorCtx * mhac_GetSysCtx(struct MemHeader * mh, struct Exec
         return NULL;
     }
     mhac_SetupMemHeaderAllocatorCtx(mh, ALLOCATORCTXINDEXSIZE, mhac);
+    if ((IPTR)mh->mh_Upper - (IPTR)mh->mh_Lower >= MPI_MINSIZE)
+    {
+        APTR index = Allocate(mh, mpi_Size(mh));
+
+        if (index)
+            mpi_Setup(&mhac->mhac_Pages, mh, index);
+    }
     /*
      * Publish the finished node before linking it: the fast path above
      * walks this list without the lock, so on a weakly ordered CPU a
@@ -757,6 +810,7 @@ retry_alloc:
             p2 = p1->mc_Next;
 
             mhac_MemChunkClaimed(p2, mhac);
+            mhac_ChunkRemoved(p2, p2->mc_Next, mhac);
 
             /* An unusable tail is still included in mh_Free, but must not
              * become a MemChunk smaller than its own header. Deallocate
@@ -793,6 +847,7 @@ retry_alloc:
                     p1->mc_Bytes &= ~(MEMCHUNK_TOTAL - 1);
 
                 mhac_MemChunkCreated(p1, pp, mhac);
+                mhac_ChunkInserted(p1, mhac);
             }
 
             mh->mh_Free -= byteSize;
@@ -833,6 +888,7 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
     IPTR byteSize;
     struct MemChunk *p1, *p2, *p3;
     UBYTE *p4;
+    BOOL grown = FALSE;
     struct MMPendingAlert pa = { FALSE };
 
     if ((freeList->mh_Node.ln_Type == NT_MEMORY) && IsManagedMem(freeList))
@@ -915,11 +971,20 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
         }
 
         /* Find closer chunk */
-        p1=mhac_GetCloserPrevMemChunk(p1, addr, mhac);
-        p2=p1->mc_Next;
+        p2 = mhac_GetPrevByAddr(p3, mhac);
+        if (p2)
+        {
+            /* The walk below does not look at this one */
+            if (!validateChunk(p2, p1, freeList, MM_FREE, addr, size, tp, &pa))
+                goto stddealloc_done;
+            p1 = p2;
+        }
+        else
+            p1 = mhac_GetCloserPrevMemChunk(p1, addr, mhac);
+        p2 = p1->mc_Next;
 
         /* Follow the list to find a place where to insert our memory. */
-        do
+        while (p2 != NULL)
         {
             if (!validateChunk(p2, p1, freeList, MM_FREE, addr, size, tp, &pa))
                 goto stddealloc_done;
@@ -953,7 +1018,7 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
             p2 = p2->mc_Next;
 
             /* If the loop ends with p2 zero add it at the end. */
-        } while (p2 != NULL);
+        }
 
         /* If there was a previous block merge with it. */
         if (p1 != (struct MemChunk *)&freeList->mh_First)
@@ -976,12 +1041,24 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
             /* Merge if possible */
             if ((UBYTE *)p1 + p1->mc_Bytes == (UBYTE *)p3)
             {
-                mhac_MemChunkClaimed(p1, mhac);
                 p3 = p1;
-                /*
-                 * Note: this case does not lead to mhac_MemChunkCreated, because
-                 * we don't have chunk prev to p1
-                 */
+                p1 = mhac_GetPrevByAddr(p3, mhac);
+                if (p1)
+                {
+                    /* What the index says of p3 stays true when it grows */
+                    while (p1->mc_Next != p3)
+                        p1 = p1->mc_Next;
+                }
+                else
+                {
+                    /*
+                     * Note: this case does not lead to mhac_MemChunkCreated, because
+                     * we don't have chunk prev to p3
+                     */
+                    p1 = p3;
+                    mhac_MemChunkClaimed(p3, mhac);
+                }
+                grown = TRUE;
             }
             else
             {
@@ -1011,6 +1088,7 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
                the list potentially changed would be a bad idea.
             */
             mhac_MemChunkClaimed(p2, mhac);
+            mhac_ChunkRemoved(p2, p2->mc_Next, mhac);
             p4 += p2->mc_Bytes;
             p2 = p2->mc_Next;
         }
@@ -1018,7 +1096,12 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
         p3->mc_Next = p2;
         p3->mc_Bytes = p4 - (UBYTE *)p3;
         freeList->mh_Free += byteSize;
-        if (p1->mc_Next==p3) mhac_MemChunkCreated(p3, p1, mhac);
+        if (p1 != p3)
+        {
+            mhac_MemChunkCreated(p3, p1, mhac);
+            if (!grown)
+                mhac_ChunkInserted(p3, mhac);
+        }
 
 stddealloc_done:
         unlockMemHeader(freeList, SysBase);

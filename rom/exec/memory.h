@@ -76,8 +76,10 @@ struct MemHeaderAllocatorCtx;
 struct MemHeaderAllocatorCtx * mhac_GetSysCtx(struct MemHeader * mh, struct ExecBase * SysBase);
 void mhac_PoolMemHeaderSetup(struct MemHeader * mh, struct ProtectedPool * pool);
 ULONG mhac_GetCtxSize();
-/* Clears ctx if it already exists for a given MemHeader */
-void mhac_ClearSysCtx(struct MemHeader * mh, struct ExecBase * SysBase);
+/* The ctx if it already exists for a given MemHeader */
+struct MemHeaderAllocatorCtx * mhac_FindSysCtx(struct MemHeader * mh, struct ExecBase * SysBase);
+/* Brings the ctx, if there is one, in line with a free list that was changed without it */
+void mhac_ResetSysCtx(struct MemHeader * mh, struct ExecBase * SysBase);
 
 struct MemHeader *FindMem(APTR address, struct ExecBase *SysBase);
 APTR stdAlloc(struct MemHeader *mh, struct MemHeaderAllocatorCtx *mhac, IPTR byteSize, ULONG requirements, struct TraceLocation *loc, struct ExecBase *SysBase);

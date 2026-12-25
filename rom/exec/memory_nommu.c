@@ -204,9 +204,6 @@ APTR nommu_AllocAbs(APTR location, IPTR byteSize, struct ExecBase *SysBase)
             /* Found a chunk that fits? */
             if((UBYTE *)p2+p2->mc_Bytes>=(UBYTE *)p4&&p2<=p3)
             {
-                /* Since AllocAbs allocations never allocate/update a ctx, they need to clear it if it exists */
-                mhac_ClearSysCtx(mh, SysBase);
-
                 /* Leave a terminal remainder in mh_Free, but create a
                  * new chunk only if a complete allocation unit remains. */
                 if ((UBYTE *)p2 + p2->mc_Bytes - (UBYTE *)p4 >= MEMCHUNK_TOTAL)
@@ -227,6 +224,9 @@ APTR nommu_AllocAbs(APTR location, IPTR byteSize, struct ExecBase *SysBase)
     
                 /* Adjust free memory count */
                 mh->mh_Free-=byteSize;
+
+                /* AllocAbs allocations never allocate/update a ctx, so it is made anew if it exists */
+                mhac_ResetSysCtx(mh, SysBase);
 
                 /* Return the memory */
                 ret = p3;
