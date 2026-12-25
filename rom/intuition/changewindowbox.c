@@ -101,13 +101,16 @@ static VOID int_changewindowbox(struct ChangeWindowBoxActionMsg *msg,
     if (window->Flags & WFLG_SIZEGADGET)
     {
         if (msg->width < window->MinWidth) msg->width = window->MinWidth;
-        if (msg->width > (UWORD)window->MaxWidth) msg->width = (UWORD)window->MaxWidth;
+        /* A maximum of the screen's size is none of the program's own */
+        if (msg->width > (UWORD)window->MaxWidth && window->MaxWidth != window->WScreen->Width)
+            msg->width = (UWORD)window->MaxWidth;
     }
 
     if (window->Flags & WFLG_SIZEGADGET)
     {
         if (msg->height < window->MinHeight) msg->height = window->MinHeight;
-        if (msg->height > (UWORD)window->MaxHeight) msg->height = (UWORD)window->MaxHeight;
+        if (msg->height > (UWORD)window->MaxHeight && window->MaxHeight != window->WScreen->Height)
+            msg->height = (UWORD)window->MaxHeight;
     }
 
     /* DoMoveSizeWindow() keeps it within the screen */
