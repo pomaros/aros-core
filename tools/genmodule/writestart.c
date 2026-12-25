@@ -1727,6 +1727,7 @@ static void writecloselib(FILE *out, struct config *cfg)
                 "    set_call_libfuncs(SETNAME(CLOSELIB), -1, 0, base);\n"
                 "    set_close_rellibraries(base);\n"
                 "    __aros_setoffsettable(offsettable == (char *)base\n"
+                "                          || __GM_GetPerTaskBase() == base\n"
                 "                          ? (char *)dupbase->oldbase : offsettable);\n"
                 "    if (__GM_GetPerTaskBase() == base)\n"
                 "        __GM_SetPerTaskBase(dupbase->oldpertaskbase);\n"
@@ -1867,7 +1868,10 @@ static void writecloselib(FILE *out, struct config *cfg)
                     "    /* The closing task may have another base of its own: a program\n"
                     "       that unloads what one of its threads loaded, for instance.\n"
                     "       The closed base is the current one only while its functions\n"
-                    "       run. */\n"
+                    "       run. But when it is the one this task opened last, the table\n"
+                    "       goes back to what it was before that open, whatever it names\n"
+                    "       now: a call through a base that a library keeps from an\n"
+                    "       earlier program leaves that base in it. */\n"
                     "    offsettable = __aros_getoffsettable();\n"
             );
         fprintf(out,
@@ -1879,6 +1883,7 @@ static void writecloselib(FILE *out, struct config *cfg)
         if (cfg->options & OPTION_PERTASKBASE)
             fprintf(out,
                     "    __aros_setoffsettable(offsettable == (char *)LIBBASE\n"
+                    "                          || __GM_GetPerTaskBase() == LIBBASE\n"
                     "                          ? (char *)dupbase->oldbase : offsettable);\n"
             );
         else
