@@ -427,6 +427,10 @@ POSIXC_COMMON := \
 
 #MM- core-linklibs : compiler-posixc-linklib compiler-posixc-lfa-linklib compiler-posixc-lfa-linklib-rel
 
+# A function called without a declaration returns int: on a 64-bit target a
+# returned pointer loses its upper half. The C library does not allow it.
+NOWARN_IMPLICIT_FUNCTION_DECL :=
+
 NOWARN_FLAGS := $(NOWARN_NONNULL_COMPARE)
 USER_CFLAGS += $(NOWARN_FLAGS) $(CFLAGS_MERGE_CONSTANTS)
 USER_INCLUDES += -iquote $(SRCDIR)/compiler/crt/stdc -iquote $(SRCDIR)/compiler/crt/common

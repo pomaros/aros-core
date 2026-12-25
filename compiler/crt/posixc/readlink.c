@@ -14,6 +14,7 @@
 
 #include "__posixc_intbase.h"
 #include "__upath.h"
+#include "__cwd_runtime.h"
 
 /* Largest link target read for conversion to a Unix path */
 #define UPATH_LINK_MAX 65536

@@ -731,6 +731,10 @@ STDC_LINKOBJS := $(addsuffix .o,$(addprefix $(GENDIR)/$(CURDIR)/stdc/,$(notdir $
 NOWARN_FLAGS := $(NOWARN_NONNULL_COMPARE) $(NOWARN_UNUSED_VARIABLE) \
     $(NOWARN_PARENTHESES) $(NOWARN_UNINITIALIZED)
 
+# A function called without a declaration returns int: on a 64-bit target a
+# returned pointer loses its upper half. The C library does not allow it.
+NOWARN_IMPLICIT_FUNCTION_DECL :=
+
 STDC_COMMON_CFLAGS := $(NOWARN_FLAGS) -noposixc $(STDC_MATH_CFLAGS) $(CFLAGS_NO_BUILTIN)
 
 USER_CFLAGS := $(STDC_COMMON_CFLAGS)
