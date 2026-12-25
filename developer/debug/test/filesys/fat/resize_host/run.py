@@ -32,7 +32,7 @@ for name, (actual, expected) in [('production', (body, None)), *controls.items()
     assert name == 'production' or actual != body
     path = output / (name + '.c')
     path.write_text(host.replace('/* RESIZE */', actual))
-    command = ['clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined', str(path), '-o', str(output / name)]
+    command = ['clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined', '-I' + str(source.parent), str(path), '-o', str(output / name)]
     with (output / (name + '-compile.log')).open('w') as log:
         compiled = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=30)
     row = {'name': name, 'command': command, 'compile_exit': compiled.returncode, 'expected_cause': expected, 'run_exit': None, 'pass': False}
