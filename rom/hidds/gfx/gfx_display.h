@@ -50,6 +50,8 @@ struct HIDDDisplayData
 	 * cursor moves or is hidden.
 	 */
 	struct HIDD_CursorState cursor;
+	/* Where the pointer was lifted off and the display still shows it */
+	LONG         liftX, liftY, liftW, liftH;
 
 	/* Hardware decoding: the driver's vectors and the sessions handed out */
 	struct HIDD_DecodeInterface *decodevectors;  /* aHidd_Display_DecodeVectors   */

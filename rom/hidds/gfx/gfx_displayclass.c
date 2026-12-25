@@ -103,8 +103,13 @@ static UBYTE get_fbmode(OOP_Class *cl, OOP_Object *o)
  * hidden. All callers must hold data->fbsem.
  */
 
-/* Restore the area saved under the cursor, removing it from the display. */
-static void cursor_Erase(OOP_Class *cl, OOP_Object *o)
+/*
+ * Restore the area saved under the cursor in the bitmap. Where the display
+ * shows a copy of the bitmap, brought up to date by UpdateRect(), it still
+ * shows the pointer: cursor_Lower() or cursor_Erase() see to that. What is
+ * drawn in between then never leaves the display without its pointer.
+ */
+static void cursor_Lift(OOP_Class *cl, OOP_Object *o)
 {
     struct Library *OOPBase = CSD(cl)->cs_OOPBase;
     struct HIDDDisplayData *data = OOP_INST_DATA(cl, o);
@@ -119,10 +124,29 @@ static void cursor_Erase(OOP_Class *cl, OOP_Object *o)
                      data->cursor.cursor_backupX, data->cursor.cursor_backupY,
                      data->cursor.cursor_backupW, data->cursor.cursor_backupH,
                      vHidd_StdPixFmt_Native);
-    HIDD_BM_UpdateRect(data->cursor.cursor_bm, data->cursor.cursor_backupX, data->cursor.cursor_backupY,
-                       data->cursor.cursor_backupW, data->cursor.cursor_backupH);
-
+    data->liftX = data->cursor.cursor_backupX;
+    data->liftY = data->cursor.cursor_backupY;
+    data->liftW = data->cursor.cursor_backupW;
+    data->liftH = data->cursor.cursor_backupH;
     data->cursor.cursor_drawn = FALSE;
+}
+
+/* The display without the pointer where it was lifted off. */
+static void cursor_ShowLifted(OOP_Class *cl, OOP_Object *o)
+{
+    struct Library *OOPBase = CSD(cl)->cs_OOPBase;
+    struct HIDDDisplayData *data = OOP_INST_DATA(cl, o);
+
+    if (data->liftW && data->cursor.cursor_bm)
+        HIDD_BM_UpdateRect(data->cursor.cursor_bm, data->liftX, data->liftY, data->liftW, data->liftH);
+    data->liftW = 0;
+}
+
+/* Remove the pointer from the bitmap and from the display. */
+static void cursor_Erase(OOP_Class *cl, OOP_Object *o)
+{
+    cursor_Lift(cl, o);
+    cursor_ShowLifted(cl, o);
 }
 
 /* Save the area under the cursor and alpha-composite the pointer image. */
@@ -192,6 +216,20 @@ static void cursor_Draw(OOP_Class *cl, OOP_Object *o)
     data->cursor.cursor_drawn = TRUE;
 }
 
+/* After cursor_Lift(): the pointer where it is now, then off where it was. */
+static void cursor_Lower(OOP_Class *cl, OOP_Object *o)
+{
+    struct HIDDDisplayData *data = OOP_INST_DATA(cl, o);
+
+    if (data->cursor.cursor_visible)
+        cursor_Draw(cl, o);
+    if (data->cursor.cursor_drawn && data->cursor.cursor_backupX == data->liftX
+        && data->cursor.cursor_backupY == data->liftY && data->cursor.cursor_backupW == data->liftW
+        && data->cursor.cursor_backupH == data->liftH)
+        data->liftW = 0;    /* the same place: shown already */
+    cursor_ShowLifted(cl, o);
+}
+
 /*
  * (Re)assert the cursor onto data->cursor.cursor_bm: erase from the old location and
  * draw at the current location. Used after the pointer moves, the shape
@@ -199,11 +237,8 @@ static void cursor_Draw(OOP_Class *cl, OOP_Object *o)
  */
 static void cursor_Refresh(OOP_Class *cl, OOP_Object *o)
 {
-    struct HIDDDisplayData *data = OOP_INST_DATA(cl, o);
-
-    cursor_Erase(cl, o);
-    if (data->cursor.cursor_visible)
-        cursor_Draw(cl, o);
+    cursor_Lift(cl, o);
+    cursor_Lower(cl, o);
 }
 
 /* (Re)create the save-under bitmap so it matches the current cursor size and
@@ -317,15 +352,12 @@ BOOL GfxDisplay_CursorIntersects(struct class_static_data *gcsd, OOP_Object *dis
 
 void GfxDisplay_CursorRemove(struct class_static_data *gcsd, OOP_Object *display)
 {
-    cursor_Erase(gcsd->displayclass, display);
+    cursor_Lift(gcsd->displayclass, display);
 }
 
 void GfxDisplay_CursorRender(struct class_static_data *gcsd, OOP_Object *display)
 {
-    struct HIDDDisplayData *data = OOP_INST_DATA(gcsd->displayclass, display);
-
-    if (data->cursor.cursor_visible)
-        cursor_Draw(gcsd->displayclass, display);
+    cursor_Lower(gcsd->displayclass, display);
 }
 
 /*
@@ -403,6 +435,7 @@ OOP_Object *Display__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_New *m
         data->shownbm = NULL;
         data->gc = NULL;
         InitSemaphore(&data->fbsem);
+        data->liftW = 0;
 
         data->cursor.cursor_bm = NULL;
         data->cursor.cursor_backup = NULL;
@@ -1946,9 +1979,9 @@ static BOOL cursor_InstallShape(OOP_Class *cl, OOP_Object *o,
         }
         pending.cursor_backup_bpp = bpp;
     }
-    cursor_Erase(cl, o);
+    cursor_Lift(cl, o);
     data->cursor = pending;
-    if (data->cursor.cursor_visible) cursor_Draw(cl, o);
+    cursor_Lower(cl, o);
     *previous = old;
     *prepared = (struct HIDD_CursorState){0}; /* transfer ownership */
     ReleaseSemaphore(&data->fbsem);
