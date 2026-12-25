@@ -16,9 +16,11 @@
 
 #include <dlfcn.h>
 #include <proto/dos.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 static int failures;
@@ -35,6 +37,11 @@ static volatile sig_atomic_t signalled;
 static void on_term(int sig)
 {
     signalled = sig;
+}
+
+static void *load_in_thread(void *path)
+{
+    return dlopen(path, RTLD_NOW);
 }
 
 int main(int argc, char **argv)
@@ -129,6 +136,22 @@ int main(int argc, char **argv)
     check(dlclose(h) == -1 && dlerror() != NULL, "closed handle refused");
     check(dlopen(path, RTLD_NOLOAD) == NULL, "NOLOAD after unloading");
     check(kill(getpid(), SIGTERM) == 0 && signalled == SIGTERM, "a signal is delivered after unloading");
+
+    {
+        /* Loaded by a thread that has ended, unloaded here: the module's
+           C library was the thread's, this task keeps its own. */
+        pthread_t thread;
+        struct timeval now;
+        long (*pid)(void);
+
+        h = NULL;
+        check(pthread_create(&thread, NULL, load_in_thread, (void *)path) == 0
+              && pthread_join(thread, &h) == 0 && h != NULL, "loaded by a thread");
+        pid = h ? (long (*)(void))dlsym(h, "dltest_pid") : NULL;
+        check(pid != NULL && pid() == (long)getpid(), "called after the thread's end");
+        check(h != NULL && dlclose(h) == 0, "unloaded by the main task");
+        check(gettimeofday(&now, NULL) == 0 && now.tv_sec != 0, "the program's C library after that");
+    }
 
     h = dlopen(path, RTLD_NOW);
     bump = h ? (int (*)(void))dlsym(h, "dltest_bump") : NULL;

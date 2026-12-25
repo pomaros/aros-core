@@ -1824,21 +1824,35 @@ static void writecloselib(FILE *out, struct config *cfg)
                     "    else\n"
                     "    {\n"
             );
-        fprintf(out,
-                "    __aros_setoffsettable(LIBBASE);\n"
-        );
         if (cfg->options & OPTION_PERTASKBASE)
             fprintf(out,
+                    "    char *offsettable;\n"
+                    "\n"
                     "    dupbase->taskopencount--;\n"
                     "    if (dupbase->taskopencount != 0)\n"
                     "        return BNULL;\n"
+                    "\n"
+                    "    /* The closing task may have another base of its own: a program\n"
+                    "       that unloads what one of its threads loaded, for instance.\n"
+                    "       The closed base is the current one only while its functions\n"
+                    "       run. */\n"
+                    "    offsettable = __aros_getoffsettable();\n"
             );
         fprintf(out,
+                "    __aros_setoffsettable(LIBBASE);\n"
                 "\n"
                 "    set_call_libfuncs(SETNAME(CLOSELIB), -1, 0, LIBBASE);\n"
                 "    set_close_rellibraries(LIBBASE);\n"
-                "    __aros_setoffsettable((char *)dupbase->oldbase);\n"
         );
+        if (cfg->options & OPTION_PERTASKBASE)
+            fprintf(out,
+                    "    __aros_setoffsettable(offsettable == (char *)LIBBASE\n"
+                    "                          ? (char *)dupbase->oldbase : offsettable);\n"
+            );
+        else
+            fprintf(out,
+                    "    __aros_setoffsettable((char *)dupbase->oldbase);\n"
+            );
         if (cfg->options & OPTION_PERTASKBASE)
             fprintf(out,
                     "    /* Only the owning task's slot chain is ours to unwind. When another\n"

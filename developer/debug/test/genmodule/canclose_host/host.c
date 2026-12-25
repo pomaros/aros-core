@@ -50,7 +50,8 @@ static void note(const char *s) { strcat(trace, s); strcat(trace, ";"); }
 /* ---- task storage, offset table ---- */
 static struct Process process;
 static struct Library *slot, *parent_slot, *offset_table;
-static struct Task *FindTask(void *n) { assert(!n); return &process.pr_Task; }
+static struct Task *current = &process.pr_Task;
+static struct Task *FindTask(void *n) { assert(!n); return current; }
 static IPTR GetTaskStorageSlot(LONG id) { (void)id; return (IPTR)slot; }
 static IPTR GetParentTaskStorageSlot(LONG id) { (void)id; return (IPTR)parent_slot; }
 static BOOL SetTaskStorageSlot(LONG id, IPTR v) { (void)id; slot = (struct Library *)v; return TRUE; }
@@ -190,7 +191,23 @@ int main(void)
     assert(!guard_calls && live_bases == 0 && slot == NULL && root->lib_OpenCnt == 0);
     test_set_CANCLOSELIB = guard_set;
 
+    /* 5. a base closed by a task that has one of its own: that one stays
+          current, whether the close takes a reference or is the last */
+    {
+        static struct Process other;
+        struct Library *own = calloc(1, 64);
+
+        reset(); b = OpenLib(0, root); assert(OpenLib(0, root) == b);
+        current = &other.pr_Task; offset_table = own; slot = own;
+        CloseLib(b);
+        assert(live_bases == 1 && offset_table == own && slot == own);
+        CloseLib(b);
+        assert(live_bases == 0 && offset_table == own && slot == own);
+        current = &process.pr_Task;
+        free(own);
+    }
+
     reset();
-    printf("PASS: a refused close changes nothing; an allowed close is normal; two opens; no guard as before\n");
+    printf("PASS: a refused close changes nothing; an allowed close is normal; two opens; no guard as before; a foreign close keeps the closer's base\n");
     return 0;
 }

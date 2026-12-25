@@ -23,10 +23,13 @@ output and the production symbol-set macros, separately from the mocks.
 3. Two opens by one Task: a refusal keeps both; each allowed close takes
    one.
 4. No guard registered: the close behaves as before.
+5. A base closed by a task that has a base of its own, as a program does
+   that unloads what one of its threads loaded: the closer's base stays the
+   current one, at a counted close and at the last one.
 
 Mutants (each must fail): the guard omitted, placed after the offset table
 is set, placed after the per-task count is decremented, or its refusal
-ignored.
+ignored; the opener's previous base made current in the closing task.
 
 Not covered: a native module with a CANCLOSELIB function, and the plain
 (non-duplicated) library path, which generates the same first statement.

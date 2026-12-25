@@ -28,8 +28,9 @@ start = (gen / 'userel_start.c').read_text()
 # Exercise the generated empty-set definitions too: extracting OpenLib and
 # CloseLib alone misses undefined weak sets in modules without these hooks.
 header = (root / 'compiler/include/aros/symbolsets.h').read_text()
-macros = '\n'.join(re.search(r'^#define ' + name + r'\([^\n]*?(?:\\\n[^\n]*)?$',
-                              header, re.M).group() for name in
+# The last definition of each: DEFINESET has one of its own for m68k first.
+macros = '\n'.join(re.findall(r'^#define ' + name + r'\((?:[^\n]*\\\n)*[^\n]*$',
+                              header, re.M)[-1] for name in
                    ('SETNAME', 'DECLARESET', 'DEFINESET'))
 definitions = '\n'.join(re.findall(r'^DEFINESET\([^\n]+', start, re.M))
 for missing in (False, True):
@@ -84,12 +85,13 @@ sets += close_rel[:end] + '\n'
 
 guard = "    if (!set_call_libfuncs(SETNAME(CANCLOSELIB), 1, 1, LIBBASE))\n        return BNULL;\n"
 late_anchor = "    __aros_setoffsettable(LIBBASE);\n"
-count_anchor = "    dupbase->taskopencount--;\n"
+count_anchor = "\n    dupbase->taskopencount--;\n"
 mutations = {
     'positive': None,
     'guard-omitted': ('closelib', guard, ''),
     'guard-after-offset-table': ('closelib', guard + '\n    LIBBASETYPEPTR rootbase', '\n    LIBBASETYPEPTR rootbase'),
     'guard-after-count': ('closelib', guard + '\n    LIBBASETYPEPTR rootbase', '\n    LIBBASETYPEPTR rootbase'),
+    'foreign-base-left-current': ('closelib', 'offsettable == (char *)LIBBASE', 'TRUE'),
     'refusal-ignored': ('closelib', guard, '    (void)set_call_libfuncs(SETNAME(CANCLOSELIB), 1, 1, LIBBASE);\n'),
 }
 rows = []
