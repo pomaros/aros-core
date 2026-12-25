@@ -31,7 +31,6 @@
 
 /* Some private structs */
 struct __random_state;
-struct __env_item;
 struct _fdesc;
 struct vfork_data;
 struct __flock_registry;

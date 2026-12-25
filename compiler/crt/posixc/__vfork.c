@@ -671,12 +671,6 @@ static void parent_enterpretendchild(struct vfork_data *udata)
     */
     __stdc_program_startup(udata->parent_newexitjmp, &udata->child_error);
 
-#if (0)
-    /* Remember and switch env var list */
-    udata->parent_env_list = __posixc_get_envlistptr();
-    __posixc_set_envlistptr(udata->child_posixcbase->PosixCBase.StdCIOBase->env_list);
-#endif
-
     /* The retained table/context scope was admitted before any startup state
        was changed. Worker bases still own the original namespace. */
 
@@ -730,11 +724,6 @@ static void parent_leavepretendchild(struct vfork_data *udata)
 
     /* Restore parent's StdCBase */
     PosixCBase->PosixCBase.StdCBase = udata->parent_stdcbase;
-
-#if (0)
-    /* Restore parent's env var list */
-    __posixc_set_envlistptr(udata->parent_env_list);
-#endif
 
     /* Switch to currentdir from before vfork() call */
     PosixCBase->cd_changed = udata->parent_cd_changed;

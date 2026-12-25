@@ -26,6 +26,7 @@
 
 /* Some structs that are defined privately */
 struct signal_func_data;
+struct __env_string;
 
 struct StdCErrnoState {
     int error; /* accessor returns this cell through the native task slot */
@@ -37,7 +38,8 @@ struct StdCErrnoState *__stdc_unbound_errno(BOOL create);
 
 /* malloc.c: what all the bases of one program share (the program's own
    base, its pthread workers', its vfork() child's): the malloc pool, and
-   the global locale setlocale() changes. Found through a task storage
+   the global locale setlocale() changes, and the strings getenv()
+   returned. Found through a task storage
    slot and freed with the program's last base. */
 struct __stdc_memctx {
     struct MinNode      node;
@@ -52,6 +54,8 @@ struct __stdc_memctx {
     /* __locale.c: the program's global locale, set up by its first base */
     struct __locale     lc_global;
     int                 lc_ready;
+    /* __stdc_env.c: the strings getenv() returned to the program */
+    struct __env_string *env_strings;
 };
 
 struct StdCIntBase {
