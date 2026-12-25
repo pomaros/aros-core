@@ -340,7 +340,7 @@ static int diag_line_public(const char *line)
     static const char *const never[] = { "erial", "ERIAL", "net ", "ssid", "SSID", "192.", "wl0", "[KI] tick",
         "[KI] resident ", "[KI] aic ", "[KI] spihid polls", "[KI] cpu ", "[NVME] io requests",
         /* Of a crash: who, why and where, not the registers and the stack. */
-        "crash x", "crash sp", "crash esr", "crash frame1", "crash frame2", "crash frame3",
+        "crash x", "[KI] x", "crash sp", "crash esr", "crash frame1", "crash frame2", "crash frame3",
         "crash frame4", "crash frame5", "crash frame6", "crash frame7", "crash frame8", "crash frame9" };
     uint32_t index, at, length;
     int known = 0;
@@ -481,7 +481,7 @@ static int diag_show(const char *stopped, uint64_t code)
 void AROSAppleKernelBootDiagHalt(uint64_t code)
 {
     /* This CPU never comes back, and it may be the last one that draws. */
-    if (diag_show("The system stopped on an error it cannot recover from.", code))
+    if (diag_show("The system stopped on a fatal error.", code))
         while (diag_elapsed() < 1000U)
             diag_animate();
 }
