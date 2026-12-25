@@ -51,7 +51,7 @@
         display has a plane for YUV sources: packed YUYV (VSQ_FMT_YUYV,
         SRCFMT_YCbCr16), planar I420 (VSQ_FMT_YUV420_PLANAR,
         SRCFMT_YCbCr420) or semi-planar NV12 (VSQ_FMT_NV12,
-        SRCFMT_YCbCr420_NV12); VSQ_FEAT_COLORKEYING when that plane supports a destination
+        SRCFMT_YCbCr420_NV12; with 10 bits VSQ_FMT_P010, SRCFMT_YCbCr420_P010); VSQ_FEAT_COLORKEYING when that plane supports a destination
         colour key, VSQ_FEAT_FILTERING when it scales,
         VSQ_FEAT_DOUBLEBUFFER / VSQ_FEAT_MULTIBUFFER from the number of
         buffers a scan-out bitmap may have.
@@ -73,8 +73,8 @@
     AROS_LIBFUNC_INIT
 
     OOP_Object *bmobj, *display;
-    struct HIDD_ScanoutCaps caps, i420caps, nv12caps, rgbcaps;
-    ULONG yuyv, i420, nv12, result = 0;
+    struct HIDD_ScanoutCaps caps, i420caps, nv12caps, p010caps, rgbcaps;
+    ULONG yuyv, i420, nv12, p010, result = 0;
 
     if (!Screen)
         return 0;
@@ -87,7 +87,8 @@
             return VSQ_FEAT_OVERLAY;
 
         case VSQ_SupportedFormats:
-            return VSQ_FMT_YUYV | VSQ_FMT_R5G5B5_LE | VSQ_FMT_R5G6B5_LE | VSQ_FMT_YUV420_PLANAR | VSQ_FMT_NV12;
+            return VSQ_FMT_YUYV | VSQ_FMT_R5G5B5_LE | VSQ_FMT_R5G6B5_LE | VSQ_FMT_YUV420_PLANAR | VSQ_FMT_NV12 |
+                   VSQ_FMT_P010;
 
         case VSQ_MaxWidth:
             return 0xffff;
@@ -107,6 +108,9 @@
     memset(&nv12caps, 0, sizeof(nv12caps));
     nv12 = HIDD_Display_QueryScanout(display, vHidd_StdPixFmt_Unknown, vHidd_VideoFmt_NV12,
                                      CGXV_QUERY_WIDTH, CGXV_QUERY_HEIGHT, &nv12caps);
+    memset(&p010caps, 0, sizeof(p010caps));
+    p010 = HIDD_Display_QueryScanout(display, vHidd_StdPixFmt_Unknown, vHidd_VideoFmt_P010,
+                                     CGXV_QUERY_WIDTH, CGXV_QUERY_HEIGHT, &p010caps);
     /* the capabilities of the video plane: from the first video format that answers */
     if (!yuyv && i420)
         caps = i420caps;
@@ -136,6 +140,8 @@
             result |= VSQ_FMT_YUV420_PLANAR;
         if (nv12)
             result |= VSQ_FMT_NV12;
+        if (p010)
+            result |= VSQ_FMT_P010;
         memset(&rgbcaps, 0, sizeof(rgbcaps));
         if (HIDD_Display_QueryScanout(display, vHidd_StdPixFmt_RGB15_LE, 0,
                                       CGXV_QUERY_WIDTH, CGXV_QUERY_HEIGHT, &rgbcaps))

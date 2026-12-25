@@ -166,6 +166,7 @@ static int EFIFBGfx_Init(LIBBASETYPEPTR LIBBASE)
 
                 InitSemaphore(&xsd->framebufferlock);
                 InitSemaphore(&xsd->HW_acc);
+                InitSemaphore(&xsd->planelock);
                 /* Without its task nobody could open the curtain: no curtain then. */
                 if (xsd->data.curtain &&
                     !NewCreateTask(TASKTAG_NAME, (IPTR)"EFI framebuffer curtain",

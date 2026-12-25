@@ -66,6 +66,9 @@ static void cgxv_FreeHandle(struct VLayerHandle *vh, struct Library *CGXVideoBas
                                 SRCFMT_YCbCr420_NV12 (AROS extension: semi-planar,
                                         a Y plane followed by one interleaved
                                         U,V plane; even sizes; see LockVLayer())
+                                SRCFMT_YCbCr420_P010 (AROS extension: as NV12
+                                        with 16 bits per sample, the value in
+                                        the top 10)
 
                 VOA_ColorSpace (ULONG) - AROS extension: VOCS_BT601 (default),
                         VOCS_BT709 or VOCS_BT2020, the matrix a YCbCr source
@@ -87,7 +90,9 @@ static void cgxv_FreeHandle(struct VLayerHandle *vh, struct Library *CGXVideoBas
                         keying is enabled for the video layer. A
                         certain color key is generated then and the
                         stream data is only visible where this color
-                        could be found.
+                        could be found. AROS: a display that shows
+                        video through the key only has it always,
+                        with VOA_UseBackFill.
 
                 VOA_UseBackFill (BOOL) - If you specify VOA_UseBackFill as TRUE automatic
                         backfilling for the videolayer is enabled. This
@@ -151,8 +156,9 @@ static void cgxv_FreeHandle(struct VLayerHandle *vh, struct Library *CGXVideoBas
     ULONG srctype = GetTagData(VOA_SrcType, SRCFMT_YUV16, TagItems);
     ULONG width   = GetTagData(VOA_SrcWidth , 0, TagItems);
     ULONG height  = GetTagData(VOA_SrcHeight, 0, TagItems);
-    BOOL  planar  = (srctype == SRCFMT_YCbCr420 || srctype == SRCFMT_YCbCr420_NV12);
-    ULONG minmod  = planar ? width : width * 2;
+    BOOL  planar  = (srctype == SRCFMT_YCbCr420 || srctype == SRCFMT_YCbCr420_NV12 ||
+                     srctype == SRCFMT_YCbCr420_P010);
+    ULONG minmod  = (planar && srctype != SRCFMT_YCbCr420_P010) ? width : width * 2;
     ULONG modulo  = GetTagData(VOA_Modulo, minmod, TagItems);
     ULONG buffers = GetTagData(VOA_DoubleBuffer, FALSE, TagItems) ? 2 : 1;
     ULONG multi   = GetTagData(VOA_MultiBuffer, 0, TagItems);
@@ -196,7 +202,7 @@ static void cgxv_FreeHandle(struct VLayerHandle *vh, struct Library *CGXVideoBas
     vh->videofmt    = videofmt;
     vh->width       = width;
     vh->height      = height;
-    vh->modulo      = planar ? width : modulo;
+    vh->modulo      = planar ? minmod : modulo;
     vh->buffers     = 1;
     vh->colorkeypen = -1;
 
@@ -210,7 +216,7 @@ static void cgxv_FreeHandle(struct VLayerHandle *vh, struct Library *CGXVideoBas
     if (cgxv_NullBackend())
     {
         vh->flags |= VHF_NULL;
-        vh->nullbuffer = AllocVec(planar ? width * height * 3 / 2 : modulo * height, MEMF_ANY | MEMF_CLEAR);
+        vh->nullbuffer = AllocVec(planar ? minmod * height * 3 / 2 : modulo * height, MEMF_ANY | MEMF_CLEAR);
         if (!vh->nullbuffer)
         {
             cgxv_FreeHandle(vh, CGXVideoBase);
@@ -272,6 +278,8 @@ static void cgxv_FreeHandle(struct VLayerHandle *vh, struct Library *CGXVideoBas
      * keyed, where the display keys, when it is placed above instead */
     if (usefill && cgxv_CanUnderlay(display, bmobj, videofmt, CGXVideoBase))
         vh->flags |= VHF_UNDERLAY | VHF_BACKFILL;
+    if ((caps.Flags & SCF_NEEDS_KEY) && !(vh->flags & VHF_UNDERLAY))
+        usekey = usefill = TRUE;    /* no other way to see it */
     if (usekey && (caps.Flags & SCF_COLORKEY))
     {
         struct TagItem pentags[] =

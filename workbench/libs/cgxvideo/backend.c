@@ -84,6 +84,11 @@ BOOL cgxv_MapFormat(ULONG srctype, HIDDT_StdPixFmt *pixfmt, ULONG *videofmt)
         /* AROS extension: semi-planar, Y plane + interleaved UV plane */
         *videofmt = vHidd_VideoFmt_NV12;
         return TRUE;
+
+    case SRCFMT_YCbCr420_P010:
+        /* The same with 10 bits per sample at the top of 16 */
+        *videofmt = vHidd_VideoFmt_P010;
+        return TRUE;
     }
 
     return FALSE;

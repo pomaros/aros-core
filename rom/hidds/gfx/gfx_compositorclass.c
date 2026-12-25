@@ -4721,6 +4721,9 @@ BOOL Compositor__Hidd_Compositor__AttachSurface(OOP_Class *cl, OOP_Object *o, st
         msg->request, msg->request->BitMap, cs->sn ? cs->sn->scanout : -1, cs->sn ? (unsigned long)cs->sn->videofmt : 0UL,
         msg->request->Flags, msg->screenBitMap));
 
+    /* The module driving a display's planes may have come after the first screen */
+    if (!compdata->planes)
+        compdata->planesknown = FALSE;
     HIDDCompositorQueryPlanes(compdata);
     dirty = NewRegion();
     HIDDCompositorReplan(compdata, cs, dirty, &fires);

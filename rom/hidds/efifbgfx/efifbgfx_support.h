@@ -40,6 +40,9 @@ struct HWData
     UBYTE	 palettewidth;
     BOOL     owned;
     BOOL     curtain;    /* closed: the firmware's picture stays on the display */
+    BOOL     keyed;      /* a plane below shows where the screen has keycolor */
+    ULONG    keymask;    /* the bits with colour; the others are the alpha */
+    ULONG    keycolor;
 };
 
 struct EFIFBGfx_staticdata;

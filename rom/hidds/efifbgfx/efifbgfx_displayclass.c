@@ -122,6 +122,15 @@ VOID EFIFBGfxDisplay__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *
         return;
     }
 
+    /* The plane is there once the module that drives it is */
+    if (msg->attrID == aHidd_Display_PlaneCount)
+    {
+        struct HIDD_PlaneInfo info;
+
+        *msg->storage = HIDD_Display_GetPlaneInfo(o, 1, &info, sizeof(info)) ? 2 : 1;
+        return;
+    }
+
     OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
 }
 
@@ -144,7 +153,13 @@ OOP_Object *EFIFBGfxDisplay__Hidd_Display__CreateObject(OOP_Class *cl, OOP_Objec
         struct pHidd_Display_CreateObject p;
 
         displayable = GetTagData(aHidd_BitMap_Displayable, FALSE, msg->attrList);
-        if (displayable)
+        if (GetTagData(aHidd_BitMap_Scanout, FALSE, msg->attrList) && XSD(cl)->scanbmclass)
+        {
+            /* Video for the plane below the framebuffer */
+            tags[0].ti_Tag  = aHidd_BitMap_ClassPtr;
+            tags[0].ti_Data = (IPTR)XSD(cl)->scanbmclass;
+        }
+        else if (displayable)
         {
             /* Only displayable bitmaps are bitmaps of our class */
             tags[0].ti_Tag  = aHidd_BitMap_ClassPtr;

@@ -811,6 +811,8 @@ struct HIDD_ScanoutCaps
 #define SCF_PLANE               (1 << 0)    /* a plane can show this format at this size   */
 #define SCF_COLORKEY            (1 << 1)    /* ... with a destination colour key           */
 #define SCF_SCALE               (1 << 2)    /* ... scaled (ScaleMin/ScaleMax give the range) */
+#define SCF_NEEDS_KEY           (1 << 3)    /* ... and is seen where the screen has the key    */
+                                            /* only: the client has to draw it                 */
 
 /*
  * Hardware video decoding.

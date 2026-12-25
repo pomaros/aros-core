@@ -141,6 +141,7 @@ struct VLayerHandle;
 #define VSQ_FMT_R5G6B5_LE		(1UL << 2)
 #define VSQ_FMT_YUV420_PLANAR	(1UL << 3)
 #define VSQ_FMT_NV12			(1UL << 4)	/* AROS: SRCFMT_YCbCr420_NV12 */
+#define VSQ_FMT_P010			(1UL << 5)	/* AROS: SRCFMT_YCbCr420_P010 */
 
 /* returned error values for VOA_Error tag */
 
@@ -160,6 +161,8 @@ struct VLayerHandle;
 
 /* AROS extension: semi-planar 4:2:0, Y plane then interleaved U,V plane (NV12) */
 #define SRCFMT_YCbCr420_NV12	0x10
+/* and with 16 bits per sample, the value in the top 10 (P010) */
+#define SRCFMT_YCbCr420_P010	0x11
 
 #define SRCFMT_RGB15		SRCFMT_RGB15PC
 #define SRCFMT_R5G5B5PC		SRCFMT_RGB15PC

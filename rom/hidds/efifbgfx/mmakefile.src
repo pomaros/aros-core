@@ -8,6 +8,7 @@ FILES	:=	\
 	efifbgfx_hiddclass \
 	efifbgfx_displayclass \
 	efifbgfx_support \
+	efifbgfx_planes \
 	efifbgfx_bitmapclass
 
 USER_CPPFLAGS := \

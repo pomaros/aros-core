@@ -120,7 +120,7 @@ struct VLayerHandle
 };
 
 /* 4:2:0 sources, written in place: I420 (three planes) or NV12 (Y + interleaved UV) */
-#define VH_NV12(vh)     ((vh)->srctype == SRCFMT_YCbCr420_NV12)
+#define VH_NV12(vh)     (((vh)->srctype == SRCFMT_YCbCr420_NV12) || ((vh)->srctype == SRCFMT_YCbCr420_P010))
 #define VH_PLANAR(vh)   ((vh)->srctype == SRCFMT_YCbCr420 || VH_NV12(vh))
 
 /* nullbackend.c */

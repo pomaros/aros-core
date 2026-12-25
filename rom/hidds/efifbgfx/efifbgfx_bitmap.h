@@ -6,6 +6,7 @@
 #define EFIFBGFX_BITMAP_H
 
 #include <hidd/gfx.h>
+#include <hidd/fbplanes.h>
 
 #define CLID_Hidd_BitMap_EFIFB        "hidd.bitmap.efifb"
 #define IID_Hidd_BitMap_EFIFB         "hidd.bitmap.efifb"
@@ -31,6 +32,21 @@ struct EFIFBGfxBitMapData
     LONG		disp_height;
     LONG		xoffset;	/* Bitmap offset */
     LONG		yoffset;
+};
+
+/* A video bitmap for the plane below the framebuffer (efifbgfx_planes.c) */
+#define EFIFB_SCAN_BUFFERS 4
+
+struct EFIFBGfxScanBMData
+{
+    ULONG                   width;
+    ULONG                   height;
+    ULONG                   colorspace;     /* vHidd_ColorSpace_* */
+    ULONG                   colorrange;     /* vHidd_ColorRange_* */
+    ULONG                   count;          /* buffers */
+    ULONG                   front;
+    ULONG                   back;
+    struct FBPlaneBuffer    buffer[EFIFB_SCAN_BUFFERS];
 };
 
 #endif /* EFIFBGFX_BITMAP_H */

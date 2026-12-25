@@ -129,6 +129,19 @@ BOOL initEFIFBGfxHW(struct HWData *data)
 
 #endif
 
+/* A row with its alpha: transparent where the colour is the key's. */
+static void CopyKeyed(const struct HWData *hwdata, const ULONG *src, ULONG *dst, ULONG count)
+{
+    ULONG mask = hwdata->keymask, key = hwdata->keycolor;
+
+    while (count--)
+    {
+        ULONG pixel = *src++ & mask;
+
+        *dst++ = (pixel == key) ? 0 : (pixel | ~mask);
+    }
+}
+
 /* Copy the (possibly partial) bitmap buffer to the visible framebuffer. */
 void efifbDoRefreshArea(struct HWData *hwdata, struct EFIFBGfxBitMapData *data,
                       LONG x1, LONG y1, LONG x2, LONG y2)
@@ -169,7 +182,16 @@ void efifbDoRefreshArea(struct HWData *hwdata, struct EFIFBGfxBitMapData *data,
 
     OwnFramebuffer(hwdata);
 
-    if ((srcmod != dstmod) || (srcmod != (ULONG)w))
+    if (hwdata->keyed)
+    {
+        for (y = 0; y < h; y++)
+        {
+            CopyKeyed(hwdata, (const ULONG *)src, (ULONG *)dst, w / 4);
+            src += srcmod;
+            dst += dstmod;
+        }
+    }
+    else if ((srcmod != dstmod) || (srcmod != (ULONG)w))
     {
         for (y = 0; y < h; y++)
         {

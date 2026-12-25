@@ -286,9 +286,14 @@ BOOL MNAME_BM(PreparePixels)(OOP_Class *cl, OOP_Object *o,
             UNLOCK_FRAMEBUFFER(xsd);
             return efifb_refuse(m, HIDD_PIXELS_REFUSE_SCANOUT, (LONG)scanout, value);
         }
-        m->presentation = hw->framebuffer;
-        m->presentationStride = hw->bytesperline;
-        m->presentationSize = hw->fbsize;
+        /* With a plane below, only this driver writes the display: the pixels
+         * need their alpha. ReleasePixels() shows what was written. */
+        if (!hw->keyed)
+        {
+            m->presentation = hw->framebuffer;
+            m->presentationStride = hw->bytesperline;
+            m->presentationSize = hw->fbsize;
+        }
     }
     m->pixels = data->VideoData;
     m->driverCookie = o;
@@ -299,7 +304,11 @@ VOID MNAME_BM(ReleasePixels)(OOP_Class *cl, OOP_Object *o,
 {
     if (msg->map->driverCookie == o)
     {
+        struct EFIFBGfxBitMapData *data = OOP_INST_DATA(cl, o);
+
         msg->map->driverCookie = NULL;
+        if (data->disp && XSD(cl)->data.keyed)
+            efifbDoRefreshArea(&XSD(cl)->data, data, 0, 0, data->width, data->height);
         UNLOCK_FRAMEBUFFER(XSD(cl));
     }
 }

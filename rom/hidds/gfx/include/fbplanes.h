@@ -1,0 +1,79 @@
+#ifndef HIDD_FBPLANES_H
+#define HIDD_FBPLANES_H
+
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    Desc: Video planes for the firmware's framebuffer.
+
+    efifbgfx.hidd knows a framebuffer, not the display hardware behind it. A
+    module that does know that hardware publishes a struct FBPlanes with
+    AddResource(), at any time, and the driver then offers its display's
+    clients one overlay plane for video.
+
+    The plane lies below the framebuffer, which is blended over it by the
+    alpha the driver writes to the bits of a pixel its colour masks leave
+    free: all of them set where the screen is opaque, none where it has the
+    display's colour key. So the pointer, menus and other windows cover a
+    video without anything to clip, whatever the hardware can do.
+*/
+
+#include <exec/nodes.h>
+#include <exec/types.h>
+#include <graphics/gfx.h>
+
+#define FBPLANES_NAME       "framebuffer.planes"
+#define FBPLANES_VERSION    1
+
+/* One video buffer in memory both the CPU and the plane reach */
+struct FBPlaneBuffer
+{
+    ULONG   Width, Height;      /* in: pixels, even                          */
+    ULONG   VideoFormat;        /* in: vHidd_VideoFmt_*                      */
+    ULONG   Pitch;              /* out: bytes per row, of every plane        */
+    ULONG   ChromaOffset;       /* out: from Pixels to the second plane      */
+    UBYTE  *Pixels;             /* out                                       */
+    IPTR    Handle;             /* out: 0 is none                            */
+};
+
+/* What the plane shows and how */
+struct FBPlaneView
+{
+    IPTR                Handle;     /* of the buffer                         */
+    struct Rectangle    Src;        /* part of the buffer, even              */
+    struct Rectangle    Dest;       /* on the display, another size = scaled */
+    ULONG               ColorSpace; /* vHidd_ColorSpace_*                    */
+    ULONG               ColorRange; /* vHidd_ColorRange_*                    */
+};
+
+#define FBPLANES_OK         0
+#define FBPLANES_BUSY       1       /* another client has the plane, or (TRY) the
+                                     * last view is not on the display yet   */
+#define FBPLANES_FAILED     2
+
+/* fp_Show() flags */
+#define FBPLANESF_TEST      (1 << 0)    /* would it be shown? Changes nothing    */
+#define FBPLANESF_TRY       (1 << 1)    /* do not wait for the view before it    */
+
+struct FBPlanes
+{
+    struct Node fp_Node;        /* ln_Name is FBPLANES_NAME                  */
+    ULONG       fp_Version;
+    ULONG       fp_VideoFmtMask;    /* bit per vHidd_VideoFmt_*              */
+    ULONG       fp_MaxWidth, fp_MaxHeight;      /* of a buffer               */
+    ULONG       fp_ScaleMin, fp_ScaleMax;       /* 16.16                     */
+    APTR        fp_Data;            /* the module's own                      */
+
+    /* Is the plane there? May start the hardware. */
+    BOOL      (*fp_Ready)(struct FBPlanes *fp);
+    BOOL      (*fp_AllocBuffer)(struct FBPlanes *fp, struct FBPlaneBuffer *buffer);
+    /* Returns once the display no longer reads it */
+    void      (*fp_FreeBuffer)(struct FBPlanes *fp, IPTR handle);
+    /* The view at the next frame, the framebuffer blended over it. NULL: the
+     * framebuffer alone, opaque, on the display when the call returns. */
+    ULONG     (*fp_Show)(struct FBPlanes *fp, const struct FBPlaneView *view, ULONG flags);
+    /* Until the last view is on the display and the one before it is not */
+    void      (*fp_Wait)(struct FBPlanes *fp);
+};
+
+#endif /* HIDD_FBPLANES_H */

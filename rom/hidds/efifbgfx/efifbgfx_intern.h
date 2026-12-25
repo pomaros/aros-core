@@ -20,6 +20,7 @@
 #endif
 
 #include <hidd/gfx.h>
+#include <hidd/fbplanes.h>
 
 #include "efifbgfx_support.h"
 
@@ -32,12 +33,17 @@ struct EFIFBGfx_staticdata
     OOP_Class 	    	    *efifbgfxclass;
     OOP_Class 	    	    *displayclass;
     OOP_Class 	    	    *bmclass;
+    OOP_Class 	    	    *scanbmclass;       /* video for the plane, NULL without planes */
     OOP_Object      	    *efifbgfxhidd;
     OOP_Object      	    *efidisplay;
     OOP_Object       	    *visible;		/* Currently visible bitmap */
     struct HWData   	    data;
     struct SignalSemaphore  framebufferlock;
     struct SignalSemaphore  HW_acc;
+    struct SignalSemaphore  planelock;          /* the plane below the framebuffer */
+    struct FBPlanes         *planes;            /* once it was found */
+    OOP_Object              *planebm;           /* what it shows, NULL = nothing */
+    struct FBPlaneView      planeview;          /* and how */
     struct MsgPort          *curtainport;       /* public while the curtain is closed */
     OOP_MethodID	    mid_Dispose;
     OOP_AttrBase	    attrBases[ATTRBASES_NUM];
