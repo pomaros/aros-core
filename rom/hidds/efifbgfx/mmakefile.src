@@ -1,7 +1,7 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-#MM kernel-hidd-efifbgfx : kernel-hidd-gfx-includes
+#MM kernel-hidd-efifbgfx : kernel-hidd-gfx-includes workbench-hidds-compute-includes
 
 FILES	:=	\
 	efifbgfx_init \
