@@ -68,17 +68,17 @@ static BOOL __dl_contains(BPTR seglist, const void *addr)
 
 ******************************************************************************/
 {
-    struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
-    struct PosixCIntBase *owner = __dl_owner(PosixCBase);
+    struct __dl_space *space = __dl_space();
     struct __dl_module *module;
     int found = 0;
 
     if (info == NULL)
         return 0;
 
-    ObtainSemaphore(&owner->dl_sem);
-    ForeachNode(&owner->dl_modules, module)
+    if (space == NULL)
+        return 0;
+    ObtainSemaphore(&space->sem);
+    ForeachNode(&space->modules, module)
     {
         const struct AROSDLModule *desc = module->desc;
         ULONG i;
@@ -103,6 +103,6 @@ static BOOL __dl_contains(BPTR seglist, const void *addr)
         found = 1;
         break;
     }
-    ReleaseSemaphore(&owner->dl_sem);
+    ReleaseSemaphore(&space->sem);
     return found;
 }

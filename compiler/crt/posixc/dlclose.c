@@ -45,20 +45,20 @@
 
 ******************************************************************************/
 {
-    struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
-    struct PosixCIntBase *owner = __dl_owner(PosixCBase);
+    struct __dl_space *space = __dl_space();
     struct __dl_module *module;
 
     if (handle == __DL_SELF)
         return 0;
 
-    ObtainSemaphore(&owner->dl_sem);
-    module = __dl_find(owner, handle);
+    if (space == NULL)
+        return -1;
+    ObtainSemaphore(&space->sem);
+    module = __dl_find(space, handle);
     if (module == NULL)
     {
-        ReleaseSemaphore(&owner->dl_sem);
-        __dl_seterror(PosixCBase, NULL, "invalid handle");
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(NULL, "invalid handle");
         return -1;
     }
     if (--module->refs == 0 && !module->nodelete)
@@ -66,6 +66,6 @@
         REMOVE((struct Node *)module);
         __dl_unload(module);
     }
-    ReleaseSemaphore(&owner->dl_sem);
+    ReleaseSemaphore(&space->sem);
     return 0;
 }

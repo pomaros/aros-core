@@ -36,6 +36,7 @@
 #include "__upath.h"
 #include "__posixc_children.h"
 #include "__posixc_poll.h"
+#include "__dl.h"
 
 static struct __fd_namespace *__fd_space(struct PosixCIntBase *base)
 {
@@ -877,6 +878,7 @@ static void finalize_namespace(struct __fd_namespace *space)
     __posixc_reclock_release_namespace(space);
     __posixc_children_release_namespace(space);
     __posixc_sig_release_namespace(space);
+    __dl_release_namespace(space);
     /* The sockets and event counters it left open. Its own files go with
        the table. */
     if (space->program)

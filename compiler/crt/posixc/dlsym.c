@@ -50,22 +50,22 @@
 
 ******************************************************************************/
 {
-    struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
-    struct PosixCIntBase *owner = __dl_owner(PosixCBase);
+    struct __dl_space *space = __dl_space();
     struct __dl_module *module;
     void *address = NULL;
 
     if (name == NULL)
     {
-        __dl_seterror(PosixCBase, NULL, "no symbol name");
+        __dl_seterror(NULL, "no symbol name");
         return NULL;
     }
 
-    ObtainSemaphore(&owner->dl_sem);
+    if (space == NULL)
+        return NULL;
+    ObtainSemaphore(&space->sem);
     if (handle == RTLD_DEFAULT || handle == RTLD_NEXT || handle == __DL_SELF)
     {
-        ForeachNode(&owner->dl_modules, module)
+        ForeachNode(&space->modules, module)
         {
             address = __dl_lookup(module->desc, name);
             if (address != NULL)
@@ -74,18 +74,18 @@
     }
     else
     {
-        module = __dl_find(owner, handle);
+        module = __dl_find(space, handle);
         if (module == NULL)
         {
-            ReleaseSemaphore(&owner->dl_sem);
-            __dl_seterror(PosixCBase, NULL, "invalid handle");
+            ReleaseSemaphore(&space->sem);
+            __dl_seterror(NULL, "invalid handle");
             return NULL;
         }
         address = __dl_lookup(module->desc, name);
     }
-    ReleaseSemaphore(&owner->dl_sem);
+    ReleaseSemaphore(&space->sem);
 
     if (address == NULL)
-        __dl_seterror(PosixCBase, name, "symbol not found");
+        __dl_seterror(name, "symbol not found");
     return address;
 }

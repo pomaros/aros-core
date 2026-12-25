@@ -160,6 +160,7 @@ static ULONG end_program(struct Library *lib,ULONG program) {
 void __posixc_mman_release_namespace(struct __fd_namespace *s) { assert(s); }
 static void __posixc_children_release_namespace(struct __fd_namespace *s) { assert(s); }
 static void __posixc_sig_release_namespace(struct __fd_namespace *s) { assert(s); }
+static void __dl_release_namespace(struct __fd_namespace *space) { (void)space; } /* dl-host.py */
 /* DROP_SPACE */
 /* Model the admission token boundary with an owned namespace, never a base. */
 static struct __fd_namespace *__cwd_admission_namespace(BOOL *pending) {

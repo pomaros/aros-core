@@ -81,8 +81,8 @@ struct PosixCIntBase {
     struct StdCBase *exec_oldstdcbase;
 
     /* __fdesc.c */
-    /* Synchronous vfork override and the existing module-owner path. The
-       descriptor table itself is retained independently in fd_namespace. */
+    /* Synchronous vfork override. The descriptor table itself is retained
+       independently in fd_namespace. */
     struct PosixCIntBase *fd_owner;
     struct __fd_namespace *fd_namespace;
     /* What the task worked for before this base (FD_EnterProgram()). */
@@ -131,16 +131,6 @@ struct PosixCIntBase {
     struct Task *upath_task;
     struct MinList upath_others;
     struct SignalSemaphore upath_sem;
-
-    /* __dl.c, at the end likewise. The modules dlopen() loaded are listed
-       in the owner base (see fd_owner), so that a Process and its pthread
-       workers share them; dl_release is the exit-list node that unloads
-       them, queued once. dl_errors holds one dlerror() record per task
-       that had an error, also in the owner base. */
-    struct MinList dl_modules;
-    struct SignalSemaphore dl_sem;
-    APTR dl_release;
-    struct MinList dl_errors;
 
     /* localeconv_l.c: the struct lconv localeconv_l() returns */
     struct lconv lconv_l;

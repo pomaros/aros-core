@@ -34,6 +34,7 @@ typedef void *BPTR;
 #define RETURN_FAIL 20
 #define SHARED_LOCK -2
 #define MEMF_ANY 0
+#define MEMF_PUBLIC 1
 #define MEMF_CLEAR (1 << 16)
 #define D(x)
 #define __aarch64__ 1
@@ -100,20 +101,18 @@ struct PosixCBase { APTR StdCBase, StdCIOBase; };
 struct PosixCIntBase
 {
     struct PosixCBase PosixCBase;
-    struct PosixCIntBase *fd_owner;
-    struct MinList dl_modules;
-    struct SignalSemaphore dl_sem;
-    APTR dl_release;
-    struct MinList dl_errors;
+    struct __fd_namespace *fd_namespace;
 };
+/* The descriptor namespace: one per program, which each thread's base holds. */
+struct __dl_space;
+struct __fd_namespace { struct SignalSemaphore guard; struct __dl_space *dl; };
+static struct __fd_namespace process, other_process;
 static struct PosixCIntBase owner_base, worker_base;
 static _Thread_local struct PosixCIntBase *current_base;
 static struct PosixCIntBase *__aros_getbase_PosixCBase(void) { return current_base ? current_base : &owner_base; }
 static struct PosixCIntBase *__cwd_runtime_base(void) { return __aros_getbase_PosixCBase(); }
+static struct __fd_namespace *__fd_namespace_current(void) { return __cwd_runtime_base()->fd_namespace; }
 static const char *__path_u2a(const char *path) { return path; }
-static int (*test_openlib)(struct PosixCIntBase *);
-#define ADD2OPENLIB(f, pri) static int (*test_openlib_##f)(struct PosixCIntBase *) __attribute__((unused)) = f; \
-    __attribute__((constructor)) static void register_##f(void) { test_openlib = f; }
 
 /* ---- the module descriptor (aros/dlmodule.h, verbatim layout) ---- */
 #define AROS_DLMODULE_MAGIC 0x41444C4DUL
@@ -273,7 +272,7 @@ static void *worker(void *arg)
     static struct Task tasks[8];
     int id = (int)(intptr_t)arg;
     current_task = &tasks[id];
-    current_base = (id & 1) ? &worker_base : &owner_base;   /* borrowers share the owner's */
+    current_base = (id & 1) ? &worker_base : &owner_base;   /* two threads of one program */
     for (int i = 0; i < 3000; i++)
     {
         void *h = aros_test_dlopen("Work:Mods/alpha.so", RTLD_NOW);
@@ -292,6 +291,21 @@ static void assert_program_bases(void)
     assert(owner_base.PosixCBase.StdCIOBase == &program_stdcio);
 }
 
+/* A thread loads, ends, and its base goes with it. */
+static void *loader(void *arg)
+{
+    static struct Task task = {20};
+    struct PosixCIntBase mine = { .fd_namespace = &process };
+    void *h;
+
+    current_task = &task;
+    current_base = &mine;
+    h = aros_test_dlopen(arg, RTLD_NOW);
+    current_base = NULL;
+    memset(&mine, 0xA5, sizeof(mine));
+    return h;
+}
+
 int main(void)
 {
     void *a, *a2, *b, *self;
@@ -299,9 +313,9 @@ int main(void)
     struct Task other = {1};
 
     NEWLIST(&stdcbase.atexit_list);
-    assert(test_openlib(&owner_base) == 1);
-    assert(test_openlib(&worker_base) == 1);
-    worker_base.fd_owner = &owner_base;
+    InitSemaphore(&process.guard);
+    InitSemaphore(&other_process.guard);
+    owner_base.fd_namespace = worker_base.fd_namespace = &process;
     owner_base.PosixCBase.StdCBase = &program_stdc;
     owner_base.PosixCBase.StdCIOBase = &program_stdcio;
 
@@ -397,6 +411,23 @@ int main(void)
     /* a was NODELETE and stays loaded: every thread found it, none reloaded */
     assert(alpha_inits == inits && alpha_expunges == exps);
 
+    /* Loaded by a thread that has ended: the program's all the same. */
+    pthread_t thread;
+    void *gone;
+    assert(pthread_create(&thread, NULL, loader, "Work:Prog/beta.so") == 0);
+    assert(pthread_join(thread, &gone) == 0 && gone != NULL);
+    assert(aros_test_dlsym(gone, "beta_a") == &beta_a);
+    assert(aros_test_dlopen("Work:Prog/beta.so", RTLD_NOLOAD) == gone && aros_test_dlclose(gone) == 0);
+    /* Another program does not see it. */
+    struct PosixCIntBase stranger = { .fd_namespace = &other_process };
+    current_base = &stranger;
+    assert(aros_test_dlopen("Work:Prog/beta.so", RTLD_NOLOAD) == NULL);
+    assert(aros_test_dlsym(gone, "beta_a") == NULL && aros_test_dlclose(gone) == -1);
+    current_base = NULL;
+    __dl_release_namespace(&other_process);
+    assert(other_process.dl == NULL);
+    assert(aros_test_dlclose(gone) == 0 && beta_expunges == 2);
+
     /* Exit: one node queued, which unloads what is left and frees records. */
     b = aros_test_dlopen("beta.so", RTLD_NOW);
     int queued = 0;
@@ -404,8 +435,9 @@ int main(void)
     ForeachNode(&stdcbase.atexit_list, n) queued++;
     assert(queued == 1);
     run_exit_list();
-    assert(beta_expunges == 2 && alpha_expunges == exps + 1);
-    assert(owner_base.dl_release == NULL);
+    assert(beta_expunges == 3 && alpha_expunges == exps + 1);
+    assert(process.dl->release == NULL);
+    __dl_release_namespace(&process);
     assert(loads == unloads);
     assert(locks == 0);
     assert(allocs == frees);

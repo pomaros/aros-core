@@ -102,9 +102,9 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     NOTES
         The first dlopen() of a module runs its initialisation in the
         calling task: the libraries it opens automatically and its
-        constructors; the C library bases it opens are those of that task,
-        so a program should load modules from its main task. Symbols are
-        bound at load time, so RTLD_LAZY and RTLD_NOW are the same. A module
+        constructors. The module belongs to the program from then on: any
+        thread can use its handle, and it outlives the thread that loaded
+        it. Symbols are bound at load time, so RTLD_LAZY and RTLD_NOW are the same. A module
         never binds to another module's symbols, so RTLD_GLOBAL, which would
         promise that, is refused. Handles are counted: a module unloads at
         its last dlclose(), and pointers into it are then invalid. Modules
@@ -126,7 +126,7 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
 {
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
-    struct PosixCIntBase *owner = __dl_owner(PosixCBase);
+    struct __dl_space *space = __dl_space();
     struct __dl_module *module;
     const struct AROSDLModule *desc;
     const ULONG *mark;
@@ -141,12 +141,12 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     {
         /* No module binds to another module's symbols: refuse rather than
            pretend. */
-        __dl_seterror(PosixCBase, NULL, "RTLD_GLOBAL is not supported");
+        __dl_seterror(NULL, "RTLD_GLOBAL is not supported");
         return NULL;
     }
     if (mode & ~(RTLD_LAZY | RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE))
     {
-        __dl_seterror(PosixCBase, NULL, "invalid mode");
+        __dl_seterror(NULL, "invalid mode");
         return NULL;
     }
     if (file == NULL)
@@ -155,26 +155,28 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     afile = __path_u2a(file);
     if (afile == NULL || !__dl_resolve(afile, path, sizeof(path)))
     {
-        __dl_seterror(PosixCBase, file, "cannot find the module");
+        __dl_seterror(file, "cannot find the module");
         return NULL;
     }
 
-    ObtainSemaphore(&owner->dl_sem);
-    ForeachNode(&owner->dl_modules, module)
+    if (space == NULL)
+        return NULL;
+    ObtainSemaphore(&space->sem);
+    ForeachNode(&space->modules, module)
     {
         if (strcmp(module->path, path) == 0)
         {
             module->refs++;
             if (mode & RTLD_NODELETE)
                 module->nodelete = TRUE;
-            ReleaseSemaphore(&owner->dl_sem);
+            ReleaseSemaphore(&space->sem);
             return module;
         }
     }
     if (mode & RTLD_NOLOAD)
     {
-        ReleaseSemaphore(&owner->dl_sem);
-        __dl_seterror(PosixCBase, file, "not loaded");
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(file, "not loaded");
         return NULL;
     }
 
@@ -184,8 +186,8 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
         char why[80];
 
         Fault(IoErr(), NULL, (STRPTR)why, sizeof(why));
-        ReleaseSemaphore(&owner->dl_sem);
-        __dl_seterror(PosixCBase, path, why);
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(path, why);
         return NULL;
     }
 
@@ -194,8 +196,8 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     if (mark[0] != AROS_DLMODULE_MAGIC || mark[1] != AROS_DLMODULE_VERSION)
     {
         UnLoadSeg(seglist);
-        ReleaseSemaphore(&owner->dl_sem);
-        __dl_seterror(PosixCBase, path, "not a dlopen module");
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(path, "not a dlopen module");
         return NULL;
     }
     desc = (const struct AROSDLModule *)AROS_UFC3(IPTR,
@@ -207,8 +209,8 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
         || desc->dm_Magic != AROS_DLMODULE_MAGIC || desc->dm_Version != AROS_DLMODULE_VERSION)
     {
         UnLoadSeg(seglist);
-        ReleaseSemaphore(&owner->dl_sem);
-        __dl_seterror(PosixCBase, path, "the module has no valid descriptor");
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(path, "the module has no valid descriptor");
         return NULL;
     }
 
@@ -216,8 +218,8 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     if (module == NULL)
     {
         UnLoadSeg(seglist);
-        ReleaseSemaphore(&owner->dl_sem);
-        __dl_seterror(PosixCBase, path, "out of memory");
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(path, "out of memory");
         return NULL;
     }
     /* The module's startup names its own C library bases in the task's
@@ -233,8 +235,8 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     {
         FreeVec(module);
         UnLoadSeg(seglist);
-        ReleaseSemaphore(&owner->dl_sem);
-        __dl_seterror(PosixCBase, path, "the module's initialisation failed");
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(path, "the module's initialisation failed");
         return NULL;
     }
     module->seglist = seglist;
@@ -242,9 +244,9 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     module->refs = 1;
     module->nodelete = (mode & RTLD_NODELETE) ? TRUE : FALSE;
     strcpy(module->path, path);
-    ADDTAIL((struct List *)&owner->dl_modules, (struct Node *)module);
-    __dl_queue_release(owner);
-    ReleaseSemaphore(&owner->dl_sem);
+    ADDTAIL((struct List *)&space->modules, (struct Node *)module);
+    __dl_queue_release(space);
+    ReleaseSemaphore(&space->sem);
 
     D(bug("[dl] loaded %s, %u exports\n", path, (unsigned)desc->dm_ExportCount));
     return module;

@@ -17,6 +17,8 @@
 #include <string.h>
 
 #include "__dl.h"
+#include "__fd_namespace.h"
+#include "__fdesc.h"
 
 /* stdc internals, as __optionallibs.c uses them: the program's exit list,
    which stdc's __callexitfuncs drains after main(). */
@@ -25,19 +27,59 @@
 
 const char __dl_self[1];
 
-struct PosixCIntBase *__dl_owner(struct PosixCIntBase *PosixCBase)
+struct __dl_space *__dl_space(void)
 {
-    return PosixCBase->fd_owner ? PosixCBase->fd_owner : PosixCBase;
+    struct __fd_namespace *process = __fd_namespace_current();
+    struct __dl_space *space;
+
+    if (process == NULL)
+        return NULL;
+    ObtainSemaphore(&process->guard);
+    space = process->dl;
+    if (space == NULL)
+    {
+        space = AllocVec(sizeof(*space), MEMF_PUBLIC | MEMF_CLEAR);
+        if (space != NULL)
+        {
+            InitSemaphore(&space->sem);
+            NEWLIST((struct List *)&space->modules);
+            NEWLIST((struct List *)&space->errors);
+            process->dl = space;
+        }
+    }
+    ReleaseSemaphore(&process->guard);
+    return space;
+}
+
+static void __dl_free_errors(struct __dl_space *space)
+{
+    struct __dl_error *record;
+
+    while ((record = (struct __dl_error *)REMHEAD((struct List *)&space->errors)) != NULL)
+        FreeVec(record);
+}
+
+/* The exit list has unloaded the modules. One that is still here had no
+   exit list to go to: its code stays in memory, as nothing tells who is in it. */
+void __dl_release_namespace(struct __fd_namespace *process)
+{
+    struct __dl_space *space = process->dl;
+
+    process->dl = NULL;
+    if (space == NULL)
+        return;
+    __dl_free_errors(space);
+    FreeVec(space);
 }
 
 /* The calling task's record, made on first use if make is TRUE. Call with
-   dl_sem held. */
-static struct __dl_error *__dl_taskerror(struct PosixCIntBase *owner, BOOL make)
+   sem held. */
+static struct __dl_error *__dl_taskerror(struct __dl_space *space, BOOL make)
 {
     struct Task *me = FindTask(NULL);
     struct __dl_error *record;
 
-    ForeachNode(&owner->dl_errors, record)
+    ForeachNode(&space->errors, record)
     {
         if (record->task == me)
             return record;
@@ -48,18 +90,20 @@ static struct __dl_error *__dl_taskerror(struct PosixCIntBase *owner, BOOL make)
     if (record != NULL)
     {
         record->task = me;
-        ADDTAIL((struct List *)&owner->dl_errors, (struct Node *)record);
+        ADDTAIL((struct List *)&space->errors, (struct Node *)record);
     }
     return record;
 }
 
-void __dl_seterror(struct PosixCIntBase *PosixCBase, const char *what, const char *why)
+void __dl_seterror(const char *what, const char *why)
 {
-    struct PosixCIntBase *owner = __dl_owner(PosixCBase);
+    struct __dl_space *space = __dl_space();
     struct __dl_error *record;
 
-    ObtainSemaphore(&owner->dl_sem);
-    record = __dl_taskerror(owner, TRUE);
+    if (space == NULL)
+        return;
+    ObtainSemaphore(&space->sem);
+    record = __dl_taskerror(space, TRUE);
     if (record != NULL)
     {
         char *buf = record->text;
@@ -81,24 +125,26 @@ void __dl_seterror(struct PosixCIntBase *PosixCBase, const char *what, const cha
         buf[size - 1] = '\0';
         record->pending = TRUE;
     }
-    ReleaseSemaphore(&owner->dl_sem);
+    ReleaseSemaphore(&space->sem);
 }
 
-char *__dl_takeerror(struct PosixCIntBase *PosixCBase)
+char *__dl_takeerror(void)
 {
-    struct PosixCIntBase *owner = __dl_owner(PosixCBase);
+    struct __dl_space *space = __dl_space();
     struct __dl_error *record;
     char *text = NULL;
 
-    ObtainSemaphore(&owner->dl_sem);
-    record = __dl_taskerror(owner, FALSE);
+    if (space == NULL)
+        return NULL;
+    ObtainSemaphore(&space->sem);
+    record = __dl_taskerror(space, FALSE);
     if (record != NULL && record->pending)
     {
         /* The text stays where it is until this task's next failure. */
         record->pending = FALSE;
         text = record->text;
     }
-    ReleaseSemaphore(&owner->dl_sem);
+    ReleaseSemaphore(&space->sem);
     return text;
 }
 
@@ -120,11 +166,11 @@ const UBYTE *__dl_code(BPTR seglist)
     return code;
 }
 
-struct __dl_module *__dl_find(struct PosixCIntBase *owner, void *handle)
+struct __dl_module *__dl_find(struct __dl_space *space, void *handle)
 {
     struct __dl_module *module;
 
-    ForeachNode(&owner->dl_modules, module)
+    ForeachNode(&space->modules, module)
     {
         if ((void *)module == handle)
             return module;
@@ -165,21 +211,19 @@ void *__dl_lookup(const struct AROSDLModule *desc, const char *name)
    library's close would never come to do it. */
 static void __dl_release_all(int status, void *arg)
 {
-    struct PosixCIntBase *owner = (struct PosixCIntBase *)arg;
+    struct __dl_space *space = (struct __dl_space *)arg;
     struct __dl_module *module;
-    struct __dl_error *record;
 
     (void)status;
-    ObtainSemaphore(&owner->dl_sem);
-    while ((module = (struct __dl_module *)REMTAIL((struct List *)&owner->dl_modules)) != NULL)
+    ObtainSemaphore(&space->sem);
+    while ((module = (struct __dl_module *)REMTAIL((struct List *)&space->modules)) != NULL)
         __dl_unload(module);
-    while ((record = (struct __dl_error *)REMHEAD((struct List *)&owner->dl_errors)) != NULL)
-        FreeVec(record);
-    owner->dl_release = NULL;
-    ReleaseSemaphore(&owner->dl_sem);
+    __dl_free_errors(space);
+    space->release = NULL;
+    ReleaseSemaphore(&space->sem);
 }
 
-void __dl_queue_release(struct PosixCIntBase *owner)
+void __dl_queue_release(struct __dl_space *space)
 {
     struct StdCIntBase *StdCBase =
         (struct StdCIntBase *)__aros_getbase_StdCBase();
@@ -187,25 +231,14 @@ void __dl_queue_release(struct PosixCIntBase *owner)
 
     /* Without a program C library base there is no exit list: the modules
        then stay until their last dlclose(). */
-    if (owner->dl_release != NULL || StdCBase == NULL)
+    if (space->release != NULL || StdCBase == NULL)
         return;
     aen = malloc(sizeof(*aen));
     if (aen == NULL)
         return;
     aen->node.ln_Type = AEN_ON;
     aen->func.on.fn = __dl_release_all;
-    aen->func.on.arg = owner;
+    aen->func.on.arg = space;
     ADDHEAD((struct List *)&StdCBase->atexit_list, (struct Node *)aen);
-    owner->dl_release = aen;
+    space->release = aen;
 }
-
-static int __init_dl(struct PosixCIntBase *PosixCBase)
-{
-    NEWLIST((struct List *)&PosixCBase->dl_modules);
-    NEWLIST((struct List *)&PosixCBase->dl_errors);
-    InitSemaphore(&PosixCBase->dl_sem);
-    PosixCBase->dl_release = NULL;
-    return 1;
-}
-
-ADD2OPENLIB(__init_dl, 3);

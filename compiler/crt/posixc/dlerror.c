@@ -41,8 +41,5 @@
 
 ******************************************************************************/
 {
-    struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
-
-    return __dl_takeerror(PosixCBase);
+    return __dl_takeerror();
 }
