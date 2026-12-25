@@ -356,7 +356,8 @@ static BOOL ScreenModeScaleOnly(const struct IScreenModePrefs *stored,
                             SetRGB32(&GetPrivIBase(IntuitionBase)->WorkBench->ViewPort, idx, p[idx].red, p[idx].green, p[idx].blue);
                         else if ((idx < 8) && (wbdepth >= 3))
                         {
-                            ULONG lastcol = ((wbdepth > 8) ? 256 : (1 << wbdepth)) - 4;
+                            /* colors 4 to 7 are the last four of the screen, as in OpenScreen() */
+                            ULONG lastcol = ((wbdepth > 8) ? 256 : (1 << wbdepth)) - 8;
 
                             SetRGB32(&GetPrivIBase(IntuitionBase)->WorkBench->ViewPort, lastcol + idx, p[idx].red, p[idx].green, p[idx].blue);
                         }
@@ -427,13 +428,9 @@ static BOOL ScreenModeScaleOnly(const struct IScreenModePrefs *stored,
                     if (scrpenptr)
                     {
                         UWORD penval = fp->PenTable[i];
-#if (0)
-                        if ((penval > 3) && (wbdepth >= 3))
-                        {
-                            ULONG lastpen = ((wbdepth > 8) ? 252 : (1 << wbdepth)) - 8;
-                            penval += lastpen;
-                        }
-#endif
+                        /* colors 4 to 7 are the last four of the screen */
+                        if ((penval > 3) && (penval < 8) && (wbdepth >= 3))
+                            penval += ((wbdepth > 8) ? 256 : (1 << wbdepth)) - 8;
                         scrpenptr[i] = penval;
                         scrppenptr[i] = penval;
                     }

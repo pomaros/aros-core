@@ -2005,6 +2005,18 @@ static const char THIS_FILE[] = __FILE__;
         /* set default values for pens */
         DEBUG_OPENSCREEN(dprintf("OpenScreen: Set Default Pens\n"));
         CopyMem(dripens,screen->Pens,sizeof(screen->Pens));
+        if (dripens == (ULONG*)&IBase->DriPens8)
+        {
+            /* The preferences number the colors: 4 to 7 are the last four of the screen */
+            ULONG lastcol = ((ns.Depth > 8) ? 256 : (1 << ns.Depth)) - 4;
+            WORD i;
+
+            for (i = 0; i < NUMDRIPENS; i++)
+            {
+                if ((screen->Pens[i] > 3) && (screen->Pens[i] < 8))
+                    screen->Pens[i] += lastcol - 4;
+            }
+        }
 
         if (ns.Depth > 1)
         {
