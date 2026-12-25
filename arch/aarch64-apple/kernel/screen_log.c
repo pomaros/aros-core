@@ -235,7 +235,8 @@ static uint32_t diag_state;
 
 /*
  * Lines the kernel and the drivers write at regular intervals say that the
- * machine runs, not that the boot goes on: they are no progress.
+ * machine runs, not that the boot goes on: they are no progress. Nor is what
+ * the USB service writes when the other computer opens its ports.
  */
 static uint32_t diag_progress;  /* lines that were progress */
 /* Lines of a system update: it may take longer than a boot, so the time for
@@ -248,7 +249,7 @@ static uint32_t diag_failed;
 static void diag_follow(int chr)
 {
     static const char *const heartbeat[] = { "[KI] tick", "[KI] aic ", "[KI] spihid polls",
-        "[KI] net ", "[KI] cpu ", "[NVME] io requests" };
+        "[KI] net ", "[KI] cpu ", "[NVME] io requests", "[UD] " };
     static char start[20];
     static uint32_t length;
     uint32_t index;
@@ -435,6 +436,19 @@ static void diag_animate(void)
     __atomic_store_n(&busy, 0U, __ATOMIC_RELEASE);
 }
 
+/* One line in the log from interrupt context: the panel may be photographed by
+ * nobody, the log says that the screen was there. */
+static void diag_say(const char *text, uint64_t code)
+{
+    int shift;
+
+    while (*text != 0)
+        AROSAppleKernelDebugPutDirect(*text++);
+    for (shift = 28; shift >= 0; shift -= 4)
+        AROSAppleKernelDebugPutDirect("0123456789abcdef"[(code >> shift) & 0xfU]);
+    AROSAppleKernelDebugPutDirect('\n');
+}
+
 static int diag_show(const char *stopped, uint64_t code)
 {
     static struct BootDiagReport report;
@@ -471,6 +485,7 @@ static int diag_show(const char *stopped, uint64_t code)
     diag_panel.ten_bit = info.format == AROS_BOOTINFO_FB_X2R10G10B10;
     (void)BootDiagDraw(&diag_panel, &report);
     diag_shown_at = diag_now();
+    diag_say("[KI] boot diagnostic shown, code 0x", code);
     /* Not when the desktop took the panel meanwhile. */
     expected = DIAG_SHOWN;
     return __atomic_compare_exchange_n(&diag_state, &expected, DIAG_MOVING, 0,
