@@ -1566,13 +1566,20 @@ static void hold_boot_arguments(void)
     hold_puts("\n");
 }
 
-static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
+/*
+ * The desktop phase, and then the hold that keeps the machine alive. Without
+ * a desktop (desktop 0) nothing of it is announced or shown: the panel keeps
+ * the diagnostic, and the hold runs so that the remote services start and
+ * the machine can still be reached and repaired.
+ */
+static void open_shell_and_hold(struct AROSAppleColdStartProof *proof, int desktop)
 {
     BPTR console;
     uint64_t frequency;
     uint64_t seconds;
     int forever;
-    int hide_shell = AROSAppleKernelChosenDecimal("aros,desktop-hide-shell") == 1;
+    int hide_shell = !desktop ||
+        AROSAppleKernelChosenDecimal("aros,desktop-hide-shell") == 1;
     uint64_t deadline;
     struct MsgPort *timer_port = NULL;
     struct timerequest *timer_request = NULL;
@@ -1586,13 +1593,15 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
     /* Each step leaves its number in the proof, so a run that never comes
      * back from here still says where it stopped. */
     proof->detail = UINT32_C(0x9a1);
-    hold_puts("[stage] 60 desktop\n");
-    /* The architectural counter runs from the SoC's reset: the time to a
-     * stable desktop, firmware and loader included, for boot-time checks. */
-    hold_puts("[KI] desktop stable at ");
-    hold_put_decimal(hold_frequency() >= 1000 ?
-        hold_counter() / (hold_frequency() / 1000) : 0);
-    hold_puts(" ms after reset\n");
+    if (desktop) {
+        hold_puts("[stage] 60 desktop\n");
+        /* The architectural counter runs from the SoC's reset: the time to a
+         * stable desktop, firmware and loader included, for boot-time checks. */
+        hold_puts("[KI] desktop stable at ");
+        hold_put_decimal(hold_frequency() >= 1000 ?
+            hold_counter() / (hold_frequency() / 1000) : 0);
+        hold_puts(" ms after reset\n");
+    }
     hold_boot_arguments();
     hold_puts("[KI] idle mode ");
     hold_put_hex(AROSAppleKernelIdleMode);
@@ -1688,18 +1697,21 @@ static void open_shell_and_hold(struct AROSAppleColdStartProof *proof)
     }
     /* The desktop is accepted: the widgets the Startup-Sequence started
      * (widgetstart.h) may open their windows now. */
-    hold_puts(SetVar(WIDGET_DESKTOP_VAR, "1", 1, GVF_GLOBAL_ONLY)
-        ? "[KI] desktop accepted\n" : "[KI] desktop accepted, variable failed\n");
+    if (desktop)
+        hold_puts(SetVar(WIDGET_DESKTOP_VAR, "1", 1, GVF_GLOBAL_ONLY)
+            ? "[KI] desktop accepted\n" : "[KI] desktop accepted, variable failed\n");
     /*
      * The Shell, the other processors and the widgets start behind a closed
      * curtain, so what it reveals is the desktop as it stays. Without a
      * curtain this returns at once.
      */
-    reveal_desktop();
-    hold_puts("[KI] desktop shown at ");
-    hold_put_decimal(hold_frequency() >= 1000 ?
-        hold_counter() / (hold_frequency() / 1000) : 0);
-    hold_puts(" ms after reset\n");
+    if (desktop) {
+        reveal_desktop();
+        hold_puts("[KI] desktop shown at ");
+        hold_put_decimal(hold_frequency() >= 1000 ?
+            hold_counter() / (hold_frequency() / 1000) : 0);
+        hold_puts(" ms after reset\n");
+    }
 #if defined(__AROSEXEC_SMP__)
     if (probe_started) {
         /* Sample before and after ordinary work so the log records both
@@ -1949,6 +1961,26 @@ static void report_wanderer_windows(void)
     }
 }
 
+/*
+ * The desktop did not start. A cell that returns to the loader (the QEMU
+ * gate) gets its verdict; an installed system never returns: ENQ asks the
+ * kernel for the diagnostic screen, and the machine stays reachable.
+ */
+static void desktop_failed(struct AROSAppleColdStartProof *proof)
+{
+    struct Process *process = (struct Process *)FindTask(NULL);
+
+    if (AROSAppleKernelChosenDecimal(HOLD_FOREVER_PROPERTY) != 1)
+        AROSAppleRuntimeReturnEL1(0);
+    hold_puts("[KI] the desktop did not start, detail ");
+    hold_put_hex(proof->detail);
+    hold_puts("\n\005");
+    /* Nobody could see or answer a requester. */
+    process->pr_WindowPtr = (APTR)-1;
+    open_shell_and_hold(proof, 0);
+    AROSAppleRuntimeReturnEL1(0);
+}
+
 static void wanderer_launcher_entry(void)
 {
     struct AROSAppleColdStartProof *proof = active_proof;
@@ -1973,7 +2005,7 @@ static void wanderer_launcher_entry(void)
     if (proof->wanderer_initial_cli_seen != 1 &&
             !wait_for_initial_cli(proof)) {
         proof->detail = UINT32_C(0x90b);
-        AROSAppleRuntimeReturnEL1(0);
+        desktop_failed(proof);
     }
     proof->detail = UINT32_C(0x909);
     hold_puts("[stage] 50 startup\n");
@@ -1991,13 +2023,13 @@ static void wanderer_launcher_entry(void)
             if (assign_lock != BNULL)
                 UnLock(assign_lock);
             proof->detail = UINT32_C(0x907);
-            AROSAppleRuntimeReturnEL1(0);
+            desktop_failed(proof);
         }
         component_detail = initialize_wanderer_components();
     }
     if (component_detail != 0) {
         proof->detail = component_detail;
-        AROSAppleRuntimeReturnEL1(0);
+        desktop_failed(proof);
     }
     /*
      * From here the graphics driver and the Workbench screen own the panel.
@@ -2012,7 +2044,7 @@ static void wanderer_launcher_entry(void)
     if (sys_lock != BNULL && run_wanderer(proof, sys_lock)) {
         proof->detail = 0;
         proof->status = 1;
-        open_shell_and_hold(proof);
+        open_shell_and_hold(proof, 1);
         AROSAppleRuntimeReturnEL1(AROS_APPLE_COLDSTART_STATUS_PASS);
     }
     if (proof != NULL) {
@@ -2023,7 +2055,17 @@ static void wanderer_launcher_entry(void)
         hold_puts(" window="); hold_put_hex(proof->wanderer_window);
         hold_puts(" cli-closed="); hold_put_hex(proof->wanderer_initial_cli_closed);
         hold_puts("\n");
-        proof->detail = UINT32_C(0x529);
+        /* A desktop that is up but not as expected, a requester in front of
+         * it for example, is worth more to its user than a diagnostic. */
+        if (proof->wanderer_window != 0 && proof->wanderer_process != 0 &&
+                AROSAppleKernelChosenDecimal(HOLD_FOREVER_PROPERTY) == 1) {
+            hold_puts("[KI] the desktop did not settle, shown as it is\n");
+            open_shell_and_hold(proof, 1);
+            AROSAppleRuntimeReturnEL1(0);
+        }
+        if (proof->detail == 0)
+            proof->detail = UINT32_C(0x529);
+        desktop_failed(proof);
     }
     AROSAppleRuntimeReturnEL1(0);
 }

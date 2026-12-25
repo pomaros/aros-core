@@ -241,6 +241,9 @@ static uint32_t diag_progress;  /* lines that were progress */
 /* Lines of a system update: it may take longer than a boot, so the time for
  * the desktop counts from the last of them. */
 static uint32_t diag_update;
+/* The desktop launcher gave up (ENQ in the log): it runs at EL0, so the next
+ * timer interrupt draws the diagnostic. */
+static uint32_t diag_failed;
 
 static void diag_follow(int chr)
 {
@@ -281,6 +284,10 @@ void AROSAppleKernelScreenLogPut(int chr)
      * opens a screen before the Wanderer launcher reaches its own stop. */
     if (chr == 0x03) {
         AROSAppleKernelScreenLogStop();
+        return;
+    }
+    if (chr == 0x05) {
+        __atomic_store_n(&diag_failed, 1U, __ATOMIC_RELEASE);
         return;
     }
     stage_follow(chr);
@@ -513,7 +520,9 @@ void AROSAppleKernelBootDiagTick(void)
         seen_update = update;
         started = now;
     }
-    if (now - started > frequency * DIAG_TOTAL_SECONDS)
+    if (__atomic_load_n(&diag_failed, __ATOMIC_ACQUIRE))
+        (void)diag_show("The desktop did not start.", UINT64_C(0xb0070004));
+    else if (now - started > frequency * DIAG_TOTAL_SECONDS)
         (void)diag_show("The desktop did not appear within 4 minutes.", UINT64_C(0xb0070002));
     else if (now - moved > frequency * DIAG_SILENT_SECONDS)
         (void)diag_show("The boot made no progress for 60 seconds.", UINT64_C(0xb0070001));
