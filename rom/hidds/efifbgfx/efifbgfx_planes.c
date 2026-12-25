@@ -366,6 +366,45 @@ VOID MNAME_ROOT(Dispose)(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
     scan_free(xsd->planes, buffer);
 }
 
+/*
+ * The buffer to render next, chosen when it is asked for: one the display is
+ * done with or, for a client faster than the display, the one that waits for
+ * its turn, which is then not shown. It stays the same until the next swap.
+ */
+static ULONG scan_back(struct EFIFBGfx_staticdata *xsd, OOP_Object *o, struct EFIFBGfxScanBMData *data)
+{
+    ULONG i, back;
+
+    if (data->count < 3)
+        return data->back;
+    ObtainSemaphore(&xsd->planelock);
+    while (!data->backready)
+    {
+        for (i = 1; i <= data->count; i++)
+        {
+            /* The front buffer last */
+            back = (data->front + i) % data->count;
+            if ((xsd->planebm != o) ? (back != data->front)
+                                    : xsd->planes->fp_Release(xsd->planes, data->buffer[back].Handle))
+            {
+                if (back == data->front)
+                {
+                    data->front = data->shown;
+                    xsd->planeview.Handle = data->buffer[data->front].Handle;
+                }
+                data->back = back;
+                data->backready = TRUE;
+                break;
+            }
+        }
+        if (!data->backready)
+            xsd->planes->fp_Wait(xsd->planes);
+    }
+    back = data->back;
+    ReleaseSemaphore(&xsd->planelock);
+    return back;
+}
+
 VOID MNAME_ROOT(Get)(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
 {
     struct EFIFBGfxScanBMData *data = OOP_INST_DATA(cl, o);
@@ -386,10 +425,10 @@ VOID MNAME_ROOT(Get)(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
             *msg->storage = data->front;
             return;
         case aoHidd_BitMap_BackBuffer:
-            *msg->storage = data->back;
+            *msg->storage = scan_back(XSD(cl), o, data);
             return;
         case aoHidd_BitMap_BufferHandle:
-            *msg->storage = data->buffer[data->back].Handle;
+            *msg->storage = data->buffer[scan_back(XSD(cl), o, data)].Handle;
             return;
         }
     }
@@ -465,9 +504,9 @@ IPTR MNAME_BM(GetBufferHandle)(OOP_Class *cl, OOP_Object *o, struct pHidd_BitMap
 }
 
 /*
- * NoWait while the display has not taken the last buffer: this one is not
- * shown and goes back to the client, so the newest goes up at the next swap
- * after the display is ready, as with the other drivers.
+ * NoWait while the display has not taken the last buffer: this one waits and
+ * goes up at the refresh after it. The buffer to render next is chosen when
+ * the client asks for it, scan_back().
  */
 BOOL MNAME_BM(SwapBuffers)(OOP_Class *cl, OOP_Object *o, struct pHidd_BitMap_SwapBuffers *msg)
 {
@@ -483,17 +522,9 @@ BOOL MNAME_BM(SwapBuffers)(OOP_Class *cl, OOP_Object *o, struct pHidd_BitMap_Swa
     if (xsd->planebm == o)
     {
         struct FBPlaneView view = xsd->planeview;
-        ULONG result;
 
         view.Handle = data->buffer[msg->newFront].Handle;
-        result = xsd->planes->fp_Show(xsd->planes, &view, nowait ? FBPLANESF_TRY : 0);
-        if (nowait && (result == FBPLANES_BUSY))
-        {
-            data->back = msg->newFront;
-            ReleaseSemaphore(&xsd->planelock);
-            return TRUE;
-        }
-        ok = (result == FBPLANES_OK);
+        ok = xsd->planes->fp_Show(xsd->planes, &view, nowait ? FBPLANESF_QUEUE : 0) == FBPLANES_OK;
         if (ok)
             xsd->planeview = view;
         if (ok && !nowait)
@@ -501,8 +532,10 @@ BOOL MNAME_BM(SwapBuffers)(OOP_Class *cl, OOP_Object *o, struct pHidd_BitMap_Swa
     }
     if (ok)
     {
+        data->shown = data->front;
         data->front = msg->newFront;
         data->back  = (msg->newFront + 1) % data->count;
+        data->backready = FALSE;
     }
     ReleaseSemaphore(&xsd->planelock);
     return ok;

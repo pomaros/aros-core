@@ -23,7 +23,7 @@
 #include <graphics/gfx.h>
 
 #define FBPLANES_NAME       "framebuffer.planes"
-#define FBPLANES_VERSION    1
+#define FBPLANES_VERSION    2
 
 /* One video buffer in memory both the CPU and the plane reach */
 struct FBPlaneBuffer
@@ -47,13 +47,14 @@ struct FBPlaneView
 };
 
 #define FBPLANES_OK         0
-#define FBPLANES_BUSY       1       /* another client has the plane, or (TRY) the
-                                     * last view is not on the display yet   */
+#define FBPLANES_BUSY       1       /* another client has the plane          */
 #define FBPLANES_FAILED     2
 
 /* fp_Show() flags */
 #define FBPLANESF_TEST      (1 << 0)    /* would it be shown? Changes nothing    */
-#define FBPLANESF_TRY       (1 << 1)    /* do not wait for the view before it    */
+#define FBPLANESF_QUEUE     (1 << 1)    /* do not wait for the view before it:
+                                         * this one follows it, in place of any
+                                         * that waited there                     */
 
 struct FBPlanes
 {
@@ -74,6 +75,9 @@ struct FBPlanes
     ULONG     (*fp_Show)(struct FBPlanes *fp, const struct FBPlaneView *view, ULONG flags);
     /* Until the last view is on the display and the one before it is not */
     void      (*fp_Wait)(struct FBPlanes *fp);
+    /* TRUE when the display does not read the buffer and will not: a view of it
+     * that waits for its turn is taken back. FALSE while it is needed. */
+    BOOL      (*fp_Release)(struct FBPlanes *fp, IPTR handle);
 };
 
 #endif /* HIDD_FBPLANES_H */

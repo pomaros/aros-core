@@ -25,10 +25,11 @@
         buffers the call returns once the displaced buffer is off the
         display. With three (VOA_MultiBuffer) it returns at once, and the
         buffer the next LockVLayer() hands out is neither shown nor waiting
-        to be: if the display has not taken the previous buffer yet, the
-        one just rendered is not shown and is handed out again, so the
-        newest frame goes up at the next swap after the display is
-        ready.
+        to be. If the display has not taken the previous buffer yet, the
+        one just rendered goes up at the refresh after it where the driver
+        can queue it (efifbgfx), unless a newer one is asked for first;
+        elsewhere it is not shown and is handed out again, so the newest
+        frame goes up at the next swap after the display is ready.
 
     INPUTS
         VLayerHandle - pointer to a previously created videolayer handle

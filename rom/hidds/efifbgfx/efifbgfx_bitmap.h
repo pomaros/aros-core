@@ -44,8 +44,10 @@ struct EFIFBGfxScanBMData
     ULONG                   colorspace;     /* vHidd_ColorSpace_* */
     ULONG                   colorrange;     /* vHidd_ColorRange_* */
     ULONG                   count;          /* buffers */
-    ULONG                   front;
-    ULONG                   back;
+    ULONG                   front;          /* the last one shown or queued */
+    ULONG                   shown;          /* the one before it */
+    ULONG                   back;           /* valid when backready */
+    BOOL                    backready;
     struct FBPlaneBuffer    buffer[EFIFB_SCAN_BUFFERS];
 };
 
