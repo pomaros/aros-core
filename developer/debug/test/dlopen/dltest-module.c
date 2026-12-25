@@ -10,6 +10,7 @@
 #include <proto/exec.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 static int constructed;
@@ -20,12 +21,23 @@ __attribute__((constructor)) static void dltest_ctor(void)
     constructed = FindTask(NULL) != NULL ? 42 : 1;
 }
 
+/* posixc.library, which calls stdc.library in turn: both must still be there
+   when the thread that loaded the module is gone. */
+long dltest_now(void)
+{
+    struct timeval now;
+
+    return gettimeofday(&now, NULL) == 0 ? (long)now.tv_sec : 0;
+}
+
 /* The destructor leaves RAM:DLTest.fini behind, so that the harness can
    see that a module still loaded at exit was unloaded. */
 __attribute__((destructor)) static void dltest_dtor(void)
 {
-    BPTR file = Open((CONST_STRPTR)"RAM:DLTest.fini", MODE_NEWFILE);
+    BPTR file = BNULL;
 
+    if (dltest_now() != 0)
+        file = Open((CONST_STRPTR)"RAM:DLTest.fini", MODE_NEWFILE);
     if (file != BNULL)
     {
         FPuts(file, (CONST_STRPTR)"fini\n");

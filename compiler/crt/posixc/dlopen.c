@@ -102,14 +102,14 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
     NOTES
         The first dlopen() of a module runs its initialisation in the
         calling task: the libraries it opens automatically and its
-        constructors. The module belongs to the program from then on: any
-        thread can use its handle, and it outlives the thread that loaded
-        it. Symbols are bound at load time, so RTLD_LAZY and RTLD_NOW are the same. A module
-        never binds to another module's symbols, so RTLD_GLOBAL, which would
-        promise that, is refused. Handles are counted: a module unloads at
-        its last dlclose(), and pointers into it are then invalid. Modules
-        still loaded when the program ends are unloaded after its exit
-        functions.
+        constructors. The module belongs to the program from then on, with the
+        program's C library: any thread can use its handle, and it outlives
+        the thread that loaded it. Symbols are bound at load time, so
+        RTLD_LAZY and RTLD_NOW are the same. A module never binds
+        to another module's symbols, so RTLD_GLOBAL, which would promise
+        that, is refused. Handles are counted: a module unloads at its last
+        dlclose(), and pointers into it are then invalid. Modules still
+        loaded when the program ends are unloaded after its exit functions.
 
     EXAMPLE
 
@@ -124,8 +124,11 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
 
 ******************************************************************************/
 {
+    /* The base the program is linked with, not the calling thread's own: a
+       call through a base makes it the current one. */
     struct PosixCIntBase *PosixCBase =
-        __cwd_runtime_base();
+        (struct PosixCIntBase *)__aros_getbase_PosixCBase();
+    struct __GM_Loan loan;
     struct __dl_space *space = __dl_space();
     struct __dl_module *module;
     const struct AROSDLModule *desc;
@@ -222,15 +225,27 @@ static BOOL __dl_resolve(const char *file, char *out, LONG size)
         __dl_seterror(path, "out of memory");
         return NULL;
     }
-    /* The module's startup names its own C library bases in the task's
-       posixc base, as a program's does (posixc_startup.c). The base is the
-       program's: with the module's bases, which no program was started on,
-       signals would wait for a program to start and exit() would find none. */
+    /* The module makes its calls through the bases its startup opens. They
+       are the program's, whichever thread loads it: a thread's own posixc
+       base ends with the thread, while the module stays.
+       Its startup names its own stdc and stdcio bases in that base, as a
+       program's does (posixc_startup.c). Undo that: with the module's, which
+       no program was started on, signals would wait for a program to start
+       and exit() would find none. */
+    if (!__GM_LendBase(PosixCBase, &loan))
+    {
+        FreeVec(module);
+        UnLoadSeg(seglist);
+        ReleaseSemaphore(&space->sem);
+        __dl_seterror(path, "the caller's C library has ended");
+        return NULL;
+    }
     program_stdc = PosixCBase->PosixCBase.StdCBase;
     program_stdcio = PosixCBase->PosixCBase.StdCIOBase;
     initialised = desc->dm_Init();
     PosixCBase->PosixCBase.StdCBase = program_stdc;
     PosixCBase->PosixCBase.StdCIOBase = program_stdcio;
+    __GM_ReturnBase(PosixCBase, &loan);
     if (!initialised)
     {
         FreeVec(module);

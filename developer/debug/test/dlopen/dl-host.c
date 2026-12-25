@@ -112,6 +112,14 @@ static _Thread_local struct PosixCIntBase *current_base;
 static struct PosixCIntBase *__aros_getbase_PosixCBase(void) { return current_base ? current_base : &owner_base; }
 static struct PosixCIntBase *__cwd_runtime_base(void) { return __aros_getbase_PosixCBase(); }
 static struct __fd_namespace *__fd_namespace_current(void) { return __cwd_runtime_base()->fd_namespace; }
+/* What genmodule generates for a per-task library: while a base is lent, it is
+   the current one and the one the task's opens return. */
+struct __GM_Loan { struct PosixCIntBase *previous; };
+static struct PosixCIntBase *lent;
+static BOOL __GM_LendBase(struct PosixCIntBase *base, struct __GM_Loan *loan)
+{ assert(!lent); loan->previous = current_base; current_base = lent = base; return TRUE; }
+static void __GM_ReturnBase(struct PosixCIntBase *base, struct __GM_Loan *loan)
+{ assert(lent == base); lent = NULL; current_base = loan->previous; }
 static const char *__path_u2a(const char *path) { return path; }
 
 /* ---- the module descriptor (aros/dlmodule.h, verbatim layout) ---- */

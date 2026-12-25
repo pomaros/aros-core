@@ -92,6 +92,7 @@ mutations = {
     'guard-after-offset-table': ('closelib', guard + '\n    LIBBASETYPEPTR rootbase', '\n    LIBBASETYPEPTR rootbase'),
     'guard-after-count': ('closelib', guard + '\n    LIBBASETYPEPTR rootbase', '\n    LIBBASETYPEPTR rootbase'),
     'foreign-base-left-current': ('closelib', 'offsettable == (char *)LIBBASE', 'TRUE'),
+    'loan-ignored': ('openlib', 'if (dupbase->lent == thistask', 'if (FALSE'),
     'refusal-ignored': ('closelib', guard, '    (void)set_call_libfuncs(SETNAME(CANCLOSELIB), 1, 1, LIBBASE);\n'),
 }
 rows = []

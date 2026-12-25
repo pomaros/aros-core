@@ -345,11 +345,12 @@ static int runtime_can_close(struct PosixCIntBase *base)
 {
     struct __cwd_binding *b = base->cwd_runtime;
     if (!b) return TRUE;
-    if (!b->owner_id || b->owner_id != GetETaskID(FindTask(NULL))) return FALSE;
     /* Releasing a creator's admission pin cannot tear down this base while
-       another reference owns it. Only its final close unwinds the binding. */
-    return __GM_GetBaseOpenCount(base) > 1 ||
-        (binding() == b && !b->scope_depth && !b->context_scope);
+       another reference owns it, nor can the close of a module that another
+       thread unloads. Only its final close unwinds the binding. */
+    if (__GM_GetBaseOpenCount(base) > 1) return TRUE;
+    if (!b->owner_id || b->owner_id != GetETaskID(FindTask(NULL))) return FALSE;
+    return binding() == b && !b->scope_depth && !b->context_scope;
 }
 static void runtime_close(struct PosixCIntBase *base)
 {

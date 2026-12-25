@@ -43,19 +43,19 @@ int main(void) {
         own.scope_depth=scope;own.context_scope=proxy ? &own : NULL;
         base.count=pins ? 2 : 1;
         int allowed=runtime_can_close(&base);
-        if(foreign) assert(!allowed && "foreign close must refuse even with extra references");
-        else if(pins) assert(allowed && "temporary pin release must not leak during scopes");
+        if(pins) assert(allowed && "a counted release must not leak");
+        else if(foreign) assert(!allowed && "a foreign final close must refuse");
         else assert(allowed==(current && !scope && !proxy) && "final close requires current quiescent binding");
     }
-    task.id=0;own.owner_id=0;assert(!runtime_can_close(&base));
+    task.id=0;own.owner_id=0;base.count=1;assert(!runtime_can_close(&base));
     base.cwd_runtime=NULL;assert(runtime_can_close(&base));
     puts("PASS actual runtime close guard: 32 owner/pin/binding/scope combinations and failed-open rollback");
 }
 '''
 controls={
- 'pin-leak':('return __GM_GetBaseOpenCount(base) > 1 ||','return (__GM_GetBaseOpenCount(base), FALSE) ||','temporary pin release must not leak during scopes'),
- 'foreign-pin':('if (!b->owner_id || b->owner_id != GetETaskID(FindTask(NULL))) return FALSE;','if (FALSE && (!b->owner_id || b->owner_id != GetETaskID(FindTask(NULL)))) return FALSE;','foreign close must refuse even with extra references'),
- 'out-of-order':('(binding() == b && !b->scope_depth && !b->context_scope)','((void)binding(), !b->scope_depth && !b->context_scope)','final close requires current quiescent binding'),
+ 'pin-leak':('if (__GM_GetBaseOpenCount(base) > 1) return TRUE;','(void)__GM_GetBaseOpenCount(base);','a counted release must not leak'),
+ 'foreign-pin':('if (!b->owner_id || b->owner_id != GetETaskID(FindTask(NULL))) return FALSE;','if (FALSE && (!b->owner_id || b->owner_id != GetETaskID(FindTask(NULL)))) return FALSE;','a foreign final close must refuse'),
+ 'out-of-order':('return binding() == b && !b->scope_depth','return (void)binding(), !b->scope_depth','final close requires current quiescent binding'),
 }
 out=args.output.resolve();out.mkdir(parents=True,exist_ok=False);rows=[]
 for name,mutation,cause in [('production',None,None)]+[(n,(a,b),c) for n,(a,b,c) in controls.items()]:

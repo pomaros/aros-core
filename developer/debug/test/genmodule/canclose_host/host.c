@@ -96,6 +96,7 @@ static void CloseLibrary(struct Library *l)
 static void __showerror(const char *f, ...) { (void)f; }
 
 /* ---- the module's sets ---- */
+struct __GM_Loan { struct Library *pertaskbase; char *offsettable; }; /* libdefs.h */
 #include "dupbase.c"            /* generated struct __GM_DupBase and helpers */
 static const IPTR rel_offset[2] = { sizeof(struct __GM_DupBase), sizeof(struct __GM_DupBase) + sizeof(void *) };
 static const LONG rel_version[2] = { 0, 0 };
@@ -207,7 +208,34 @@ int main(void)
         free(own);
     }
 
+    /* 6. a lent base: another task's opens return it while it is lent, and
+          that task's own bases are the current ones again afterwards */
+    {
+        static struct Process other;
+        struct __GM_Loan loan;
+        struct Library *theirs;
+
+        other.pr_Task.tc_Node.ln_Type = NT_PROCESS;
+        reset(); b = OpenLib(0, root);
+        current = &other.pr_Task; slot = NULL; offset_table = root;
+        theirs = OpenLib(0, root); assert(theirs != b && slot == theirs);
+        assert(__GM_LendBase(b, &loan) && offset_table == b);
+        assert(OpenLib(0, root) == b && __GM_GetBaseOpenCount(b) == 2);
+        __GM_ReturnBase(b, &loan);
+        assert(slot == theirs && offset_table == theirs);
+        assert(OpenLib(0, root) == theirs && __GM_GetBaseOpenCount(b) == 2);
+        CloseLib(theirs); CloseLib(theirs);
+        /* the borrower closes what it opened, then the owner ends the base */
+        CloseLib(b); assert(live_bases == 1 && __GM_GetBaseOpenCount(b) == 1);
+        /* returned: the other task no longer gets it */
+        slot = b; theirs = OpenLib(0, root); assert(theirs != b); CloseLib(theirs);
+        current = &process.pr_Task; slot = b; offset_table = b;
+        OpenLib(0, root); __GM_RetireBase(b);
+        assert(!__GM_LendBase(b, &loan));
+        CloseLib(b); CloseLib(b); assert(live_bases == 0);
+    }
+
     reset();
-    printf("PASS: a refused close changes nothing; an allowed close is normal; two opens; no guard as before; a foreign close keeps the closer's base\n");
+    printf("PASS: a refused close changes nothing; an allowed close is normal; two opens; no guard as before; a foreign close keeps the closer's base; a lent base\n");
     return 0;
 }

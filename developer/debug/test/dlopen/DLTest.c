@@ -139,21 +139,34 @@ int main(int argc, char **argv)
 
     {
         /* Loaded by a thread that has ended, unloaded here: the module's
-           C library was the thread's, this task keeps its own. */
+           C library is the program's and outlives the thread. */
         pthread_t thread;
         struct timeval now;
-        long (*pid)(void);
+        long (*pid)(void), (*clock)(void);
 
         h = NULL;
         check(pthread_create(&thread, NULL, load_in_thread, (void *)path) == 0
               && pthread_join(thread, &h) == 0 && h != NULL, "loaded by a thread");
         pid = h ? (long (*)(void))dlsym(h, "dltest_pid") : NULL;
         check(pid != NULL && pid() == (long)getpid(), "called after the thread's end");
+        clock = h ? (long (*)(void))dlsym(h, "dltest_now") : NULL;
+        check(clock != NULL && clock() != 0, "its C library after the thread's end");
         check(h != NULL && dlclose(h) == 0, "unloaded by the main task");
         check(gettimeofday(&now, NULL) == 0 && now.tv_sec != 0, "the program's C library after that");
     }
 
-    h = dlopen(path, RTLD_NOW);
+    if (keep)
+    {
+        /* What is left loaded at exit came from a thread: its destructor
+           still finds the C library (RAM:DLTest.fini). */
+        pthread_t thread;
+
+        h = NULL;
+        check(pthread_create(&thread, NULL, load_in_thread, (void *)path) == 0
+              && pthread_join(thread, &h) == 0 && h != NULL, "left loaded by a thread");
+    }
+    else
+        h = dlopen(path, RTLD_NOW);
     bump = h ? (int (*)(void))dlsym(h, "dltest_bump") : NULL;
     check(bump != NULL && bump() == 1, "reloaded module starts afresh");
     if (h != NULL && !keep)

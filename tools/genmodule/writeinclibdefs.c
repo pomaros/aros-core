@@ -224,6 +224,10 @@ void writeinclibdefs(struct config *cfg)
                 "LIBBASETYPEPTR __GM_GetBaseParent(LIBBASETYPEPTR);\n"
                 "ULONG __GM_GetBaseOpenCount(LIBBASETYPEPTR);\n"
                 "void __GM_RetireBase(LIBBASETYPEPTR);\n"
+                "/* What __GM_ReturnBase() makes current again. */\n"
+                "struct __GM_Loan { LIBBASETYPEPTR pertaskbase; char *offsettable; };\n"
+                "BOOL __GM_LendBase(LIBBASETYPEPTR, struct __GM_Loan *);\n"
+                "void __GM_ReturnBase(LIBBASETYPEPTR, struct __GM_Loan *);\n"
         );
     }
 

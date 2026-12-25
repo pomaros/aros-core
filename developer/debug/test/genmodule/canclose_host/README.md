@@ -26,6 +26,9 @@ output and the production symbol-set macros, separately from the mocks.
 5. A base closed by a task that has a base of its own, as a program does
    that unloads what one of its threads loaded: the closer's base stays the
    current one, at a counted close and at the last one.
+6. A base lent to another task (`__GM_LendBase()`): that task's opens return
+   it until it is given back, then its own base again; an ended base is not
+   lent.
 
 Mutants (each must fail): the guard omitted, placed after the offset table
 is set, placed after the per-task count is decremented, or its refusal

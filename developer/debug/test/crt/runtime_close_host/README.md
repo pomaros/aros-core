@@ -3,8 +3,9 @@
 Run `python3 run.py --output /absolute/new/directory` with host Clang.
 The fixture executes the actual POSIXC `runtime_can_close` guard with modeled
 Task identity, active binding and generated per-task open-count metadata.
-Thirty-two combinations check that a foreign Task cannot close the runtime,
-a temporary pin can close during an active scope, and final close requires
+Thirty-two combinations check that a foreign Task cannot end the runtime but
+can give a counted reference back (a thread that unloads a module), that a
+temporary pin can close during an active scope, and that final close requires
 the current binding with no active operation or vfork context scope. It also
 checks missing owner identity and failed-open rollback. Three compiled
 mutations must fail for their named assertion under ASan/UBSan.
