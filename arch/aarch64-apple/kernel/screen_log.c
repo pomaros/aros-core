@@ -233,6 +233,40 @@ static void newline(void)
 enum { DIAG_WATCHING, DIAG_SHOWN, DIAG_OFF };
 static uint32_t diag_state;
 
+/*
+ * Lines the kernel and the drivers write at regular intervals say that the
+ * machine runs, not that the boot goes on: they are no progress.
+ */
+static uint32_t diag_progress;  /* lines that were progress */
+
+static void diag_follow(int chr)
+{
+    static const char *const heartbeat[] = { "[KI] tick", "[KI] aic ", "[KI] spihid polls",
+        "[KI] net ", "[KI] cpu ", "[NVME] io requests" };
+    static char start[20];
+    static uint32_t length;
+    uint32_t index;
+
+    if (chr != '\n' && chr != '\r') {
+        if (length < sizeof(start))
+            start[length++] = (char)chr;
+        return;
+    }
+    if (length == 0)
+        return;
+    for (index = 0; index < sizeof(heartbeat) / sizeof(heartbeat[0]); ++index) {
+        uint32_t at = 0;
+
+        while (heartbeat[index][at] != 0 && at < length && heartbeat[index][at] == start[at])
+            ++at;
+        if (heartbeat[index][at] == 0)
+            break;
+    }
+    length = 0;
+    if (index == sizeof(heartbeat) / sizeof(heartbeat[0]))
+        __atomic_store_n(&diag_progress, diag_progress + 1U, __ATOMIC_RELAXED);
+}
+
 /* One character of the evidence channel, mirrored onto the panel. */
 void AROSAppleKernelScreenLogPut(int chr)
 {
@@ -244,6 +278,7 @@ void AROSAppleKernelScreenLogPut(int chr)
         return;
     }
     stage_follow(chr);
+    diag_follow(chr);
     if (screen_state < 0 || (screen_state == 0 && !screen_start()))
         return;
     if (chr == '\n') {
@@ -399,26 +434,27 @@ void AROSAppleKernelBootDiagHalt(uint64_t code)
 /* The timer interrupt: is this boot still going somewhere? */
 void AROSAppleKernelBootDiagTick(void)
 {
-    static uint64_t started, moved, head;
-    uint64_t now, frequency, written;
+    static uint64_t started, moved;
+    static uint32_t seen;
+    uint64_t now, frequency;
+    uint32_t progress;
 
     if (__atomic_load_n(&diag_state, __ATOMIC_RELAXED) != DIAG_WATCHING)
         return;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
-    written = __atomic_load_n(
-        ((const struct AROSAppleKernelLog *)AROSAppleKernelLogRecord())->head, __ATOMIC_RELAXED);
+    progress = __atomic_load_n(&diag_progress, __ATOMIC_RELAXED);
     if (started == 0) {
         if (!quiet_boot()) {
             __atomic_store_n(&diag_state, DIAG_OFF, __ATOMIC_RELAXED);
             return;
         }
         started = moved = now;
-        head = written;
+        seen = progress;
         return;
     }
-    if (written != head) {
-        head = written;
+    if (progress != seen) {
+        seen = progress;
         moved = now;
     }
     if (now - started > frequency * DIAG_TOTAL_SECONDS)

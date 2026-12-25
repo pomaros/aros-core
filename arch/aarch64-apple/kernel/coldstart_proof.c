@@ -1033,7 +1033,6 @@ static void hold_zero(void *target, size_t size)
     for (index = 0; index < size; ++index)
         bytes[index] = 0;
 }
-extern void AROSAppleKernelScreenLogStop(void);
 
 
 #if defined(AROS_VM_GUEST) && AROS_VM_GUEST
@@ -1968,8 +1967,16 @@ static void wanderer_launcher_entry(void)
         proof->detail = component_detail;
         AROSAppleRuntimeReturnEL1(0);
     }
-    /* From here the graphics driver and the Workbench screen own the panel. */
-    AROSAppleKernelScreenLogStop();
+    /*
+     * From here the graphics driver and the Workbench screen own the panel.
+     * ETX tells the kernel's log so, through the kernel like any character:
+     * this task runs at EL0 and may not enter the log's own code, which
+     * reads the serial port. Behind a closed curtain the panel still shows
+     * the logo, and the driver sends the ETX itself when the curtain opens:
+     * until then the watch over a boot that stops goes on.
+     */
+    if (!curtain_closed())
+        hold_puts("\003");
     if (sys_lock != BNULL && run_wanderer(proof, sys_lock)) {
         proof->detail = 0;
         proof->status = 1;
