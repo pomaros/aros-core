@@ -238,6 +238,9 @@ static uint32_t diag_state;
  * machine runs, not that the boot goes on: they are no progress.
  */
 static uint32_t diag_progress;  /* lines that were progress */
+/* Lines of a system update: it may take longer than a boot, so the time for
+ * the desktop counts from the last of them. */
+static uint32_t diag_update;
 
 static void diag_follow(int chr)
 {
@@ -262,6 +265,9 @@ static void diag_follow(int chr)
         if (heartbeat[index][at] == 0)
             break;
     }
+    if (length >= 8U && start[0] == '[' && start[1] == 'u' && start[2] == 'p' && start[3] == 'd' &&
+            start[4] == 'a' && start[5] == 't' && start[6] == 'e' && start[7] == ']')
+        __atomic_store_n(&diag_update, diag_update + 1U, __ATOMIC_RELAXED);
     length = 0;
     if (index == sizeof(heartbeat) / sizeof(heartbeat[0]))
         __atomic_store_n(&diag_progress, diag_progress + 1U, __ATOMIC_RELAXED);
@@ -477,9 +483,9 @@ void AROSAppleKernelBootDiagHalt(uint64_t code)
 void AROSAppleKernelBootDiagTick(void)
 {
     static uint64_t started, moved;
-    static uint32_t seen;
+    static uint32_t seen, seen_update;
     uint64_t now, frequency;
-    uint32_t progress;
+    uint32_t progress, update;
 
     progress = __atomic_load_n(&diag_state, __ATOMIC_ACQUIRE);
     if (progress == DIAG_MOVING)
@@ -501,6 +507,11 @@ void AROSAppleKernelBootDiagTick(void)
     if (progress != seen) {
         seen = progress;
         moved = now;
+    }
+    update = __atomic_load_n(&diag_update, __ATOMIC_RELAXED);
+    if (update != seen_update) {
+        seen_update = update;
+        started = now;
     }
     if (now - started > frequency * DIAG_TOTAL_SECONDS)
         (void)diag_show("The desktop did not appear within 4 minutes.", UINT64_C(0xb0070002));
