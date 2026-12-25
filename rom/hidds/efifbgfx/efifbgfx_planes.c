@@ -376,7 +376,8 @@ VOID MNAME_ROOT(Get)(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
         switch (idx)
         {
         case aoHidd_BitMap_Scanout:
-            *msg->storage = TRUE;
+            /* FALSE while New() runs: ChunkyBM asks and makes no scan-out bitmap */
+            *msg->storage = data->count != 0;
             return;
         case aoHidd_BitMap_Buffers:
             *msg->storage = data->count;
