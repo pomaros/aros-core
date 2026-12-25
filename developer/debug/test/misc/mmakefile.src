@@ -28,6 +28,7 @@ FILES := \
     pthreadspintest \
     pthreadtest \
     pthreaderrno \
+    pthreadtimedlocktest \
     simplepng \
     versionlib
 
