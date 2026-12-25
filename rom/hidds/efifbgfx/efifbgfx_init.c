@@ -94,6 +94,7 @@ static void EFIFBGfx_CurtainTask(struct EFIFBGfx_staticdata *xsd)
 {
     struct MsgPort *port = CreateMsgPort();
     struct Message *msg;
+    OOP_Object *visible;
 
     if (port)
     {
@@ -107,15 +108,29 @@ static void EFIFBGfx_CurtainTask(struct EFIFBGfx_staticdata *xsd)
 
     LOCK_FRAMEBUFFER(xsd);
     xsd->data.curtain = FALSE;
-    if (xsd->visible)
-    {
-        struct EFIFBGfxBitMapData *data = OOP_INST_DATA(xsd->bmclass, xsd->visible);
-
-        efifbDoRefreshArea(&xsd->data, data, 0, 0, data->width, data->height);
-    }
-    else
+    visible = xsd->visible;
+    if (!visible)
         ClearBuffer(&xsd->data);
     UNLOCK_FRAMEBUFFER(xsd);
+    if (visible)
+    {
+        /*
+         * The bitmap itself puts its pixels on the display. What is shown
+         * need not be an object of our own class: the graphics system may
+         * show a private one that forwards to ours, so its instance data
+         * must not be read here. UpdateRect() takes the framebuffer lock.
+         */
+        struct pHidd_BitMap_UpdateRect update =
+        {
+            .mID    = OOP_GetMethodID(IID_Hidd_BitMap, moHidd_BitMap_UpdateRect),
+            .x      = 0,
+            .y      = 0,
+            .width  = xsd->data.width,
+            .height = xsd->data.height
+        };
+
+        OOP_DoMethod(visible, (OOP_Msg)&update);
+    }
 
     if (port)
     {
