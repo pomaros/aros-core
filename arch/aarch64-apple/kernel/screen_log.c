@@ -277,6 +277,56 @@ static void diag_follow(int chr)
         __atomic_store_n(&diag_progress, diag_progress + 1U, __ATOMIC_RELAXED);
 }
 
+/* One character on the panel, which the log has. */
+static void screen_put(int chr)
+{
+    if (chr == '\n') {
+        newline();
+        return;
+    }
+    if (chr == '\r')
+        return;
+    if (chr < 0x20 || chr > 0x7e)
+        chr = '?';
+    if (cursor_x >= columns)
+        newline();
+    draw_glyph(cursor_x++, cursor_y, chr);
+}
+
+/*
+ * A key during a quiet boot (ACK in the log, from the keyboard's driver) asks
+ * for the text: what the log holds so far, then every line that follows. It
+ * takes the panel from the logo only; the desktop comes over the text as it
+ * comes over the logo, and a boot that stops still shows its diagnostic.
+ */
+static void screen_open(void)
+{
+    static const char said[] = "\n[KI] boot log opened by a key\n";
+    const struct AROSAppleKernelLog *log;
+    uint64_t at, end, floor;
+    uint32_t index, lines = 0;
+
+    if (screen_state > 0 || !quiet_boot() ||
+            __atomic_load_n(&diag_state, __ATOMIC_ACQUIRE) != DIAG_WATCHING)
+        return;
+    forced = 1;
+    screen_state = 0;
+    if (!screen_start())
+        return;
+    stage_state = -1;
+    log = (const struct AROSAppleKernelLog *)AROSAppleKernelLogRecord();
+    at = end = __atomic_load_n(log->head, __ATOMIC_ACQUIRE);
+    floor = end > 65536U ? end - 65536U : 0;
+    while (at > floor && lines < rows)
+        if (log->ring[--at % log->capacity] == '\n')
+            ++lines;
+    for (; at < end; ++at)
+        if (log->ring[at % log->capacity] != 0x06)
+            screen_put(log->ring[at % log->capacity]);
+    for (index = 0; index < sizeof(said) - 1U; ++index)
+        AROSAppleKernelDebugPutDirect(said[index]);
+}
+
 /* One character of the evidence channel, mirrored onto the panel. */
 void AROSAppleKernelScreenLogPut(int chr)
 {
@@ -291,21 +341,15 @@ void AROSAppleKernelScreenLogPut(int chr)
         __atomic_store_n(&diag_failed, 1U, __ATOMIC_RELEASE);
         return;
     }
+    if (chr == 0x06) {
+        screen_open();
+        return;
+    }
     stage_follow(chr);
     diag_follow(chr);
     if (screen_state < 0 || (screen_state == 0 && !screen_start()))
         return;
-    if (chr == '\n') {
-        newline();
-        return;
-    }
-    if (chr == '\r')
-        return;
-    if (chr < 0x20 || chr > 0x7e)
-        chr = '?';
-    if (cursor_x >= columns)
-        newline();
-    draw_glyph(cursor_x++, cursor_y, chr);
+    screen_put(chr);
 }
 
 /* The desktop is about to own the screen: stop drawing for good. */
