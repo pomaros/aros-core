@@ -8,6 +8,7 @@
 #include <proto/dos.h>
 
 #include <errno.h>
+#include <clib/stdc_protos.h>
 
 #include "__stdcio_intbase.h"
 

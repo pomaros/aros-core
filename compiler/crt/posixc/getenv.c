@@ -6,6 +6,8 @@
 
 #include <proto/stdcio.h>
 
+extern char *__stdcio_getenv(const char *name);
+
 /*****************************************************************************
 
     NAME */
