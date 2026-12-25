@@ -30,6 +30,7 @@ POSIXCTESTFILES := \
         pipe \
         raise_siginfo \
         readdir_batch \
+        held_library_getenv \
         random_state_release \
         statfs \
         stat_notdir \

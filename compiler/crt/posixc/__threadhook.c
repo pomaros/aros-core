@@ -24,9 +24,23 @@ static BOOL context_enter(APTR context) { return __cwd_admission_enter(context);
 static struct Library *context_leave(APTR context) { return __cwd_admission_leave(context); }
 static void context_cancel(APTR context) { __cwd_admission_cancel(context); }
 static void context_abandon(APTR context) { __cwd_admission_abandon(context); }
+/* The standard bases of every retired base (__fd_program_close()): a driver
+   that the first program loaded keeps that program's posixc base and calls
+   through it for the programs that come after. What those calls allocate or
+   return then belongs to no program and stays valid. Opened with this
+   library, by no program, and closed with it. */
+static struct Library *lasting_stdc, *lasting_stdcio;
+
+static int context_expunge(struct PosixCIntBase *base);
 static int context_init(struct PosixCIntBase *base)
 {
-    (void)base;
+    lasting_stdc = OpenLibrary((CONST_STRPTR)"stdc.library", 0);
+    lasting_stdcio = OpenLibrary((CONST_STRPTR)"stdcio.library", 0);
+    if (!lasting_stdc || !lasting_stdcio)
+    {
+        context_expunge(base);
+        return FALSE;
+    }
     context_hooks.tc_Version = CRT_THREAD_CONTEXT_VERSION;
     context_hooks.tc_LibName = "posixc.library";
     context_hooks.tc_MinVersion = 0;
@@ -44,6 +58,11 @@ static int context_expunge(struct PosixCIntBase *base)
     (void)base;
     if (context_registered) CRTThreadContextUnregister(&context_hooks);
     context_registered = FALSE;
+    if (lasting_stdcio)
+        CloseLibrary(lasting_stdcio);
+    if (lasting_stdc)
+        CloseLibrary(lasting_stdc);
+    lasting_stdc = lasting_stdcio = NULL;
     return TRUE;
 }
 ADD2INITLIB(context_init, 2);
@@ -112,6 +131,13 @@ static void __posixc_unpublish_stdbases(struct PosixCIntBase *PosixCBase)
             PosixCBase->PosixCBase.StdCBase = NULL;
         CloseLibrary(PosixCBase->published_stdc);
         PosixCBase->published_stdc = NULL;
+    }
+    /* Still open: the base is being retired and goes on serving the
+       libraries that hold it. */
+    if (__GM_GetBaseOpenCount(PosixCBase) != 0)
+    {
+        PosixCBase->PosixCBase.StdCBase = (struct StdCBase *)lasting_stdc;
+        PosixCBase->PosixCBase.StdCIOBase = (struct StdCIOBase *)lasting_stdcio;
     }
 }
 
