@@ -50,6 +50,12 @@
                                 over it shows on top of the video. It can
                                 change while the layer is attached.
 
+        VOA_Shown -             AROS extension: TRUE while the layer is on the
+                                display. An attached layer is not when the
+                                display cannot scale it that far or nothing
+                                of it is visible. It can change while the
+                                layer is attached.
+
         VOA_Width, VOA_Height - source dimensions in pixels
 
         VOA_Modulo -            bytes per source row (the Y plane pitch for
@@ -104,6 +110,10 @@
 
     case VOA_Underlay:
         result = vh->underlaid;
+        break;
+
+    case VOA_Shown:
+        result = vh->shown;
         break;
 
     case VOA_Width:

@@ -199,6 +199,7 @@ AROS_UFH3(static IPTR, cgxv_SurfaceHook,
     if (msg && ((msg->Type == vHidd_SurfaceHook_PlaneGained) || (msg->Type == vHidd_SurfaceHook_PlaneLost)))
     {
         /* The fill serves both places (cgxv_FillRect()): only reported */
+        vh->shown     = (msg->Type == vHidd_SurfaceHook_PlaneGained);
         vh->underlaid = (msg->Type == vHidd_SurfaceHook_PlaneGained) && (msg->Flags & SHF_UNDERLAY);
         return 0;
     }
@@ -430,6 +431,7 @@ ULONG cgxv_Attach(struct VLayerHandle *vh, struct Window *window, struct TagItem
         vh->req.AlphaMode = vHidd_CompAlpha_None;
         vh->req.Flags     = CRF_PLANE_REQUIRED | ((vh->flags & VHF_UNDERLAY) ? CRF_UNDERLAY_OK : 0);
         vh->underlaid     = FALSE;
+        vh->shown         = FALSE;
         vh->req.ZOrder    = 0;
         vh->req.UserData  = NULL;
         if ((dest.MaxX - dest.MinX) != (LONG)(vh->width - 1) ||
@@ -452,6 +454,8 @@ ULONG cgxv_Attach(struct VLayerHandle *vh, struct Window *window, struct TagItem
 
     vh->window = window;
     vh->flags |= VHF_ATTACHED;
+    if (vh->flags & VHF_NULL)
+        vh->shown = TRUE;
     AddTail((struct List *)&base->handles, (struct Node *)&vh->node);
 
     if (!(vh->flags & VHF_NULL))
@@ -496,6 +500,7 @@ void cgxv_Detach(struct VLayerHandle *vh)
     vh->window = NULL;
     vh->flags &= ~VHF_ATTACHED;
     vh->underlaid = FALSE;
+    vh->shown = FALSE;
     st_Reset(&vh->track);
     vh->req.Shape = NULL;
 }

@@ -116,6 +116,11 @@ struct VLayerHandle;
    window over it shows on top of the video. */
 #define VOA_Underlay		(VOA_TAGBASE+0x74)	/* BOOL */
 
+/* GetVLayerAttr(), AROS extension: TRUE while the layer is on the display. A
+   layer that is scaled further than the display can, or is covered, is
+   attached and not shown: draw the video another way then. */
+#define VOA_Shown			(VOA_TAGBASE+0x75)	/* BOOL */
+
 /* QueryVLayerAttr() attributes */
 
 #define VSQ_Dummy				(TAG_USER+0xa5000)

@@ -104,6 +104,7 @@ struct VLayerHandle
     ULONG                        buffers;
     LONG                         indents[4];/* left, top, right, bottom                */
 
+    BOOL                         shown;     /* on the display now */
     BOOL                         underlaid; /* shown below the screen now (SHF_UNDERLAY) */
     BOOL                         locked;
     ULONG                        lockedBuffer;
