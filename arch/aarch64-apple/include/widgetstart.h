@@ -25,18 +25,17 @@
 static inline struct Screen *WidgetWaitForDesktop(LONG seconds)
 {
     struct Screen *screen = NULL;
-    LONG look;
+    LONG second;
     char value[4];
 
-    /* Ten looks a second: the boot curtain waits for these windows. */
-    for (look = 0; look < seconds * 10; ++look) {
+    for (second = 0; second < seconds; ++second) {
         if (!screen)
             screen = LockPubScreen("Workbench");
         if (screen && GetVar(WIDGET_DESKTOP_VAR, value, sizeof(value), GVF_GLOBAL_ONLY) > 0)
             return screen;
         if (SetSignal(0, 0) & SIGBREAKF_CTRL_C)
             break;
-        Delay(5);
+        Delay(50);
     }
     return screen;
 }
