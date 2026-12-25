@@ -72,13 +72,22 @@
         apath[strlen(apath)-1] = '\0';
     
     lock = CreateDir((STRPTR) apath);
-    free(apath);
-
     if (!lock)
     {
-        errno = __stdc_ioerr2errno(IoErr());
+        LONG error = IoErr();
+
+        /* Handlers refuse the name of an existing object in their own ways,
+           a volume's root above all ("DATA:" has no name to create). */
+        if (error != ERROR_OBJECT_EXISTS && (lock = Lock(apath, SHARED_LOCK)))
+        {
+            UnLock(lock);
+            error = ERROR_OBJECT_EXISTS;
+        }
+        free(apath);
+        errno = __stdc_ioerr2errno(error);
         return -1;
     }
+    free(apath);
 
     UnLock(lock);
 
