@@ -49,7 +49,6 @@ static char sccsid[] = "@(#)res_send.c	6.27 (Berkeley) 2/24/91";
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/errno.h>
-#include <sys/syslog.h>
 
 #include <arpa/nameser.h>
 #include <api/resolv.h>
@@ -130,6 +129,41 @@ res_isanswer(const char *query, int qlen, const char *answer, int alen)
            bcmp(q + sizeof(HEADER) + n, a + sizeof(HEADER) + n, QFIXEDSZ) == 0;
 }
 
+/*
+ * Wait until sock can be read, for timeout at most: what __WaitSelect()
+ * returns. Descriptor numbers are system-wide, so sock can be FD_SETSIZE or
+ * more however few this program holds, and an fd_set has no bit for it: the
+ * set is then allocated with the words the number needs, which are all that
+ * __WaitSelect() reads and writes of a set. Without memory for it, -1 with
+ * ENOMEM. The set is gone when this returns, whatever the result.
+ */
+static int
+res_wait(struct SocketBase *libPtr, LONG sock, struct timeval *timeout)
+{
+    fd_set dsmask;
+    fd_mask *words = dsmask.fds_bits;
+    unsigned long size = sizeof(dsmask);
+    int n;
+
+    if(sock >= FD_SETSIZE) {
+        size = howmany(sock + 1, NFDBITS) * sizeof(fd_mask);
+        if((words = bsd_malloc(size, M_TEMP, M_WAITOK)) == NULL) {
+            writeErrnoValue(libPtr, ENOMEM);
+            return (-1);
+        }
+    }
+    bzero(words, size);
+    /* the word itself: FD_SET() indexes the array an fd_set declares,
+       which has no word for such a number */
+    words[sock / NFDBITS] = (fd_mask)((ULONG)1 << (sock % NFDBITS));
+    n = __WaitSelect(sock + 1, (fd_set *)words, NULL, NULL, timeout, NULL,
+                     libPtr);
+    /* freeing leaves the error number __WaitSelect() set as it is */
+    if(words != dsmask.fds_bits)
+        bsd_free(words, M_TEMP);
+    return (n);
+}
+
 int
 res_send(struct SocketBase 	*libPtr,
          const char 		*buf,
@@ -143,7 +177,6 @@ res_send(struct SocketBase 	*libPtr,
     int connreset = 0;
     u_short len;
     char *cp;
-    fd_set dsmask;
     struct timeval timeout;
     struct sockaddr_storage *ns;   /* current nameserver (AF_INET or AF_INET6) */
     socklen_t hlen;                /* length of the sockaddr ns points at */
@@ -443,19 +476,7 @@ usevc:
                                 timeout.tv_sec = 1;
                             timeout.tv_usec = 0;
 wait:
-                            /* the number is system-wide and can pass the set */
-                            if(res_sock >= FD_SETSIZE) {
-                                __log(LOG_ERR, "resolver: descriptor %ld is past the wait set (%ld)",
-                                      (long)res_sock, (long)FD_SETSIZE);
-                                (void) __CloseSocket(res_sock, libPtr);
-                                res_sock = -1;
-                                writeErrnoValue(libPtr, EMFILE);
-                                return (-1);
-                            }
-                            FD_ZERO(&dsmask);
-                            FD_SET(res_sock, &dsmask);
-                            n = __WaitSelect(res_sock + 1, &dsmask, NULL,
-                                             NULL, &timeout, NULL, libPtr);
+                            n = res_wait(libPtr, res_sock, &timeout);
                             if(n < 0) {
 #if defined(__AROS__)
                                 D(bug("[AROSTCP](res_send.c) res_send: [__WaitSelect] Error\n"));
@@ -465,12 +486,21 @@ wait:
 #endif /* RES_DEBUG */
 
                                 terrno = readErrnoValue(libPtr);
-                                if(terrno == EINTR) {
+                                /*
+                                 * Interrupted, or no memory to wait with:
+                                 * the look-up ends here, and the caller
+                                 * reads which from the error number. The
+                                 * next server would be no better off
+                                 * without memory: each one would be sent
+                                 * a query whose answer is never read.
+                                 */
+                                if(terrno == EINTR || terrno == ENOMEM) {
 #if defined(__AROS__)
                                     D(bug("[AROSTCP](res_send.c) res_send: closing socket\n"));
 #endif
                                     __CloseSocket(res_sock, libPtr);
                                     res_sock = -1;
+                                    writeErrnoValue(libPtr, terrno);
                                     return (-1);
                                 }
                                 continue;
