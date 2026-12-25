@@ -18,7 +18,9 @@
 
     TTYDISC_AMIGA (the default): an AmigaDOS console towards the program, a
     UTF-8 xterm towards the terminal. Its "implementation-defined output
-    processing" (OPOST) turns ISO-8859-1 into UTF-8, the 8-bit CSI and the
+    processing" (OPOST) turns ISO-8859-1 into UTF-8, leaves the UTF-8 of
+    ported programs as it is (a byte sequence that is valid UTF-8 is
+    practically never ISO-8859-1 text), turns the 8-bit CSI and the
     Amiga console's sequences into 7-bit xterm ones, LF into CR LF and FF
     into a clear screen; it answers the window bounds request (CSI 0 SPACE
     q) with the size the master set. Its "extended input processing"
@@ -149,6 +151,9 @@ struct ptyld {
     uint8_t out_len;
     int xterm_seen;                 /* the program wrote CSI ? */
     struct ptyld_buf out_line;      /* program output since its last LF */
+    int out_utf8;                   /* its last other character was UTF-8 */
+    uint8_t out_held[4];            /* the start of one its write cut */
+    uint8_t out_heldlen;
 
     /* TTYDISC_AMIGA line editing: TAB going through the matches. */
     struct ptyld_matches cycle;

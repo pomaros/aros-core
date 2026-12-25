@@ -250,6 +250,35 @@ static void amiga_output_translation(void)
     cleanup();
 }
 
+static void amiga_utf8_output(void)
+{
+    begin("amiga output: UTF-8 stays as it is");
+    fresh(PTYLD_DISC_AMIGA);
+    prog("caf\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80\n");
+    CHECK(strcmp(screen(), "caf\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80\r\n") == 0);
+    prog("\xc3\x9bn");               /* a U with circumflex, not a CSI */
+    CHECK(strcmp(screen(), "\xc3\x9bn") == 0);
+    prog("\xe2\x82");                /* cut by the end of a write */
+    CHECK(strcmp(screen(), "") == 0);
+    prog("\xac!");
+    CHECK(strcmp(screen(), "\xe2\x82\xac!") == 0);
+    prog("\xe2");
+    prog("\x82");
+    prog("\xac");
+    CHECK(strcmp(screen(), "\xe2\x82\xac") == 0);
+    prog("\xe9");                    /* held, then no UTF-8 after all */
+    prog("t\xe9");
+    CHECK(strcmp(screen(), "\xc3\xa9t\xc3\xa9") == 0);
+    prog("\xe9");                    /* ISO-8859-1 again: at once */
+    CHECK(strcmp(screen(), "\xc3\xa9") == 0);
+    prog("\xc9\x9b" "1mx");          /* a letter, then an 8-bit CSI */
+    CHECK(strcmp(screen(), "\xc3\x89\x1b[1mx") == 0);
+    prog("\xc0\xaf\xed\xa0\x80");   /* overlong, a surrogate: no UTF-8 */
+    CHECK(strcmp(screen(), "\xc3\x80\xc2\xaf\xc3\xad\xc2\xa0\xc2\x80") == 0);
+    cleanup();
+    end();
+}
+
 static void amiga_bounds(void)
 {
     begin("amiga window bounds report (CSI 0 SPACE q)");
@@ -547,6 +576,7 @@ int main(void)
     tty_raw_vmin_vtime();
     tty_onlcr_icrnl();
     amiga_output_translation();
+    amiga_utf8_output();
     amiga_bounds();
     amiga_cooked_editing();
     amiga_split_escape();

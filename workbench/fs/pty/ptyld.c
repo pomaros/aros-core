@@ -251,6 +251,8 @@ void ptyld_set_disc(struct ptyld *ld, int disc)
     ld->disc = disc == PTYLD_DISC_TTY ? PTYLD_DISC_TTY : PTYLD_DISC_AMIGA;
     ptyld_default_modes(ld->disc, &m);
     ld->out_state = 0;
+    ld->out_utf8 = 0;
+    ld->out_heldlen = 0;
     ld->esc_len = 0;
     ld->u8_need = 0;
     ld->xterm_seen = 0;
@@ -452,6 +454,54 @@ static void output_bytes(struct ptyld *ld, const uint8_t *src, uint32_t len)
         output_byte(ld, src[i]);
 }
 
+/* The length of the UTF-8 character of two bytes or more that src starts
+   with; 0 when it starts with none, -1 when it may be one cut short. */
+static int utf8_length(const uint8_t *src, uint32_t len)
+{
+    int need = src[0] >= 0xc2 && src[0] <= 0xdf ? 2
+             : (src[0] & 0xf0) == 0xe0 ? 3
+             : src[0] >= 0xf0 && src[0] <= 0xf4 ? 4 : 0;
+    int i;
+
+    for (i = 1; i < need; i++) {
+        if ((uint32_t)i == len)
+            return -1;
+        if ((src[i] & 0xc0) != 0x80)
+            return 0;
+        /* Overlong, a surrogate, or beyond the last character. */
+        if (i == 1 && ((src[0] == 0xe0 && src[1] < 0xa0) || (src[0] == 0xed && src[1] > 0x9f)
+                || (src[0] == 0xf0 && src[1] < 0x90) || (src[0] == 0xf4 && src[1] > 0x8f)))
+            return 0;
+    }
+    /* An ISO-8859-1 letter and an Amiga control sequence (CSI, a number). */
+    if (need == 2 && src[1] == CSI && len > 2 && src[2] >= '0' && src[2] <= '9')
+        return 0;
+    return need;
+}
+
+/* The program's output from src on: one byte, or a whole UTF-8 character.
+   Returns how many bytes that was; 0 when the write ends inside a
+   character. */
+static uint32_t output_character(struct ptyld *ld, const uint8_t *src, uint32_t len)
+{
+    int n = 0;
+
+    if (src[0] >= 0x80 && ld->out_state == 0 && (ld->cur.oflag & OPOST)
+            && ld->disc == PTYLD_DISC_AMIGA) {
+        n = utf8_length(src, len);
+        /* Cut short: ISO-8859-1 must appear now, UTF-8 can wait for its rest. */
+        if (n < 0 && ld->out_utf8)
+            return 0;
+        ld->out_utf8 = n > 0;
+    }
+    if (n > 0) {
+        buf_append(&ld->out, src, n);
+        return n;
+    }
+    output_byte(ld, src[0]);
+    return 1;
+}
+
 int ptyld_output_room(const struct ptyld *ld)
 {
     return buf_size(&ld->out) < PTYLD_OUT_LIMIT;
@@ -459,15 +509,49 @@ int ptyld_output_room(const struct ptyld *ld)
 
 uint32_t ptyld_write_output(struct ptyld *ld, const uint8_t *src, uint32_t len)
 {
-    uint32_t i;
+    uint32_t i = 0, n, k;
 
-    for (i = 0; i < len && ptyld_output_room(ld); i++) {
+    /* The rest of the character the last write ended in. */
+    while (ld->out_heldlen && i < len && ptyld_output_room(ld)) {
+        uint8_t all[sizeof(ld->out_held)];
+        uint32_t held = ld->out_heldlen, size = held;
+
+        for (k = 0; k < held; k++)
+            all[k] = ld->out_held[k];
+        while (size < sizeof(all) && i + size - held < len) {
+            all[size] = src[i + size - held];
+            size++;
+        }
+        n = output_character(ld, all, size);
+        if (n == 0) {
+            for (k = held; k < size; k++)
+                ld->out_held[k] = all[k];
+            ld->out_heldlen = size;
+            return len;
+        }
+        if (n >= held) {
+            i += n - held;
+            ld->out_heldlen = 0;
+        } else {
+            for (k = n; k < held; k++)
+                ld->out_held[k - n] = all[k];
+            ld->out_heldlen = held - n;
+        }
+    }
+
+    while (i < len && ptyld_output_room(ld)) {
+        n = output_character(ld, src + i, len - i);
+        if (n == 0) {
+            while (i < len)
+                ld->out_held[ld->out_heldlen++] = src[i++];
+            break;
+        }
         /* The prompt, for redrawing it after a completion listing. */
         if (src[i] == '\n')
             buf_clear(&ld->out_line);
         else if (buf_size(&ld->out_line) < 512)
-            buf_append(&ld->out_line, &src[i], 1);
-        output_byte(ld, src[i]);
+            buf_append(&ld->out_line, src + i, n);
+        i += n;
     }
     return i;
 }
@@ -525,8 +609,10 @@ void ptyld_flush(struct ptyld *ld, int queue)
 {
     if (queue == TCIFLUSH || queue == TCIOFLUSH)
         flush_input(ld);
-    if (queue == TCOFLUSH || queue == TCIOFLUSH)
+    if (queue == TCOFLUSH || queue == TCIOFLUSH) {
         buf_clear(&ld->out);
+        ld->out_heldlen = 0;
+    }
 }
 
 static void event(struct ptyld *ld, int ev)
@@ -792,7 +878,13 @@ static void list_matches(struct ptyld *ld, const struct ptyld_matches *list)
                 echo_text(ld, " ");
         }
     }
-    echo_bytes(ld, buf_data(&ld->out_line), buf_size(&ld->out_line));
+    if (echoing(ld)) {
+        const uint8_t *text = buf_data(&ld->out_line);
+        uint32_t len = buf_size(&ld->out_line), i, n;
+
+        for (i = 0; i < len; i += n ? n : len)
+            n = output_character(ld, text + i, len - i);
+    }
     echo_bytes(ld, buf_data(&ld->line), buf_size(&ld->line));
     ld->line_pos = buf_size(&ld->line);
 }
