@@ -613,6 +613,7 @@ int getentropy(void *buffer, size_t length);
 /* AROS-specific extensions */
 void sharecontextwithchild(int share);
 /* The program keeps file names in UTF-8 although its paths are DOS paths. */
+#define __POSIXC_NAMES_UTF8 1   /* there is such a function */
 void __posixc_names_utf8(void);
 
 __END_DECLS
