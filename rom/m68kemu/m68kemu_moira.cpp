@@ -48,6 +48,58 @@ static bool returns_arg_pointer(const char *lib, ULONG lvo)
     return false;
 }
 
+static IPTR thunk_input_PutMsg(struct M68KEmuContext *ctx, void *cpu)
+{
+    return m68k_input_putmsg(ctx, M68KEmu_GetA(cpu, 0), M68KEmu_GetA(cpu, 1));
+}
+
+/* The input task holds the program lock, but has no program task state. */
+static const struct M68KThunkEntry *input_thunk_entry(const struct M68KFakeLibBase *lib,
+                                                      ULONG lvo, BOOL is_signal)
+{
+    if (!strcmp(lib->name, "exec.library"))
+    {
+        switch (lvo)
+        {
+        case 198: /* AllocMem uses the shared program heap. */
+        case 210: /* FreeMem can free ordinary program memory under the lock. */
+        case 324: /* Signal wakes a registered program task. */
+        case 684: /* AllocVec uses the same program heap. */
+        case 690: /* FreeVec has the same restriction as FreeMem. */
+            break;
+        case 366: /* PutMsg only queues to a program port and signals its task. */
+        {
+            static const struct M68KThunkEntry putmsg = { 366, thunk_input_PutMsg };
+            return &putmsg;
+        }
+        default:
+            return NULL;
+        }
+    }
+    /* console.device -48 is RawKeyConvert, using only the event and keymap. */
+    else if (lvo != 48 || strcmp(lib->name, "console.device"))
+        return NULL;
+
+    for (ULONG i = 0; i < lib->num_thunks; i++)
+        if (lib->thunks[i].lvo == lvo && lib->thunks[i].thunk)
+            return &lib->thunks[i];
+    for (ULONG i = 0; is_signal && i < lib->num_gen_thunks; i++)
+        if (lib->gen_thunks[i].lvo == lvo && lib->gen_thunks[i].thunk)
+            return &lib->gen_thunks[i];
+    return NULL;
+}
+
+/* The regular free thunks can reply to an IntuiMessage at a shadow address. */
+static bool input_free_address(const struct M68KEmuContext *ctx, ULONG addr)
+{
+    if (addr >= ctx->mem_size)
+        return false;
+    for (UWORD i = 0; i < ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].m68k_addr == addr)
+            return false;
+    return true;
+}
+
 class AROSMoira : public Moira
 {
     /* What a Line-F FPU step left for engFallback(). The delegate cannot
@@ -79,6 +131,12 @@ class AROSMoira : public Moira
         u16 extension = 0;
         u32 usp = 0;
     } mmu_movec;
+
+    struct
+    {
+        bool active = false;
+        u32 dividend = 0;
+    } div_word;
 
     void cpuDidReset() override
     {
@@ -145,6 +203,7 @@ public:
     mutable const char *input_failure = nullptr;
     bool input_failure_logged = false;
     bool linea_borrowed = false;
+    int  linea_nzvc = -1;
     u32  linea_target = M68KEMU_RTE_ADDR;
     u32  linea_saved_at = 0;
     u32  linea_saved_val = 0;
@@ -170,6 +229,10 @@ public:
             return;
         u32 cur = m68k_read32(ctx, slot);
         if (cur == target)
+            return;
+        /* For an unclaimed word, only the empty slot and the startup RTE
+           need the fault stub. Let Moira fetch a program's own handler. */
+        if (target == M68KEMU_FAULT_STUB && cur && cur != M68KEMU_RTE_ADDR)
             return;
         linea_saved_at = slot;
         linea_saved_val = cur;
@@ -216,34 +279,56 @@ public:
         nested = true;
     }
 
+    void setThunkResult(u32 d0)
+    {
+        setD(0, d0);
+        if (ts && ts->ccr_valid)
+        {
+            linea_nzvc = ts->ccr_val & 0x0F;
+            ts->ccr_valid = FALSE;
+        }
+        else
+            linea_nzvc = (d0 == 0) ? 4 : ((d0 & 0x80000000u) ? 8 : 0); /* TST.L D0 */
+    }
+
     void inputThunk(const struct M68KFakeLibBase &lib, ULONG lvo)
     {
-        /* input.device cannot sleep in a guest thunk or borrow a program
-           task's native/DOS state. Signal is safe from this context. */
-        const bool is_signal = lib.m68k_addr == ctx->m68k_sysbase && lvo == 324;
-        if (is_signal)
+        const bool is_exec = lib.m68k_addr == ctx->m68k_sysbase;
+        const bool is_signal = is_exec && lvo == 324;
+        const struct M68KThunkEntry *found = input_thunk_entry(&lib, lvo, is_signal);
+        if (!is_exec && !strcmp(lib.name, "exec.library"))
+            found = nullptr;
+        if (found && is_signal)
         {
             struct Task *target = static_cast<struct Task *>(m68k_to_host_or_shadow(ctx, getA(1)));
-            /* the hand-written table first, as for the program's own calls */
-            const struct M68KThunkEntry *found = nullptr;
-            for (ULONG i = 0; !found && i < lib.num_thunks; i++)
-                if (lib.thunks[i].lvo == lvo && lib.thunks[i].thunk)
-                    found = &lib.thunks[i];
-            for (ULONG i = 0; !found && i < lib.num_gen_thunks; i++)
-                if (lib.gen_thunks[i].lvo == lvo && lib.gen_thunks[i].thunk)
-                    found = &lib.gen_thunks[i];
-            if (found && target && m68k_ts_find(ctx, target))
-            {
-                ULONG sp = getA(7);
-                ULONG ret = m68k_read32(ctx, sp);
-                setA(7, sp + 4);
-                setD(0, (ULONG)found->thunk(ctx, this));
-                setPC0(ret);
-                setPC(ret + 2);
-                return;
-            }
+            if (!target || !m68k_ts_find(ctx, target))
+                found = nullptr;
         }
-        failInput(is_signal ? "Signal could not be delivered" : "unsupported library call");
+        if (!found)
+        {
+            failInput((is_signal) ? "Signal could not be delivered" : "unsupported library call");
+            return;
+        }
+
+        if (is_exec && (lvo == 210 || lvo == 690) && !input_free_address(ctx, getA(1)))
+        {
+            failInput("FreeMem/FreeVec requires ordinary program memory");
+            return;
+        }
+
+        const bool is_putmsg = found->thunk == thunk_input_PutMsg;
+        ULONG sp = getA(7);
+        ULONG ret = m68k_read32(ctx, sp);
+        setA(7, sp + 4);
+        ULONG result = static_cast<ULONG>(found->thunk(ctx, this));
+        if (is_putmsg && !result)
+        {
+            failInput("PutMsg could not be delivered");
+            return;
+        }
+        setThunkResult(static_cast<u32>((is_putmsg) ? 0 : result));
+        setPC0(ret);
+        setPC(ret + 2);
     }
 
     /* ── The optional engine (m68kemu_engine.c) ─────────────────────── */
@@ -663,6 +748,43 @@ public:
         return true;
     }
 
+    /* One word division of the core. The pinned core is built with its
+       Musashi helpers, which set Z for a non-zero quotient, leave C as it
+       was on overflow, and return zero for the most negative dividend over
+       -1. Put the result right once the instruction has completed: C
+       clear, that one quotient an overflow with the register as it was,
+       and Z and N from the quotient unless it overflowed. An exception or
+       interrupt entered instead, the zero divide included, clears the mark
+       and everything stays the core's. A stopped or halted core runs
+       nothing and is left alone as well. */
+    void executeDivWord(u16 op)
+    {
+        const int dn = (op >> 9) & 7;
+
+        div_word.active = true;
+        div_word.dividend = getD(dn);
+        execute();
+        if (!div_word.active)
+            return;
+        div_word.active = false;
+        if (flags & (State::STOPPED | State::HALTED))
+            return;
+
+        reg.sr.c = false;
+        if ((op & 0x0100) && div_word.dividend == 0x80000000 && getD(dn) == 0)
+        {
+            setD(dn, div_word.dividend);
+            reg.sr.v = true;
+        }
+        if (!reg.sr.v)
+        {
+            const u16 quotient = (u16)getD(dn);
+
+            reg.sr.z = quotient == 0;
+            reg.sr.n = (quotient & 0x8000) != 0;
+        }
+    }
+
     /* One instruction of the core. The 68040 PFLUSH and PTEST are not given
        to it as they are: its handlers for them only throw. There is no MMU
        here, so the translation cache is empty and translation is off: in
@@ -675,6 +797,11 @@ public:
     {
         const u16 op = getIRD();
 
+        if ((op & 0xF0C0) == 0x80C0)
+        {
+            executeDivWord(op);
+            return;
+        }
         if (cpuModel == Model::M68LC040 && (op == 0x4E7A || op == 0x4E7B) && (getSR() & 0x2000))
         {
             const int index = mmuMovecIndex(getIRC());
@@ -1232,6 +1359,7 @@ public:
     void willInterrupt(u8 level) override
     {
         cancelMmuMovec();
+        div_word.active = false;
         ctx->last_exc = 24 + level;
         ctx->last_exc_pc = getPC0();
     }
@@ -1347,9 +1475,17 @@ public:
         }
     }
 
-    void didExecute(M68kException, u16) override
+    void didExecute(M68kException exc, u16) override
     {
         trap_frame_blocked = false;
+        /* Moira captured SR before willExecute(). Change only NZVC in the frame
+           RTE will pop, keeping the caller's X, trace bits and supervisor state. */
+        if (exc == M68kException::LINEA && linea_nzvc >= 0)
+        {
+            const u32 sp = getA(7);
+            if (trapRAM(sp, 2))
+                write16(sp, (m68k_read16(ctx, sp) & 0xFFF0) | linea_nzvc);
+        }
     }
 
     /* Enter in supervisor mode with the vector longword above the CPU frame. */
@@ -1506,16 +1642,16 @@ public:
     /*
      * willExecute is called BEFORE Moira processes the LINEA exception.
      * After we return, Moira will:
-     *   1. Push SR and (reg.pc - 2) onto the m68k stack
-     *   2. Jump to the LINEA exception vector (vector 10, address 0x28)
+     *   1. Stack a format 0 frame with PC0 on the LC040
+     *   2. Jump through vector 10 at offset 0x28 from the masked VBR
      *
-     * The m68k code got here via JSR -offset(A6), which already pushed
+     * For a library call the code got here via JSR -offset(A6), which already pushed
      * the return address onto the stack. So the stack currently has:
      *   [SP] = return address from JSR
      *
      * Strategy:
      *   - Pop the JSR return address from the stack
-     *   - Run the thunk, set D0
+     *   - Run the thunk, set D0 and save NZVC for didExecute()
      *   - Set reg.pc0 = return_addr so Moira pushes return_addr
      *     in the 68020 exception frame (68000 uses reg.pc-2 instead,
      *     so we also set reg.pc = return_addr + 2 for compatibility)
@@ -1525,6 +1661,7 @@ public:
     void willExecute(M68kException exc, u16 vector) override
     {
         cancelMmuMovec();
+        div_word.active = false;
         /* Moira's LC040 uses format 2 for these traps and format 0 otherwise. */
         const u32 format = (exc == M68kException::DIVIDE_BY_ZERO ||
                             exc == M68kException::CHK || exc == M68kException::TRAPV) ? 2 : 0;
@@ -1646,12 +1783,13 @@ public:
         }
 
         linea_target = M68KEMU_RTE_ADDR;
+        linea_nzvc = -1;
         handleLineA();
         borrowLineAVector(linea_target);
     }
 
-    /* Dispatch a Line-A exception; dispatchSupervisor() sets linea_target to
-       SV_TRAMP_ADDR, all other paths keep M68KEMU_RTE_ADDR. */
+    /* Library calls use the RTE or the Supervisor trampoline. Only an
+       unclaimed instruction needs the fault stub as a fallback. */
     void handleLineA()
     {
         u32 pc = getPC0();
@@ -1734,12 +1872,6 @@ public:
                             ret = (ret >= (IPTR)ctx->mem && ret < (IPTR)ctx->mem + ctx->mem_size)
                                 ? ret - (IPTR)ctx->mem          /* into the program's memory: its address */
                                 : m68k_bptr_out(ctx, (BPTR)ret);
-                        setD(0, (u32)ret);
-                        if (ts->ccr_valid)
-                        {
-                            setCCR((getCCR() & 0x10) | ts->ccr_val);
-                            ts->ccr_valid = FALSE;
-                        }
                         if (ts->tail_pc)
                         {
                             /* run 68k code (a library's init) as if the caller had
@@ -1753,6 +1885,8 @@ public:
                             ret_addr = ts->tail_pc;
                             ts->tail_pc = 0;
                         }
+                        else
+                            setThunkResult(static_cast<u32>(ret));
 
                         /*
                          * Set PC so Moira pushes ret_addr in the exception frame.
@@ -1806,7 +1940,7 @@ public:
                             ret = (ret >= (IPTR)ctx->mem && ret < (IPTR)ctx->mem + ctx->mem_size)
                                 ? ret - (IPTR)ctx->mem          /* into the program's memory: its address */
                                 : m68k_bptr_out(ctx, (BPTR)ret);
-                        setD(0, (u32)ret);
+                        setThunkResult(static_cast<u32>(ret));
                         setPC0(ret_addr);
                         setPC(ret_addr + 2);
                         return;
@@ -1819,6 +1953,7 @@ public:
                     u32 ret_addr = m68k_read32(ctx, sp);
                     setA(7, sp + 4);
                     setD(0, 0);
+                    linea_nzvc = 4;     /* Z, as TST.L D0 */
                     setPC0(ret_addr);
                     setPC(ret_addr + 2);
                     m68k_log(ctx, "%s: %s function -%lu is not supported yet",
@@ -1828,10 +1963,16 @@ public:
             }
         }
 
-        /* Not in any library — unknown A-line. Let Moira handle it normally.
-         * Point LINEA vector to RTE so it just returns. */
         if (!ts)
+        {
             failInput("unrecognized A-line instruction");
+            return;
+        }
+
+        /* Leave PC0 at the opcode for the exception frame and the fault report. */
+        ctx->last_exc = static_cast<ULONG>(M68kException::LINEA);
+        ctx->last_exc_pc = pc;
+        linea_target = M68KEMU_FAULT_STUB;
     }
 
     void cpuDidHalt() override
@@ -2347,6 +2488,11 @@ LONG M68KEmu_Execute(struct M68KEmuContext *ctx)
             m68k_engine_note(ctx, "%s runs on the interpreter (M68KEMU_CPU is %s%s%s)", name, mode,
                 ctx->eng_why ? ": " : "", ctx->eng_why ? ctx->eng_why : "");
     }
+
+    /* Only now is the root CPU's auto fallback settled. All tasks share this word. */
+    if (ctx->m68k_sysbase)
+        m68k_write16(ctx, ctx->m68k_sysbase + M68K_EXECBASE_ATTNFLAGS,
+                     (cpu.engFPU()) ? M68K_ATTNFLAGS_040FPU : M68K_ATTNFLAGS_LC040);
 
     if (ctx->running)
     {

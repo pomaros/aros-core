@@ -52,6 +52,10 @@ struct __fd_namespace *__fd_namespace_current(void)
     return __fd_space(__cwd_runtime_base());
 }
 
+#include <sys/stat.h>
+
+ULONG prot_u2a(mode_t protect);
+
 static int __fdlib_available(struct PosixCIntBase *PosixCBase)
 {
     struct __fd_namespace *space = __fd_space(PosixCBase);
@@ -106,6 +110,23 @@ void __fdesc_unlock(void)
    record that they are taken. */
 static fdesc __fd_reserved;
 #define FD_RESERVED (&__fd_reserved)
+/* The same for a number another subsystem holds in fd.library: the slot
+   holds no reference there, and its descriptor will be local to this table
+   (fdesc.fdlocal). */
+static fdesc __fd_reserved_local;
+#define FD_RESERVED_LOCAL (&__fd_reserved_local)
+
+static inline BOOL __fd_slot_is_reserved(const fdesc *desc)
+{
+    return desc == FD_RESERVED || desc == FD_RESERVED_LOCAL;
+}
+
+/* Does the slot hold no fd.library reference of its own? */
+static inline BOOL __fd_slot_is_local(const fdesc *desc)
+{
+    return desc == FD_RESERVED_LOCAL
+        || (desc && desc != FD_RESERVED && desc->fdlocal);
+}
 
 /* TODO: Add locking to make filedesc usage thread safe
    Using vfork()+exec*() filedescriptors may be shared between different
@@ -135,7 +156,7 @@ fdesc *__getfdesc(register int fd)
                 FD_ARRAY(PosixCBase)[fd] : NULL;
     FD_UNLOCK(PosixCBase);
 
-    if (local == FD_RESERVED)
+    if (__fd_slot_is_reserved(local))
         local = NULL;
 
     /* Standard streams (0..2) are always process-local. */
@@ -149,7 +170,9 @@ fdesc *__getfdesc(register int fd)
        the owner's hooks instead of acting on a wrong file. */
     if (fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = __fd_space(PosixCBase)->registry;
-        if (FD_GetOwner(fd) != FD_OWNER_POSIXC)
+        /* A descriptor that was put on a number another subsystem holds
+           (see __getfdslot()) is this table's meaning of the number. */
+        if (!(local && local->fdlocal) && FD_GetOwner(fd) != FD_OWNER_POSIXC)
             return NULL;
     }
 
@@ -244,7 +267,7 @@ static void end_open(BPTR handle)
 
 void __releasefcb(fcb *file)
 {
-    if (__atomic_sub_fetch(&file->opencount, 1, __ATOMIC_ACQ_REL))
+    if (__fcb_release(file))
         return;
     /* No descriptor or retained operation can use this block now. Record-lock
        metadata and the native handle each have one final disposal point. */
@@ -270,10 +293,28 @@ void __releasefcb(fcb *file)
         }
         else
         {
+            char *datename = NULL;
+
+            /* The date that utimes() set while the file was open */
+            if (file->closedate != NULL
+                && (datename = AllocVec(1024, MEMF_ANY)) != NULL
+                && !NameFromFH(file->handle, datename, 1024))
+            {
+                FreeVec(datename);
+                datename = NULL;
+            }
+
             ReleaseSemaphore(&file->io_lock);
             Close(file->handle);
+
+            if (datename != NULL)
+            {
+                SetFileDate(datename, file->closedate);
+                FreeVec(datename);
+            }
         }
     }
+    FreeVec(file->closedate);
     FreeVec(file);
 }
 
@@ -316,7 +357,16 @@ void __setfdesc(register int fd, fdesc *desc)
 
     /* Publish the slot pointer under the table guard so a concurrent grow
        (which reallocates the array) cannot write into a stale array. */
+    fdesc *old;
+
     FD_LOCK(PosixCBase);
+    old = FD_ARRAY(PosixCBase)[fd];
+    /* A slot on a number another subsystem holds took no reference (see
+       __getfdslot()): its descriptor is local to this table. Marked before
+       the descriptor can be found, or a lookup in between would take the
+       number for the other subsystem's. */
+    if (desc && old == FD_RESERVED_LOCAL)
+        desc->fdlocal = 1;
     FD_ARRAY(PosixCBase)[fd] = desc;
     FD_UNLOCK(PosixCBase);
 
@@ -328,8 +378,9 @@ void __setfdesc(register int fd, fdesc *desc)
         struct Library *FDBase = __fd_space(PosixCBase)->registry;
         /* Publishing needs nothing: the slot's reference was taken by
            __getfdslot(). The registry data stays NULL, as a number may be
-           shared with other tables (FD_Retain()). Clearing releases it. */
-        if (!desc)
+           shared with other tables (FD_Retain()). Clearing releases it,
+           unless the slot was local and held none. */
+        if (!desc && !__fd_slot_is_local(old))
             FD_Free(fd, FD_OWNER_POSIXC);
     }
 }
@@ -358,6 +409,7 @@ static int __getfdslot_from(int wanted_fd, int startfd, BOOL held)
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
     const BOOL first_free = wanted_fd == __FD_FIRSTFREE;
+    BOOL local = FALSE;
     LONG error;
 
     /* Hold the table guard across the grow/close below: the realloc+free
@@ -407,7 +459,7 @@ select_slot:
         __set_errno(PosixCBase, EINVAL);
         return -1;
     }
-    else if (FD_ARRAY(PosixCBase)[wanted_fd] == FD_RESERVED)
+    else if (__fd_slot_is_reserved(FD_ARRAY(PosixCBase)[wanted_fd]))
     {
         /* Another Task is opening this number */
         FD_UNLOCK(PosixCBase);
@@ -434,33 +486,53 @@ select_slot:
        numbers in the system-wide fd.library table (see __setfdesc()). */
     if (!held && wanted_fd > STDERR_FILENO && __fdlib_available(PosixCBase)) {
         struct Library *FDBase = __fd_space(PosixCBase)->registry;
-        /* The slot takes one reference of its own. A number another posixc
-           table holds (the parent's, inherited by a vfork() or posix_spawn()
-           child in __copy_fdarray(), or named by dup2()) is shared: this
-           table retains it, so that its close() releases only its own
-           reference and never the other table's. A free number is
-           reserved. */
-        int tries = 2;
+        /* The slot takes one reference of its own. A vfork() or
+           posix_spawn() child inherits the parent's descriptor table
+           (__copy_fdarray), and dup2() may name a number another table still
+           holds: such a number is already reserved system-wide as
+           FD_OWNER_POSIXC, and reserving it again fails.  This table takes a
+           reference of its own on the reservation instead, which its close()
+           gives back: the number stays reserved for the other table until
+           that one closes it too. */
+        for (;;) {
+            fd_owner_t owner;
 
-        if (first_free) {
-            /* The guard protects our table only. A socket, an event or
-               another POSIX table can win the number after FD_Check().
-               A fresh open must never retain that winner's reservation.
-               No local descriptor has been published or closed here. */
             error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-            if (error == EBUSY) {
+            if (error != EBUSY)
+                break;
+
+            if (first_free) {
+                /* The guard protects our table only. A socket, an event or
+                   another POSIX table can win the number after FD_Check().
+                   A fresh open must never share that winner's number.
+                   No local descriptor has been published or closed here. */
                 startfd = wanted_fd + 1;
                 goto select_slot;
             }
-        } else {
-            do {
-                /* The other table may let the number go in between:
-                   try once more the other way for an explicit number. */
-                if (FD_GetOwner(wanted_fd) == FD_OWNER_POSIXC)
-                    error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
-                else
-                    error = FD_Reserve(wanted_fd, FD_OWNER_POSIXC, NULL);
-            } while (error && --tries);
+
+            /* The number can be released, or change owner, between any two
+               of these calls: each answer is acted on by itself. */
+            owner = FD_GetOwner(wanted_fd);
+            if (owner == FD_OWNER_NONE)
+                continue;   /* released in between: reserve it */
+
+            if (owner != FD_OWNER_POSIXC) {
+                /* fd.library numbers are system-wide. A number held there
+                   by another subsystem is as a rule a socket of another
+                   process, which must not stop this process from using the
+                   number: dup2() and the shell's "exec 5>file" name their
+                   target. The descriptor then lives in this table only
+                   (fdesc.fdlocal, set in __setfdesc()), and the slot holds
+                   no reference. */
+                error = 0;
+                local = TRUE;
+                break;
+            }
+
+            error = FD_Retain(wanted_fd, FD_OWNER_POSIXC);
+            if (error != EBADF)
+                break;
+            /* the other table released the number in between: reserve it */
         }
         if (error) {
             FD_UNLOCK(PosixCBase);
@@ -469,7 +541,7 @@ select_slot:
         }
     }
 
-    FD_ARRAY(PosixCBase)[wanted_fd] = FD_RESERVED;
+    FD_ARRAY(PosixCBase)[wanted_fd] = local ? FD_RESERVED_LOCAL : FD_RESERVED;
 
     FD_UNLOCK(PosixCBase);
     return wanted_fd;
@@ -759,7 +831,17 @@ int __open(int wanted_fd, const char *pathname, int flags, int mode)
         if (flags & O_CREAT)
         {
             BPTR tmp = Open((char *)pathname, MODE_NEWFILE);
-            if (tmp != BNULL) Close(tmp);
+            if (tmp != BNULL)
+            {
+                Close(tmp);
+                /* The new file gets the permissions asked for, less the
+                   umask - not the execute bit a new AmigaDOS file has. A
+                   mode without owner write is left alone: the file is
+                   opened for writing right below. */
+                if ((mode & ~PosixCBase->umask) & S_IWUSR)
+                    SetProtection((char *)pathname,
+                                  prot_u2a(mode & ~PosixCBase->umask & 07777));
+            }
             /* File is closed as O_CREAT does not define access
              * mode. This is handled by R/W modes.
              */
@@ -854,9 +936,10 @@ static void dispose_descriptor(fdesc *desc, struct Library *FDBase, int fd)
        dispatch remains independently leased by __fdhook. */
     /* The slot holds one reference (__getfdslot()); release exactly it.
        Another table sharing the number keeps its own. */
-    if (fd > STDERR_FILENO && FDBase && FD_GetOwner(fd) == FD_OWNER_POSIXC)
+    if (fd > STDERR_FILENO && FDBase && !__fd_slot_is_local(desc)
+        && FD_GetOwner(fd) == FD_OWNER_POSIXC)
         FD_Free(fd, FD_OWNER_POSIXC);
-    if (desc != FD_RESERVED)
+    if (!__fd_slot_is_reserved(desc))
     {
         if (desc->fcb) __releasefcb(desc->fcb);
         __free_fdesc(desc);
@@ -1010,7 +1093,7 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
     
     for(i = fd_slots - 1; i >= 0; i--)
     {
-        if(__src_fd_array[i] && __src_fd_array[i] != FD_RESERVED)
+        if(__src_fd_array[i] && !__fd_slot_is_reserved(__src_fd_array[i]))
         {
             fdesc *copy;
 
@@ -1030,6 +1113,9 @@ static int __copy_fdarray(fdesc **__src_fd_array, int fd_slots)
                 __set_errno(PosixCBase, EOVERFLOW);
                 return 0;
             }
+            /* Local or not is this table's own answer (__getfdslot()
+               above), whatever the number is in the parent's. */
+            copy->fdlocal = FD_ARRAY(PosixCBase)[i] == FD_RESERVED_LOCAL;
             FD_ARRAY(PosixCBase)[i] = copy;
             FD_ARRAY(PosixCBase)[i]->fdflags = __src_fd_array[i]->fdflags;
             FD_ARRAY(PosixCBase)[i]->fcb = __src_fd_array[i]->fcb;
@@ -1099,7 +1185,7 @@ int __init_fd(struct PosixCIntBase *PosixCBase)
             /* RunCommand may inject parameters into inherited Input(). A
                failed copy or a closed stdin must not be dereferenced. */
             fdesc *input = FD_ARRAY(PosixCBase)[STDIN_FILENO];
-            if (input && input != FD_RESERVED)
+            if (input && !__fd_slot_is_reserved(input))
             {
                 __fcb_lock(input->fcb);
                 input->fcb->privflags |= _FCB_FLUSHONREAD;

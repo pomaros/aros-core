@@ -157,13 +157,19 @@
 #define M68K_WIN_HEIGHT             10
 #define M68K_WIN_MOUSEY             12
 #define M68K_WIN_MOUSEX             14
+#define M68K_WIN_MINWIDTH           16
+#define M68K_WIN_MINHEIGHT          18
+#define M68K_WIN_MAXWIDTH           20
+#define M68K_WIN_MAXHEIGHT          22
 #define M68K_SCR_MOUSEY             16
 #define M68K_SCR_MOUSEX             18
 #define M68K_IB_ACTIVEWINDOW        52
 #define M68K_IB_MOUSEY              68
 #define M68K_IB_MOUSEX              70
 #define M68K_WIN_FLAGS              24
+#define M68K_WIN_MENUSTRIP          28
 #define M68K_WIN_TITLE              32
+#define M68K_WIN_REQCOUNT           44
 #define M68K_WIN_FIRSTGADGET        62
 #define M68K_WIN_WSCREEN            46
 #define M68K_WIN_RPORT              50
@@ -173,9 +179,18 @@
 #define M68K_WIN_BORDERTOP          55
 #define M68K_WIN_BORDERRIGHT        56
 #define M68K_WIN_BORDERBOTTOM       57
+#define M68K_WIN_PTRHEIGHT          78
+#define M68K_WIN_PTRWIDTH           79
+#define M68K_WIN_XOFFSET            80
+#define M68K_WIN_YOFFSET            81
+#define M68K_WIN_DETAILPEN          98
+#define M68K_WIN_BLOCKPEN           99
+#define M68K_WIN_GZZMOUSEX          108
+#define M68K_WIN_GZZMOUSEY          110
 #define M68K_WIN_GZZWIDTH           112
 #define M68K_WIN_GZZHEIGHT          114
 #define M68K_WIN_WLAYER             124
+#define M68K_WIN_MOREFLAGS          132
 /* AmigaOS 3 hires window borders, what 68k programs size their windows by */
 #define M68K_CLASSIC_WBORTOP        2
 #define M68K_CLASSIC_WBORLEFT       4
@@ -304,7 +319,7 @@
 
 #define CUSTOM_BASE                 0x00DFF000
 #define CUSTOM_MASK                 0xFFFFF000u
-#define POTGOR_DEFAULT              0xFF00
+#define POTGOR_DEFAULT              0x5500
 
 /* ── Heap constants ──────────────────────────────────────────────── */
 
@@ -342,9 +357,10 @@
 
 #define M68K_VEC_LINEA              0x28  /* vector 10 * 4 */
 
-/* ── AttnFlags value for 68040+FPU ───────────────────────────────── */
+/* AttnFlags in the 68k ExecBase */
 
-#define M68K_ATTNFLAGS_040FPU      0x000F   /* AFF_68010-68040, no FPU: Moira executes no FPU instructions */
+#define M68K_ATTNFLAGS_LC040       0x000F   /* AFF_68010 through AFF_68040 */
+#define M68K_ATTNFLAGS_040FPU      0x007F   /* also AFF_68881, AFF_68882 and AFF_FPU40 */
 
 #endif /* M68KEMU_OFFSETS_H */
 

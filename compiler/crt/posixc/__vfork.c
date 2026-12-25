@@ -162,7 +162,7 @@ LONG launcher()
         /* Lie */
         udata->child_errno = ENOMEM;
         SETCHILDSTATE(CHILD_STATE_SETUP_FAILED);
-        Signal(udata->parent, 1UL << udata->parent_signal);
+        Signal(udata->parent, 1 << udata->parent_signal);
         return -1;
     }
 
@@ -195,7 +195,7 @@ LONG launcher()
         FreeSignal(child_signal);
         udata->child_errno = ENOMEM;
         SETCHILDSTATE(CHILD_STATE_SETUP_FAILED);
-        Signal(udata->parent, 1UL << udata->parent_signal);
+        Signal(udata->parent, 1 << udata->parent_signal);
         return -1;
     }
     D(bug("launcher: Opened PosixCBase: %x, StdCBase: %x\n",
@@ -217,7 +217,7 @@ LONG launcher()
         FreeSignal(child_signal);
         udata->child_errno = ENOMEM;
         SETCHILDSTATE(CHILD_STATE_SETUP_FAILED);
-        Signal(udata->parent, 1UL << udata->parent_signal);
+        Signal(udata->parent, 1 << udata->parent_signal);
         return -1;
     }
     __cwd_runtime_conversion_set(udata->child_unix_paths);
@@ -228,11 +228,11 @@ LONG launcher()
         /* Setup complete, signal parent */
         D(bug("launcher: Signaling parent that we finished setup\n"));
         SETCHILDSTATE(CHILD_STATE_SETUP_FINISHED);
-        Signal(udata->parent, 1UL << udata->parent_signal);
+        Signal(udata->parent, 1 << udata->parent_signal);
 
 child_wait_command:
         D(bug("launcher: Child waiting for exec or exit\n"));
-        Wait(1UL << udata->child_signal);
+        Wait(1 << udata->child_signal);
         ASSERTPARENTSTATE(PARENT_STATE_EXEC_CALLED | PARENT_STATE_EXIT_CALLED);
         PRINTSTATE;
 
@@ -261,11 +261,11 @@ child_wait_command:
             D(bug("launcher: informing parent that we have run __exec_prepare\n"));
             /* Inform parent that we have run __exec_prepare */
             SETCHILDSTATE(CHILD_STATE_EXEC_PREPARE_FINISHED);
-            Signal(udata->parent, 1UL << udata->parent_signal);
+            Signal(udata->parent, 1 << udata->parent_signal);
 
             /* Wait 'till __exec_do() is called on parent process */
             D(bug("launcher: Waiting parent to get the result\n"));
-            Wait(1UL << udata->child_signal);
+            Wait(1 << udata->child_signal);
             ASSERTPARENTSTATE(PARENT_STATE_EXEC_DO_FINISHED);
             PRINTSTATE;
 
@@ -274,19 +274,19 @@ child_wait_command:
                    failure acknowledgement before the caller may retry: two
                    commands on one signal bit must never coalesce. */
                 SETCHILDSTATE(CHILD_STATE_EXEC_FAILED_READY);
-                Signal(udata->parent, 1UL << udata->parent_signal);
+                Signal(udata->parent, 1 << udata->parent_signal);
                 goto child_wait_command;
             }
 
             D(bug("launcher: informing parent that we won't use udata anymore\n"));
             /* Inform parent that we won't use udata anymore */
             SETCHILDSTATE(CHILD_STATE_UDATA_NOT_USED);
-            Signal(udata->parent, 1UL << udata->parent_signal);
+            Signal(udata->parent, 1 << udata->parent_signal);
 
             D(bug("launcher: waiting for parent to be after _exit()\n"));
             /* UDATA_NOT_USED transfers ownership back to the parent: from
                this point on, only child-local state may be accessed. */
-            Wait(1UL << child_signal);
+            Wait(1 << child_signal);
 
             if (exec_id)
             {
@@ -312,10 +312,13 @@ D(bug("launcher: executing command\n"));
             D(bug("launcher: informing parent that we won't use udata anymore\n"));
             /* Inform parent that we won't use udata anymore */
             SETCHILDSTATE(CHILD_STATE_UDATA_NOT_USED);
-            Signal(udata->parent, 1UL << udata->parent_signal);
-            /* Even an _exit without exec must keep the borrowed StdC and
-               path buffer alive until the proxy has restored its own base. */
-            Wait(1UL << child_signal);
+            Signal(udata->parent, 1 << udata->parent_signal);
+
+            /* The parent keeps running on this process's library bases
+               until it has stopped pretending to be the child; they must
+               stay open until then. udata may be freed from here on. */
+            D(bug("launcher: waiting for parent to be after _exit()\n"));
+            Wait(1 << child_signal);
         }
     }
     else
@@ -444,13 +447,13 @@ pid_t __vfork(jmp_buf env)
 
             D(bug("__vfork: ParentPretendingChild: Signaling child %p, signal %d\n", udata->child, udata->child_signal));
             SETPARENTSTATE(PARENT_STATE_EXIT_CALLED);
-            Signal(udata->child, 1UL << udata->child_signal);
+            Signal(udata->child, 1 << udata->child_signal);
         }
 
         D(bug("__vfork: ParentPretendingChild: Waiting for child to finish using udata, me=%p, signal %d\n", FindTask(NULL),
                 udata->parent_signal));
         /* Wait for child to finish using udata */
-        Wait(1UL << udata->parent_signal);
+        Wait(1 << udata->parent_signal);
         ASSERTCHILDSTATE(CHILD_STATE_UDATA_NOT_USED);
         PRINTSTATE;
 
@@ -480,7 +483,6 @@ static __attribute__((noinline)) void __vfork_exit_controlled_stack(struct vfork
 {
     jmp_buf dummy;
     jmp_buf env;
-    pid_t child_pid = udata->child_pid;
 
     D(bug("__vfork: ParentPretendingChild: freeing parent signal\n"));
     FreeSignal(udata->parent_signal);
@@ -494,9 +496,14 @@ static __attribute__((noinline)) void __vfork_exit_controlled_stack(struct vfork
     */
     parent_leavepretendchild(udata);
 
-    /* Both launcher paths wait for this final acknowledgement. */
+    /* The child may end as soon as it is signalled below */
+    pid_t child_id = GetETaskID(udata->child);
+
+    /* The child waits for this before it closes its library bases, whether
+       or not it was executed. */
+    D(bug("__vfork: Inform child that we are after _exit()\n"));
     SETPARENTSTATE(PARENT_STATE_STOPPED_PRETENDING);
-    Signal(udata->child, 1UL << udata->child_signal);
+    Signal(udata->child, 1 << udata->child_signal);
     __fd_namespace_drop(udata->child_namespace);
     __cwd_context_release(udata->child_context);
 
@@ -513,7 +520,7 @@ static __attribute__((noinline)) void __vfork_exit_controlled_stack(struct vfork
 
     D(bug("__vfork: Parent jumping to jmp_buf %p\n", env));
     D(bug("__vfork: ip: %p, stack: %p\n", env->retaddr, env->regs[SP]));
-    vfork_longjmp(env, child_pid);
+    vfork_longjmp(env, child_id);
 }
 
 static void parent_createchild(struct vfork_data *udata)
@@ -614,7 +621,7 @@ static void parent_createchild(struct vfork_data *udata)
     D(bug("__vfork: Parent: Child created %p, waiting to finish setup\n", udata->child));
 
     /* Wait for child to finish setup */
-    Wait(1UL << udata->parent_signal);
+    Wait(1 << udata->parent_signal);
     ASSERTCHILDSTATE(CHILD_STATE_SETUP_FAILED | CHILD_STATE_SETUP_FINISHED);
     PRINTSTATE;
 
@@ -637,10 +644,10 @@ static void parent_createchild(struct vfork_data *udata)
         /* Refuse before changing StdC/exitjmp or running any user child code.
            Let the actual launcher finish its normal exit handshake. */
         SETPARENTSTATE(PARENT_STATE_EXIT_CALLED);
-        Signal(udata->child, 1UL << udata->child_signal);
-        Wait(1UL << udata->parent_signal);
+        Signal(udata->child, 1 << udata->child_signal);
+        Wait(1 << udata->parent_signal);
         SETPARENTSTATE(PARENT_STATE_STOPPED_PRETENDING);
-        Signal(udata->child, 1UL << udata->child_signal);
+        Signal(udata->child, 1 << udata->child_signal);
         /* The final acknowledgement permits teardown; join the exact child
            before discarding the failed operation's death notification. */
         ChildWait(udata->child_pid);

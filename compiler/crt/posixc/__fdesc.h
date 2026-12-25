@@ -51,6 +51,10 @@ typedef struct _fcb
        zero-filled when data is written there; reads at the position see
        EOF. Maintained by the __dos64 helpers under io_lock. */
     QUAD seekpastend;
+    /* Date to give the file when it is closed, NULL when none: utimes() on
+       a file that is open for writing here. DOS stamps a written file when
+       it is closed, which would replace the date that was set. */
+    struct DateStamp *closedate;
     /* pidfd_open(): the child this descriptor watches (_FCB_PIDFD) */
     struct __fcb_pidfd *pidfd;
 
@@ -70,23 +74,41 @@ typedef struct _fcb
 static inline void __fcb_lock(fcb *f)   { if (f) ObtainSemaphore(&f->io_lock); }
 static inline void __fcb_unlock(fcb *f) { if (f) ReleaseSemaphore(&f->io_lock); }
 
-/* The caller must already own a reference or hold the descriptor-table guard
-   protecting one. Never revive a retired block or wrap its reference count. */
-static inline BOOL __fcb_retain(fcb *file)
+/* Count the descriptors on an fcb, and the operations in progress on it
+   (__fcb_hold()). io_lock is not taken for this: a Task that waits in a
+   read holds it for as long as the read takes, and a descriptor must be
+   dup'd, inherited or closed meanwhile (a child started while a thread of
+   the program reads a pipe inherits that pipe). Both return the new count.
+   The count changes in one atomic step: the Tasks of a program run on
+   several CPUs, which Forbid() does not keep apart.
+   The caller of __fcb_retain() must already own a reference or hold the
+   descriptor-table guard protecting one. A retired block is never revived
+   and the count never wraps: 0 is returned then, and nothing is counted. */
+static inline unsigned int __fcb_retain(fcb *f)
 {
-    unsigned int count = __atomic_load_n(&file->opencount, __ATOMIC_RELAXED);
+    unsigned int count = __atomic_load_n(&f->opencount, __ATOMIC_RELAXED);
+
     do
     {
         if (!count || count == (unsigned int)-1)
-            return FALSE;
-    } while (!__atomic_compare_exchange_n(&file->opencount, &count, count + 1,
+            return 0;
+    } while (!__atomic_compare_exchange_n(&f->opencount, &count, count + 1,
                 FALSE, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
-    return TRUE;
+
+    return count + 1;
+}
+
+/* The caller that gets 0 disposes of the block: see __releasefcb(), which
+   is what the rest of the library calls. */
+static inline unsigned int __fcb_release(fcb *f)
+{
+    return __atomic_sub_fetch(&f->opencount, 1, __ATOMIC_ACQ_REL);
 }
 
 /* Retain under the table guard; error is zero for an absent/foreign fd, or
    EOVERFLOW when a local file cannot admit another operation. */
 fcb *__holdfcb(int fd, int *error);
+/* Give a reference back; the last one closes the handle and frees the block */
 void __releasefcb(fcb *file);
 /* The same for an operation of the calling task, which records the
    reference in its instance until __fcb_put() (see fcb_holds). */
@@ -127,6 +149,10 @@ typedef struct _fdesc
 {
     fcb  *fcb;
     int  fdflags;
+    int  fdlocal;     /* the number is not reserved in fd.library for this
+                         descriptor: another subsystem holds it there (a
+                         socket of another process), and this descriptor
+                         stands for the number in this table only. */
 } fdesc;
 
 struct PosixCIntBase;

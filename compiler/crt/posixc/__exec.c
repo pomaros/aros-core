@@ -891,7 +891,9 @@ streams:
         }
     }
 
-    if (envp && envp != environ)
+    /* Also when envp is the program's own environ: a program may have
+       changed that array itself, without setenv() or putenv(). */
+    if (envp)
     {
         struct MinList tempenv;
         struct LocalVar *lv, *lv2;

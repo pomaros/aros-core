@@ -40,7 +40,7 @@ nsec = re.search(r'sb->st_mtim\.tv_nsec\s*=\s*(.*?);', stat_text, flags=re.S).gr
     '#define STAT_NSEC_EXPRESSION (' + ' '.join(nsec.split()) + ')\n')
 (output / 'fixture.c').write_text((HERE / 'times-host.c').read_text())
 command = ['clang', '-std=c11', '-g', '-O1', '-Wall', '-Wextra', '-Werror',
-           '-Wno-unused-parameter', '-Wno-unused-function',
+           '-Wno-unused-parameter', '-Wno-pointer-sign', '-Wno-unused-function',
            '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
            str(output / 'fixture.c'), '-o', str(output / 'fixture')]
 env = dict(os.environ, ASAN_OPTIONS=('detect_leaks=0:abort_on_error=1' if sys.platform == 'darwin'

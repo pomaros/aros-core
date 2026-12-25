@@ -10,6 +10,7 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libraries/fd.h>
 #include "__fdesc.h"
 #include "__reclock.h"
@@ -82,7 +83,23 @@
        whose last reference is dropped by one of them is released by the
        final disposal in __releasefcb(). */
     if (__atomic_load_n(&cblock->opencount, __ATOMIC_ACQUIRE) == 1)
+    {
         __flock_release(cblock);
+        /* The handle belongs to someone else and stays open: what was
+           written through it must not stay behind in its buffer, to
+           come out after what its owner writes next. Never waited for:
+           a Task inside the handle keeps io_lock. */
+        if (cblock->handle != BNULL
+            && (cblock->privflags & _FCB_DONTCLOSE_FH)
+            && (cblock->flags & (O_WRONLY | O_RDWR))
+            && AttemptSemaphore(&cblock->io_lock))
+        {
+            Flush(cblock->handle);
+            ReleaseSemaphore(&cblock->io_lock);
+        }
+    }
+    /* The last reference closes the handle, and gives the file the date
+       that utimes() set while it was open (__releasefcb()). */
     __releasefcb(cblock);
 
     return 0;

@@ -1248,18 +1248,34 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
   coming back starts autoip again (`ss_autoip.wanted`). With two interfaces on `IP=AUTO` each gets
   its address, probed, but the routing table holds 169.254/16 once: link-local peers are reached by
   the interface that has the route (RFC 3927 section 3.2), as IPv6's `fe80::/64` before scopes.
+- **Two interfaces on one network** (a cable and a wireless link to the same LAN, or two links on
+  169.254/16) share one connected route (`netinet/in.c`). The first address on the prefix installs
+  it; an address of another interface on the same prefix and mask is configured without a route of
+  its own, and adding it succeeds rather than failing with `EEXIST` (`in_prefixowner()`). When the
+  address that holds the route is removed (`SIOCDIFADDR`: the lease ends, the link goes, or by hand)
+  or moves to another prefix or mask, the route passes to another ready address on the prefix of an
+  interface that is up (`in_adoptprefix()`, as FreeBSD's `in_scrubprefix()`); an address still
+  being probed (see conflict detection above) takes it once its probes end
+  (`in_prefix_address_ready()`). Setting an address again on the same prefix, as `dhclient` does on
+  each renewal, leaves the route where it is, so it does not move between the interfaces. Once moved,
+  the route stays: the first interface getting its address back does not take it back, as there are
+  no route metrics to prefer one interface over the other.
 - **Tunnel pseudo-interface.** `if_stf.c` provides a deviceless 6in4 (SIT) interface that
   encapsulates IPv6 in IPv4 (protocol 41) over the existing IPv4 stack — no SANA-II device is bound.
   See §6.5.
 - **Interface bring-up is resilient.** An interface whose SANA-II device fails to open no longer
   brings the whole stack down: with the `DEFER` keyword the open is retried in the background;
-  otherwise a requester offers retry / skip / shutdown. On a wireless link the stack requests
-  `S2EVENT_DISCONNECT` and, when the link drops, tears down the addresses and routes that belonged to
-  the old network; `sana_unrun` aborts the parked `S2_ONEVENT` before waiting on it, so another
-  opener keeping the device online can no longer hang shutdown. When the driver has no more events
-  for it - it does not do `S2_ONEVENT`, or the link went offline - `sana_connect` frees the request
-  there and then: `sana_poll()` has taken it off the port, and a later `WaitIO()` on it would
-  `Remove()` it from the port again, through stale links.
+  otherwise a requester offers retry / skip / shutdown. Once an interface is online
+  (`sana_restore()`) the stack requests `S2EVENT_CONNECT`, `S2EVENT_DISCONNECT` and
+  `S2EVENT_OFFLINE` and, when the link drops, tears down the addresses and routes that belonged to
+  the old network. It asks only then because a driver answers `S2EVENT_OFFLINE` at once while the
+  unit is offline (SANA-II `S2_ONEVENT`). `sana_unrun` aborts the parked `S2_ONEVENT` before waiting
+  on it, so another opener keeping the device online can no longer hang shutdown. When the driver
+  has no more events for it - it does not do `S2_ONEVENT`, or the link went offline - `sana_connect`
+  frees the request there and then: `sana_poll()` has taken it off the port, and a later `WaitIO()`
+  on it would `Remove()` it from the port again, through stale links. The request is made again
+  when the interface is next online; one the driver answered "offline" just before, still waiting
+  on the port when the interface is put down and up again, is taken back and sent again.
 - **DHCP across several interfaces.** The DHCP client (`kern/amiga_dhcp.c` launching `dhclient`) runs
   one socket per interface, each bound to its link, so a second interface (e.g. a Bluetooth PAN
   alongside ethernet) also gets an address; the default route, name servers and search domain follow

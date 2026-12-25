@@ -2,7 +2,7 @@
 #define __VFORK_H
 
 /*
-    Copyright (C) 2008-2026, The AROS Development Team. All rights reserved.
+    Copyright © 2008-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2026 John KNIPPER <code@jkn.me>
     $Id$
 */

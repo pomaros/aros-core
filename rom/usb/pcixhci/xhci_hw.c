@@ -38,7 +38,10 @@ void xhciRingDoorbell(struct PCIController *hc, ULONG slot, ULONG value)
     struct XhciHCPrivate *xhcic = xhciGetHCPrivate(hc);
     volatile struct xhci_dbr *xhcidb = (volatile struct xhci_dbr *)((IPTR)xhcic->xhc_XHCIDB);
 
-    /* Publication calls this with IRQs masked: MMIO only, no logging. */
+    pciusbXHCIDebug("xHCI", DEBUGFUNCCOLOR_SET "%s(%u, %08x)" DEBUGCOLOR_RESET" \n", __func__, slot, value);
+    /* Kept for the report if the controller stops (xhciRecoverController) */
+    if(slot)
+        xhcic->xhc_LastDoorbell = (slot << 8) | (value & 0xFF);
     XHCI_MMIO_BARRIER();
     XHCI_WR32(xhcidb[slot].db, value);
     /* Read back to flush posted MMIO write (helps some hypervisors). */

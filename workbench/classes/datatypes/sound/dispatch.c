@@ -3678,7 +3678,7 @@ void PlayerProcAHI( void )
                 pos = ( (UQUAD) elapsed_us * (UQUAD) freq ) / 1000000UL;
 
                 if( id->SampleLength ) {
-                    if( id->Cycles ) {
+                    if( id->Cycles && ! id->Repeat ) {
                         UQUAD total = (UQUAD) id->SampleLength * (UQUAD) id->Cycles;
                         if( pos >= total ) {
                             pos = id->SampleLength;
@@ -3687,7 +3687,7 @@ void PlayerProcAHI( void )
                             pos = pos % id->SampleLength;
                         }
                     } else {
-                        /* Continuous - just wrap */
+                        /* Continuous or repeated - just wrap */
                         pos = pos % id->SampleLength;
                     }
                 }

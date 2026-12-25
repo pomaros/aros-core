@@ -346,7 +346,7 @@ static void StarterFunc(void)
     size_t oldlen;
     pthread_t threadnew;
     struct Task *task;
-#ifdef __AROS__
+#if defined(__AROS__)
     struct CRTThreadContextSet set;
     struct PThreadAdmission *admit;
     struct PThreadLife *life;
@@ -361,7 +361,7 @@ static void StarterFunc(void)
     if (thread == NULL || start == NULL)
         return EINVAL;
 
-#ifdef __AROS__
+#if defined(__AROS__)
     /* pthread_attr_setaffinity_np(): the CPUs the new thread may run on */
     if (attr && attr->affinityset)
     {
@@ -421,7 +421,10 @@ static void StarterFunc(void)
 
     if (threadnew == threads_used)
     {
-        if (!(threads[threadnew] = AllocVec(sizeof(ThreadInfo), MEMF_ANY)))
+        // AllocVec: memory from a thread's C runtime goes away with the thread
+        // cleared before the slot counts: other threads read every slot
+        // below threads_used without the semaphore (GetThreadId())
+        if (!(threads[threadnew] = AllocVec(sizeof(ThreadInfo), MEMF_ANY | MEMF_CLEAR)))
         {
             ReleaseSemaphore(&thread_sem);
 #ifdef __AROS__

@@ -3,6 +3,7 @@
     Copyright (C) 2026 John KNIPPER <code@jkn.me>.
 */
 
+#include <unistd.h>
 #include <dos/dos.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
@@ -17,7 +18,6 @@
 #include <time.h>
 
 #include "__dos64.h"
-#include "__cwd_runtime.h"
 #include "__stat.h"
 #include "__posixc_time.h"
 
@@ -25,7 +25,7 @@
 
 
 static mode_t __prot_a2u(ULONG protect);
-static uid_t  __id_a2u(UWORD id);
+static uid_t  __id_a2u(UWORD id, uid_t self);
 static void hashlittle2(const void *key, size_t length,
                                    uint32_t *pc, uint32_t *pb);
 static void __fill_statbuffer(
@@ -77,70 +77,6 @@ static ULONG stat_blocksize(struct MsgPort *port, BPTR lock)
         Permit();
     }
     return info.id_BytesPerBlock;
-}
-
-/* Use the handler's final-component result, without DOS Lock's automatic
-   soft-link resolution. The DevProc iterator preserves multidirectory assigns. */
-static BPTR stat_locate(struct MsgPort *port, BPTR base, const char *path)
-{
-    BSTR name = CreateBSTR((CONST_STRPTR)path);
-    BPTR result;
-    LONG error;
-    if (!name) { SetIoErr(ERROR_NO_FREE_STORE); return BNULL; }
-    result = (BPTR)DoPkt(port, ACTION_LOCATE_OBJECT, (SIPTR)base,
-        (SIPTR)name, SHARED_LOCK, 0, 0);
-    error = result ? 0 : IoErr();
-    FreeVec(BADDR(name));
-    SetIoErr(error);
-    return result;
-}
-
-/* Keep the selected assign entry. Reopening its named prefix could select
-   an earlier directory. A borrowed root is examined without duplicating it. */
-static BPTR stat_entry_parent(struct DevProc *device, const char *relative,
-    BOOL *owned)
-{
-    char *path = AllocVec(strlen(relative) + 1, MEMF_ANY);
-    BPTR parent = BNULL;
-    LONG error = ERROR_NO_FREE_STORE;
-    *owned = FALSE;
-    if (!path) { SetIoErr(error); return BNULL; }
-    strcpy(path, relative);
-    *FilePart((CONST_STRPTR)path) = '\0';
-    if (!*path && device->dvp_Lock)
-    {
-        parent = device->dvp_Lock;
-        error = 0;
-    }
-    else
-    {
-        parent = stat_locate(device->dvp_Port, device->dvp_Lock, path);
-        error = parent ? 0 : IoErr();
-        *owned = parent != BNULL;
-        if (!parent && error == ERROR_IS_SOFT_LINK)
-        {
-            BPTR root = device->dvp_Lock;
-            BOOL root_owned = FALSE;
-            if (!root)
-            {
-                root = stat_locate(device->dvp_Port, BNULL, "");
-                root_owned = root != BNULL;
-                if (!root) { error = IoErr(); goto out; }
-            }
-            /* Existing task-local dirfd selection follows intermediate links
-               without changing the caller's native Process directories. */
-            BPTR previous = __cwd_runtime_override(root);
-            parent = Lock(path, SHARED_LOCK);
-            error = parent ? 0 : IoErr();
-            __cwd_runtime_override(previous);
-            if (root_owned) UnLock(root);
-            *owned = parent != BNULL;
-        }
-    }
-out:
-    FreeVec(path);
-    SetIoErr(error);
-    return parent;
 }
 
 int __stat(BPTR lock, struct stat *sb, BOOL filehandle)
@@ -345,6 +281,33 @@ int __stat64(BPTR lock, struct stat64 *sb, BOOL filehandle)
     FreeVec(fib);
 
     return 0;
+}
+
+/* Ask the handler whether path runs into a soft link, without following
+   it. Costs one packet for an ordinary object. Only a positive answer
+   counts: handlers report "not a link" in different ways, and some do not
+   know the packet at all. The link may be an earlier component of the
+   path, so the caller still has to look at the final one. */
+BOOL __path_is_softlink(const char *path)
+{
+    struct DevProc *dvp = NULL;
+    char            buffer[256];
+    LONG            res = -1;
+
+    /* like Lock(), try each directory of a multi-directory assign */
+    do
+    {
+        if ((dvp = GetDeviceProc(path, dvp)) == NULL)
+            return FALSE;
+
+        res = ReadLink(dvp->dvp_Port, dvp->dvp_Lock, path, buffer, sizeof(buffer));
+    }
+    while (res == -1 && IoErr() == ERROR_OBJECT_NOT_FOUND);
+
+    FreeDeviceProc(dvp);
+
+    /* -2: a link whose target does not fit the buffer */
+    return res > 0 || res == -2;
 }
 
 static void __fill_stat_pathbuffer(void *sb, char *path,
@@ -553,68 +516,6 @@ int __stat64_from_path(const char *path, struct stat64 *sb)
 }
 
 
-int __posixc_lstat_path(const char *path, void *sb, BOOL wide)
-{
-    struct DevProc *device = NULL;
-    const char *relative = strchr(path, ':');
-    BPTR lock;
-    int result = -1, saved_errno;
-    LONG error;
-
-    /* A root or trailing directory separator has no final link component. */
-    if (!*FilePart((STRPTR)path))
-    {
-        lock = Lock(path, SHARED_LOCK);
-        if (!lock) { errno = __stdc_ioerr2errno(IoErr()); return -1; }
-        result = wide ? __stat64(lock, sb, FALSE) : __stat(lock, sb, FALSE);
-        saved_errno = errno;
-        UnLock(lock);
-        errno = saved_errno;
-        return result;
-    }
-    relative = relative ? relative + 1 : path;
-    while ((device = GetDeviceProc(path, device)) != NULL)
-    {
-        lock = stat_locate(device->dvp_Port, device->dvp_Lock, relative);
-        if (lock)
-        {
-            result = wide ? __stat64(lock, sb, FALSE) : __stat(lock, sb, FALSE);
-            saved_errno = errno;
-            UnLock(lock);
-            errno = saved_errno;
-            break;
-        }
-        error = IoErr();
-        if (error == ERROR_OBJECT_NOT_FOUND) continue;
-        if (error == ERROR_IS_SOFT_LINK || error == ERROR_OBJECT_IN_USE)
-        {
-            BOOL owned;
-            BPTR parent = stat_entry_parent(device, relative, &owned);
-            if (parent)
-            {
-                result = __stat_from_path_common(path, sb, wide, parent);
-                saved_errno = errno;
-                if (owned) UnLock(parent);
-                errno = saved_errno;
-            }
-            else errno = __stdc_ioerr2errno(IoErr());
-        }
-        else errno = __stdc_ioerr2errno(error);
-        break;
-    }
-    if (!device)
-    {
-        error = IoErr();
-        if (!error || error == ERROR_NO_MORE_ENTRIES) error = ERROR_OBJECT_NOT_FOUND;
-        errno = __stdc_ioerr2errno(error);
-    }
-    saved_errno = errno;
-    if (device) FreeDeviceProc(device);
-    errno = saved_errno;
-    return result;
-}
-
-
 static mode_t __prot_a2u(ULONG protect)
 {
     mode_t uprot = 0000;
@@ -645,7 +546,10 @@ static mode_t __prot_a2u(ULONG protect)
 }
 
 
-static uid_t __id_a2u(UWORD id)
+/* self: the id of the calling process. An object without owner (id 0)
+   gives everybody the rights of its owner; programs that look at st_uid
+   and the mode bits themselves get that from an object they own. */
+static uid_t __id_a2u(UWORD id, uid_t self)
 {
     switch(id)
     {
@@ -656,7 +560,7 @@ static uid_t __id_a2u(UWORD id)
             return (UWORD)-1;
 
         case 0:
-            return (UWORD)-2;
+            return self;
 
         default:
             return id;
@@ -936,8 +840,8 @@ static void __fill_statbuffer(
     sb->st_ctim.tv_nsec =
     sb->st_mtim.tv_nsec = (fib->fib_Date.ds_Tick % TICKS_PER_SECOND) *
                           (1000000000L / TICKS_PER_SECOND);
-    sb->st_uid     = __id_a2u(fib->fib_OwnerUID);
-    sb->st_gid     = __id_a2u(fib->fib_OwnerGID);
+    sb->st_uid     = __id_a2u(fib->fib_OwnerUID, geteuid());
+    sb->st_gid     = __id_a2u(fib->fib_OwnerGID, getegid());
     sb->st_mode    = __prot_a2u(fib->fib_Protection);
 
     sb->st_blksize = stat_blocksize(port, lock);
@@ -1031,8 +935,8 @@ static void __fill_stat64buffer(
     sb->st_mtim.tv_nsec = (fib->fib_Date.ds_Tick % TICKS_PER_SECOND) *
                           (1000000000L / TICKS_PER_SECOND);
 
-    sb->st_uid     = __id_a2u(fib->fib_OwnerUID);
-    sb->st_gid     = __id_a2u(fib->fib_OwnerGID);
+    sb->st_uid     = __id_a2u(fib->fib_OwnerUID, geteuid());
+    sb->st_gid     = __id_a2u(fib->fib_OwnerGID, getegid());
     sb->st_mode    = __prot_a2u(fib->fib_Protection);
 
     sb->st_blksize = stat_blocksize(port, lock);

@@ -42,7 +42,7 @@ start = text.index('int __dupfd(')
 end = text.index('\nLONG __oflags2amode', start)
 (output / 'production-dupfd.c').write_text(text[start:end])
 header = fdesc_header.read_text()
-start = header.index('static inline BOOL __fcb_retain(')
+start = header.index('static inline unsigned int __fcb_retain(')
 brace = header.index('{', start)
 depth = 1
 end = brace + 1

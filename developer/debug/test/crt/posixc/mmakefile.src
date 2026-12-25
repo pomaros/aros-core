@@ -32,6 +32,7 @@ POSIXCTESTFILES := \
         readdir_batch \
         random_state_release \
         statfs \
+        stat_notdir \
         strptime \
         strtok_r \
         sysconf_clktck \

@@ -14,7 +14,10 @@
 #include <exec/memory.h>
 #include <hidd/hidd.h>
 #include <hidd/gfx.h>
+#include <hidd/compute.h>
+#include <hidd/vulkan_hidd.h>
 #include <oop/oop.h>
+#include <utility/hooks.h>
 #include <clib/alib_protos.h>
 #include <string.h>
 
@@ -134,6 +137,72 @@ VOID EFIFBGfxDisplay__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *
     OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
 }
 
+/*
+ * Vulkan. A framebuffer the firmware left behind says nothing about the GPU
+ * of the machine, and this driver has none to offer. When the GPU's driver
+ * has registered a compute device, the driver object of that device draws
+ * for the windows of this display too; it puts its pictures into them as any
+ * program does. Without one the caller takes the software driver.
+ */
+AROS_UFH3S(BOOL, EFIFBGfx_VulkanDevice,
+    AROS_UFHA(struct Hook *, hook, A0),
+    AROS_UFHA(OOP_Object *, device, A2),
+    AROS_UFHA(OOP_Object **, found, A1))
+{
+    AROS_USERFUNC_INIT
+
+    static const char want[] = CLID_Hidd_Vulkan;
+    CONST_STRPTR ids[16];
+    struct pHidd_Compute_GetObjectClasses msg =
+    {
+        .mID      = OOP_GetMethodID(IID_Hidd_Compute, moHidd_Compute_GetObjectClasses),
+        .classIDs = ids,
+        .max      = 16
+    };
+    ULONG count = (ULONG)OOP_DoMethod(device, (OOP_Msg)&msg), i, c;
+
+    for (i = 0; i < count && i < 16 && !*found; i++)
+    {
+        /* Not strcmp(): this driver starts before stdc.library */
+        for (c = 0; ids[i][c] == want[c]; c++)
+        {
+            if (!want[c])
+            {
+                *found = device;
+                break;
+            }
+        }
+    }
+
+    return FALSE;
+
+    AROS_USERFUNC_EXIT
+}
+
+static OOP_Object *EFIFBGfx_CreateVulkanObject(struct pHidd_Display_CreateObject *msg)
+{
+    static struct Library *computebase;
+    OOP_Object *root, *device = NULL;
+    struct Hook hook = { .h_Entry = (HOOKFUNC)EFIFBGfx_VulkanDevice };
+    struct pHidd_Compute_CreateObject create;
+
+    /* It is never expunged; a second caller at the same time only opens it twice */
+    if (!computebase)
+        computebase = OpenLibrary("compute.hidd", 0);
+    if (!computebase || !(root = OOP_NewObject(NULL, CLID_HW_Compute, NULL)))
+        return NULL;
+
+    HW_EnumDrivers(root, &hook, &device);
+    if (!device)
+        return NULL;
+
+    /* Asked here and not in the hook: the GPU's driver is loaded for it */
+    create.mID      = OOP_GetMethodID(IID_Hidd_Compute, moHidd_Compute_CreateObject);
+    create.cl       = msg->cl;
+    create.attrList = msg->attrList;
+    return (OOP_Object *)OOP_DoMethod(device, (OOP_Msg)&create);
+}
+
 /*********  Display::CreateObject()  ***************************/
 
 OOP_Object *EFIFBGfxDisplay__Hidd_Display__CreateObject(OOP_Class *cl, OOP_Object *o, struct pHidd_Display_CreateObject *msg)
@@ -183,6 +252,8 @@ OOP_Object *EFIFBGfxDisplay__Hidd_Display__CreateObject(OOP_Class *cl, OOP_Objec
 
         object = (OOP_Object *)OOP_DoSuperMethod(cl, o, (OOP_Msg)&p);
     }
+    else if (msg->cl && msg->cl == OOP_FindClass(CLID_Hidd_Vulkan))
+        object = EFIFBGfx_CreateVulkanObject(msg);
     else
         object = (OOP_Object *)OOP_DoSuperMethod(cl, o, (OOP_Msg)msg);
 

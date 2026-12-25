@@ -118,8 +118,7 @@ static struct MinList reclock_files,reclock_list;
 #define FD_ARRAY(b) (__fd_space(b)->array)
 #define FD_LOCK(b) ObtainSemaphore(&__fd_space(b)->guard)
 #define FD_UNLOCK(b) ReleaseSemaphore(&__fd_space(b)->guard)
-static fdesc __fd_reserved;
-#define FD_RESERVED (&__fd_reserved)
+/* RESERVED */
 /* TABLE_LOCK */
 /* TABLE_UNLOCK */
 /* OWNER */

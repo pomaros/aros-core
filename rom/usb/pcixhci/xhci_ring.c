@@ -228,6 +228,10 @@ static WORD xhciQueueDataSegments(struct PCIController *hc, volatile struct pcis
         ULONG control = flags & ~TRBF_FLAG_IOC;
         if (offset && (flags & TRB_FLAG_TYPE_MASK) == TRBF_FLAG_TRTYPE_DATA)
             control = (control & ~(TRB_FLAG_TYPE_MASK | TRBF_FLAG_DS_DIR)) | TRBF_FLAG_TRTYPE_NORMAL;
+        else if (offset && (flags & TRB_FLAG_TYPE_MASK) == TRBF_FLAG_TRTYPE_ISOCH)
+            /* Only the first TRB of an isochronous TD is an Isoch TRB; the rest
+             * are Normal TRBs (xHCI 4.11.2.3), without frame ID, SIA, TBC or TLBPC. */
+            control = (control & (0x7f | TRBF_FLAG_BEI)) | TRBF_FLAG_TRTYPE_NORMAL;
         if (length < remaining) {
             ULONG tdSize = 0;
             if (!hc->hc_HCIVersionMajor)

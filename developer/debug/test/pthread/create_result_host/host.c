@@ -20,6 +20,7 @@ typedef unsigned long IPTR;
 #define PTHREAD_CANCEL_DEFERRED 0
 #define PTHREAD_CREATE_DETACHED 1
 #define MEMF_ANY 0
+#define MEMF_CLEAR 1
 #define NP_Entry 1
 #define NP_StackSize 2
 #define NP_UserData 3
@@ -45,7 +46,7 @@ static void ReleaseSemaphore(int *p) {
 /* The creator asks for a free record only once the workers' own-index slot exists. */
 static pthread_t GetThreadId(void *p) { assert(p || (locked && prepared));return exhausted ? PTHREAD_THREADS_MAX : 0; }
 static ThreadInfo *GetThreadInfo(pthread_t t) { assert(t==0);return &slot; }
-static void *AllocVec(size_t n,int flags) { (void)n;(void)flags;return allocation_fails ? NULL : &slot; }
+static void *AllocVec(size_t n,int flags) { assert(n==sizeof(slot));if(allocation_fails) return NULL;if(flags & MEMF_CLEAR) memset(&slot,0,n);return &slot; }
 static void pthread_attr_init(pthread_attr_t *p) { memset(p,0,sizeof(*p)); }
 static void StarterFunc(void) {}
 static void PrepareSelfSlot(void) { assert(locked);prepared=1; }

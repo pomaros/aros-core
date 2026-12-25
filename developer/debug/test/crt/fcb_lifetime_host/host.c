@@ -34,6 +34,9 @@ typedef void *APTR;
 #define STDERR_FILENO 2
 #define _FCB_ISDIR 1
 #define _FCB_DONTCLOSE_FH 2
+#define BNULL 0
+#define MEMF_ANY 0
+struct DateStamp { LONG ds_Days, ds_Minute, ds_Tick; };
 struct reclock_file;
 struct MinNode { struct MinNode *succ, *pred; };
 struct SignalSemaphore { pthread_mutex_t lock; };
@@ -116,6 +119,7 @@ static void put_file(struct reclock_file *file) {
 static LONG Close(BPTR handle) { atomic_fetch_add(&handle_closes[handle],1);native_error=909;return 1; }
 static void UnLock(BPTR handle) { atomic_fetch_add(&handle_unlocks[handle],1);native_error=909; }
 static void FreeVec(void *p) {
+    if(!p)return; /* as Exec: nothing to free */
     fcb *f=p;assert(!f->reclock);assert(!pthread_mutex_destroy(&f->io_lock.lock));
     atomic_fetch_add(&block_frees,1);free(p);
     if(metadata_cleanup)errno=ENXIO;
@@ -135,6 +139,10 @@ static int AttemptSemaphore(struct SignalSemaphore *s) {
     return 1;
 }
 static void end_open(BPTR h) { (void)h;abort(); }
+/* No utimes() in the fixture: a date to set at close is never present. */
+static void *AllocVec(size_t n,int flags) { (void)n;(void)flags;abort(); }
+static LONG NameFromFH(BPTR h,char *name,LONG size) { (void)h;(void)name;(void)size;abort(); }
+static LONG SetFileDate(const char *name,const struct DateStamp *date) { (void)name;(void)date;abort(); }
 #define __posixc_sig_raise(sig) abort()
 #define __posixc_dir_release(dir) assert(dir)
 /* RELEASE_FILE */
@@ -357,7 +365,7 @@ int main(void) {
     }
     reset_counts();fcb *file=install(5,11,0);file->opencount=UINT_MAX;
     char byte=0;int before=atomic_load(&foreign_calls);
-    assert(ar_read(5,&byte,1)==-1&&errno==EOVERFLOW);
+    assert(ar_read(5,&byte,1)==-1&&errno==EOVERFLOW&&file->opencount==UINT_MAX);
     assert(ar_write(5,&byte,1)==-1&&errno==EOVERFLOW);
     struct stat sb;struct stat64 wide;
     assert(ar_fstat(5,&sb)==-1&&errno==EOVERFLOW);

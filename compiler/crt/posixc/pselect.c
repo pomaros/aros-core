@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2023, The AROS Development Team. All rights reserved.
+    Copyright (C) 2023-2026, The AROS Development Team. All rights reserved.
     Copyright (C) 2026, John KNIPPER <code@jkn.me>.
 
     POSIX.1-2008 function pselect().
@@ -18,9 +18,9 @@
 
 /*  SYNOPSIS */
         int nfds,
-        fd_set *restrict readfds,
+		fd_set *restrict readfds,
         fd_set *restrict writefds,
-        fd_set *restrict exceptfds,
+		fd_set *restrict exceptfds,
         const struct timespec *restrict timeout,
         const sigset_t *restrict sigmask)
 

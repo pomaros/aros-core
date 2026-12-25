@@ -37,7 +37,8 @@
 
 struct KernelBase;
 
-#if (defined(__x86_64__) || defined(__arm__) || defined(__aarch64__)) && \
+#if (defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) || \
+     (defined(__riscv) && (__riscv_xlen == 64))) && \
     !defined(__AROSPLATFORM_WXSEG__)
 #define ELF_MODULE_ARENA 1
 #define ARENA_SECTION(sh) TRUE

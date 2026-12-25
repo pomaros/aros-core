@@ -58,7 +58,8 @@ parts = {
     'FDESC_TYPES': block(header, 'typedef struct _fdesc\n') + ' fdesc;',
     'FCB_LOCK': block(header, 'static inline void __fcb_lock('),
     'FCB_UNLOCK': block(header, 'static inline void __fcb_unlock('),
-    'FCB_RETAIN': block(header, 'static inline BOOL __fcb_retain('),
+    'FCB_RETAIN': block(header, 'static inline unsigned int __fcb_retain(')
+        + '\n' + block(header, 'static inline unsigned int __fcb_release('),
     'HOLD_FILE': block(source, 'fcb *__holdfcb('),
     'RELEASE_FILE': block(source, 'void __releasefcb(') + block(source, 'fcb *__fcb_hold(') + block(source, 'void __fcb_put('),
     'RELEASE_RECORD': block(reclock, 'void __posixc_reclock_release_file('),
@@ -95,7 +96,7 @@ controls = {
     'missing-dup2-rollback': ('        __releasefcb(newfdesc->fcb);', '        /* leaked duplication reference */',
                               'Assertion failed: (ar_dup2(5,7)==-1&&file->opencount==1)'),
     'reference-wrap': ('if (!count || count == (unsigned int)-1)', 'if (!count)',
-                       'Assertion failed: (ar_read(5,&byte,1)==-1&&errno==EOVERFLOW)'),
+                       'Assertion failed: (ar_read(5,&byte,1)==-1&&errno==EOVERFLOW&&file->opencount==UINT_MAX)'),
 }
 controls.update({
     'metadata-unretained': (parts['FSTAT'], parts['FSTAT'].replace(

@@ -52,6 +52,10 @@ reports to the program's vector handler or the running task's `tc_TrapCode`
 fallback as described in `ENGINE.md`) with a proper
 `Supervisor()` implementation that executes user functions in supervisor
 mode, enabling CPU detection code used by programs like SysInfo.
+With the active FPU profile, the 68k ExecBase reports a 68040 with
+`AFF_68881`, `AFF_68882` and `AFF_FPU40`. Unsupported forms still take
+Line-F. The dedicated input handler CPU shares these flags but cannot
+execute FPU instructions.
 
 `AddTask()` leaves `tc_TrapData` and any nonzero `tc_TrapCode` untouched.
 It fills a zero `tc_TrapCode` from the current 68k ExecBase `TaskTrapCode`,
@@ -110,10 +114,14 @@ are served by `m68kemu_chipset.c`:
   **INTENAR/INTENA** (`$DFF01C`/`$DFF09A`), **INTREQR/INTREQ**
   (`$DFF01E`/`$DFF09C`), and **ADKCONR/ADKCON** (`$DFF010`/`$DFF09E`); writes to
   `DMACON`, `INTENA`, `INTREQ`, and `ADKCON` use bit 15 set/clear semantics,
-  while the paired read registers return stored bits or status. Startup state
-  sets `DMACON` to `$0240` (`DMAEN | BLTEN`) and `INTENA` to `$6008`
-  (`INTEN | EXTER | PORTS`). `ADKCON` stores bits 0-14 and reads them back via
-  `ADKCONR`; the stored bits have no effect yet.
+  while the paired read registers return stored bits or status. At startup
+  `DMACONR` reads `$03F0` (no audio), `ADKCONR` reads `$1100` and `INTENAR`
+  reads `$602C` (INTEN, EXTER, VERTB, PORTS and SOFTINT). VERTB and SOFTINT
+  are readback only until the program adds a server or writes the corresponding
+  `INTENA` bit. Clearing VERTB masks delivery while frames still set `INTREQ`.
+- **Vertical blank** follows a 50 Hz schedule from the native E clock.
+  Late polls preserve the next boundary, including fractional E ticks.
+  A parked program uses the same schedule when waiting for VERTB.
 - **Blitter**: **BLTDDAT** (`$DFF000`, read-only), **BLTCON0/BLTCON1/BLTCON0L**,
   **BLTAFWM/BLTALWM**, **BLTxPTH/L**, **BLTxMOD**, **BLTxDAT**, **BLTSIZE**,
   and ECS **BLTSIZV/BLTSIZH** (`$DFF040-$DFF074`). Supports area mode (ascending
@@ -124,8 +132,15 @@ are served by `m68kemu_chipset.c`:
   forwarded to native `audio.device` (either the program's allocated channels or
   a private allocation for register-only players); on the private allocation,
   single-buffer completion latches `INTF_AUD0..3` in `INTREQ`. `AUDxDAT` (PIO
-  audio) is ignored.
-- **POTGOR** (`$DFF016`): Returns `$FF00` (no buttons pressed).
+  audio) is ignored. A failed write clears the channel bit in `DMACONR`
+  without changing `INTREQR`. To restart, the program sets that bit again
+  in `DMACON`. On the native mixer, the interrupt marks logical
+  sample consumption. The nominal delay over direct AHI playback is 65 ms,
+  and a late handover can cause a gap.
+  The mixer requires `ahi.device` V6 or later for 32-bit stereo output.
+  With stereo panning, headroom for two channels per side and center pan
+  together lower each channel by about 12 dB compared with separate AHI voices.
+- **POTGOR** (`$DFF016`) reads `$5500` (no buttons pressed).
 - **CIA-A and CIA-B**: Port registers (`PRA/PRB/DDRA/DDRB`), 16-bit timers A and
   B scaled from native `timer.device` E-clock ticks to the 709379 Hz PAL E-clock,
   24-bit TOD counters scaled directly from native E-clock ticks (50 Hz CIA-A,
@@ -151,7 +166,19 @@ raises a Line-A exception. The exception handler:
 4. Executes the corresponding native thunk function
 5. Returns control to the m68k code via an RTE instruction
 
+After the call the program finds the result in D0 and the condition codes
+of `TST.L D0`, as it would after a 68k library function that ends by loading
+its result. A thunk that computes its own codes (the math libraries) supplies
+them instead. X is preserved. Calls answered by 68k code keep that code's
+flags.
+
 Unimplemented LVOs return 0 with a debug log message.
+
+An A-line word the dispatcher does not claim takes vector 10 in the
+program's vector table, with the stacked PC pointing at the word. If the
+slot is zero or still points at the startup RTE, the fault stub reports
+exception 10 and stops the program. Installing a handler leaves library
+calls working through the same dispatcher.
 
 ### Thunk System
 
@@ -198,6 +225,10 @@ Device I/O is supported through the exec thunks. The full chain works:
 2. `CreateIORequest` → native IORequest, returns shadow address
 3. `OpenDevice` → resolves IORequest shadow, calls native OpenDevice
 4. `DoIO`/`SendIO`/`WaitIO`/`CheckIO`/`AbortIO` operate on native requests.
+   Timer `DoIO()` calls `BeginIO()` once and returns directly on quick completion.
+   Pending `timer.device` `WaitIO()` and `DoIO()` serve interrupts between sleeps
+   using the task's private timer. A missing CPU or private timer, a missing
+   reply port or a recursive lock hold leaves the native wait in use.
    A live polling `WaitIO()` makes one release and one obtain. A recursive
    release can leave the lock held. When the poller sees the stop, it
    aborts an eligible incomplete request once. The reply bound starts after
@@ -318,10 +349,11 @@ This makes m68k binary execution fully transparent: no special commands needed.
 2. `RunHunk` creates a 32 MB containment buffer and heap
 3. Hunk segments are loaded into containment memory (with relocations applied)
 4. exec.library and dos.library fake bases are set up with A-line trap jump tables
-5. ExecBase shadow is initialized at address 4 (AttnFlags set to 68040, no FPU)
+5. ExecBase shadow is initialized at address 4
 6. `AutoOpenLibs` scans for C startup library tables and pre-fills them
 7. Sentinel address (`0x00DEAD00`) is pushed as return address
-8. Moira CPU starts executing at the entry point in M68LC040 mode
+8. After root CPU selection, AttnFlags is set once (0x007F with the active FPU
+   profile, 0x000F otherwise). Moira CPU starts executing at the entry point in M68LC040 mode
 9. Library calls trigger A-line traps → thunk dispatch → native AROS calls
 10. When the program does RTS to the sentinel, execution stops
 11. Context is destroyed, exit code returned to AROS
@@ -374,6 +406,7 @@ within the emulator.
 - The 68040 MMU registers support supervisor MOVEC readback with translation disabled.
   PTEST leaves MMUSR intact.
 - No interrupt delivery to m68k code (INTREQR/INTENA return 0)
+- Several missed vertical blanks produce only one interrupt request.
 - Single-threaded: one m68k instruction at a time, no cycle counting
 
 ### Memory
@@ -452,6 +485,8 @@ within the emulator.
   audio modulation, disk, or UART
 - Non-blitter/non-audio `DMACON` bits (copper, bitplane, sprite, disk, `BLTPRI`)
   are stored and read back in `DMACONR` with no hardware effect
+- Reopening a lost private Paula allocation interrupts other voices and
+  requires all four audio channels to be available together.
 - Blitter executes synchronously when `DMAEN | BLTEN` are set; beam advances
   only on register reads (2 color clocks per read), not per-instruction
 - CIA `SDR` serial shift register, external `CNT` pulses, TOD alarm writes/IRQs,

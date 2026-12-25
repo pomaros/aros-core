@@ -1,6 +1,8 @@
 #ifndef ASM_TLS_H
 #define ASM_TLS_H
 
+#include <aros/config.h>
+
 typedef struct tls
 {
     struct ExecBase     *SysBase;
@@ -33,14 +35,32 @@ typedef struct tls
         __tls;  \
     })
 
+#if defined(__AROSEXEC_SMP__)
+/* Masked: a task moved to another CPU between the two reads would get the
+ * field of the CPU it left. */
+#define TLS_GET(name) \
+    ({ \
+        tls_t *__tls; \
+        unsigned long __daif; \
+        asm volatile("mrs %0, daif\n\tmsr daifset, #3\n\tmrs %1, tpidr_el1" \
+                     : "=&r"(__daif), "=r"(__tls) : : "memory"); \
+        typeof(__tls -> name) __ret = (__tls -> name); \
+        asm volatile("msr daif, %0" : : "r"(__daif) : "memory"); \
+        __ret;  \
+    })
+#endif
+
 #endif /* TLS_PTR_GET */
 
+/* A platform with its own accessor, and the single-CPU build */
+#ifndef TLS_GET
 #define TLS_GET(name) \
     ({ \
         tls_t *__tls = TLS_PTR_GET(); \
         typeof(__tls -> name) __ret = (__tls -> name); \
         __ret;  \
     })
+#endif
 
 #define TLS_SET(name, val) \
     do { \

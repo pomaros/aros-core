@@ -104,6 +104,7 @@ static void xhciLogPortState(struct PCIController *hc,
     ULONG portsc   = XHCI_RD32(xhciports[hciport].portsc);
     ULONG portpmsc = XHCI_RD32(xhciports[hciport].portpmsc);
     ULONG portli   = XHCI_RD32(xhciports[hciport].portli);
+    ULONG hlpmc    = XHCI_RD32(xhciports[hciport].porthlpmc);
 
     ULONG linkState = xhciPortLinkState(portsc);
     ULONG speedBits = xhciPortSpeedBits(portsc);
@@ -142,10 +143,11 @@ static void xhciLogPortState(struct PCIController *hc,
                         portli);
     } else {
         pciusbXHCIDebug("xHCI",
-                        DEBUGCOLOR_SET "xHCI: Port %u %s PORTPMSC $%08lx" DEBUGCOLOR_RESET " \n",
+                        DEBUGCOLOR_SET "xHCI: Port %u %s PORTPMSC $%08lx PPM $%08lx" DEBUGCOLOR_RESET " \n",
                         hciport + 1,
                         context,
-                        portpmsc);
+                        portpmsc,
+                        hlpmc);
     }
 }
 
@@ -450,6 +452,17 @@ BOOL xhciClearFeature(struct PCIUnit *unit, struct PCIController *hc,
         xhciUnitLock(unit);
 #endif
         hc->hc_PortChangeMap[hciport] &= ~UPSF_PORT_CONNECTION;
+        /*
+         * The hub class has seen the re-announced port go away (xhciGetStatus):
+         * now report what is really there, as a new connection.
+         */
+        if(xhciGetHCPrivate(hc)->xhc_PortGone & (1UL << hciport)) {
+            xhciGetHCPrivate(hc)->xhc_PortGone &= ~(1UL << hciport);
+            if(oldval & XHCIF_PR_PORTSC_CCS) {
+                hc->hc_PortChangeMap[hciport] |= UPSF_PORT_CONNECTION;
+                unit->hu_RootPortChanges |= 1UL << (hciport + 1);
+            }
+        }
 #if defined(__AROSEXEC_SMP__)
         xhciUnitUnlock(unit);
 #endif
@@ -609,7 +622,7 @@ BOOL xhciGetStatus(struct PCIController *hc, UWORD *mptr,
     if(oldportsc & XHCIF_PR_PORTSC_OCA) {
         *mptr |= AROS_WORD2LE(UPSF_PORT_OVER_CURRENT);
     }
-    if(oldportsc & XHCIF_PR_PORTSC_CCS) {
+    if((oldportsc & XHCIF_PR_PORTSC_CCS) && !(xhcic->xhc_PortGone & (1UL << hciport))) {
         *mptr |= AROS_WORD2LE(UPSF_PORT_CONNECTION);
     }
 
@@ -617,8 +630,12 @@ BOOL xhciGetStatus(struct PCIController *hc, UWORD *mptr,
      * Enable reporting:
      * - USB2: use PED.
      * - USB3: treat CCS+U0 as enabled/operational for hub model.
+     * - A port re-announced after a controller reset (xhciRecoverController)
+     *   reads as disconnected until its connection change is acknowledged.
      */
-    if(xhciPortIsUsb3(hc, hciport, oldportsc)) {
+    if(xhcic->xhc_PortGone & (1UL << hciport)) {
+        /* neither connected nor enabled */
+    } else if(xhciPortIsUsb3(hc, hciport, oldportsc)) {
         if(xhciUsb3Operational(oldportsc)) {
             *mptr |= AROS_WORD2LE(UPSF_PORT_ENABLE);
         }
@@ -773,6 +790,11 @@ AROS_UFH0(void, xhciPortTask)
             break;
         if(xhcictsigs & (1 << xhcic->xhc_PortTask.xpt_PortChangeSignal)) {
             UWORD hciport;
+
+            /* The controller stopped: bring it back before looking at its ports */
+            if(__atomic_load_n(&xhcic->xhc_HaltStatus, __ATOMIC_ACQUIRE))
+                xhciRecoverController(hc, xhcic->xhc_PortTask.xpt_TimerReq);
+
             pciusbXHCIDebug("xHCI",
                             DEBUGCOLOR_SET "Port change detected" DEBUGCOLOR_RESET" \n");
             /* Serialise with the transfer path, which auto-creates DevAddr 0 contexts */
@@ -838,6 +860,9 @@ AROS_UFH0(void, xhciPortTask)
 
                     xhciDisconnectDevice(hc, devCtx, xhcic->xhc_PortTask.xpt_TimerReq);
                 }
+                /* Unplugged: whatever was behind the port may be used again */
+                if(!connected)
+                    xhciClearQuarantine(hc, hciport, 0xFFFFFFFF);
             }
             ReleaseSemaphore(&xhcic->xhc_DevLock);
             uhwCheckRootHubChanges(hc->hc_Unit);

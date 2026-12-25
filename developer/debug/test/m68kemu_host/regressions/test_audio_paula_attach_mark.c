@@ -302,11 +302,11 @@ static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name)
     return 0;
 }
 
-static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, ULONG idx, const char *name,
-                                  UWORD nv, const struct M68KThunkEntry *a, ULONG na,
-                                  const struct M68KThunkEntry *b, ULONG nb)
+static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                           UWORD vectors, const struct M68KThunkEntry *tab,
+                                           ULONG count)
 {
-    (void)ctx; (void)idx; (void)nv; (void)a; (void)na; (void)b; (void)nb;
+    (void)vectors; (void)tab; (void)count;
     return M68KEmu_FindLibBase(ctx, name);
 }
 
@@ -611,6 +611,13 @@ static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *
 static const struct M68KThunkEntry dev_std_tab[2] = {{0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_console_tab[3] = {{0, NULL}, {0, NULL}, {0, NULL}};
 static const struct M68KThunkEntry dev_timer_tab[7] = {{0, NULL}};
+
+static BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    return FALSE;  /* No running CPU in this fixture. */
+}
 
 static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
 {

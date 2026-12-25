@@ -622,6 +622,7 @@ APTR pciAllocAligned(struct PCIController *hc, struct MemEntry *alloc, ULONG Siz
     alloc->me_Length = align + Size;
     alloc->me_Un.meu_Addr = ALLOCPCIMEM(hc, hc->hc_PCIDriverObject, alloc->me_Length);
     if(alloc->me_Un.meu_Addr) {
+        /* the masks are widened first: a 32-bit one would clear the upper half of the address */
         IPTR addrAligned = (((IPTR)alloc->me_Un.meu_Addr + (align - 1)) & ~((IPTR)align - 1));
         if((addrAligned & (bounds - 1)) != ((addrAligned + Size - 1) & (bounds - 1))) {
             pciusbDebug("PCI", "Re-allocating using bounds\n");

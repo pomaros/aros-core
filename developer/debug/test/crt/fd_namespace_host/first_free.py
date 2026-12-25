@@ -17,9 +17,10 @@ pre = r"""
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
-typedef int BOOL, LONG, fdesc;
+typedef int BOOL, LONG, fdesc, fd_owner_t;
 #define FALSE 0
 #define TRUE 1
+#define FD_OWNER_NONE 0
 #define FD_OWNER_POSIXC 1
 #define STDERR_FILENO 2
 #define __FD_FIRSTFREE (-2)
@@ -28,8 +29,13 @@ typedef int BOOL, LONG, fdesc;
 static struct Library {int owner[64], refs[64];} lib;
 static struct PosixCIntBase {int slots; fdesc **array; struct Library *registry;} runtime;
 static unsigned depth, losers, winner, retains, closes, fail_alloc, fail_registry;
-static int reserved, occupied;
+static int reserved, reserved_local, occupied;
 #define FD_RESERVED (&reserved)
+#define FD_RESERVED_LOCAL (&reserved_local)
+static inline BOOL __fd_slot_is_reserved(const fdesc *desc)
+{
+    return desc == FD_RESERVED || desc == FD_RESERVED_LOCAL;
+}
 #define __cwd_runtime_base() (&runtime)
 #define __fd_space(b) (b)
 #define __fdlib_available(b) ((b)->registry!=NULL)
@@ -100,7 +106,12 @@ int main(void) {
     reset();lib.owner[3]=FD_OWNER_POSIXC;lib.refs[3]=1;
     assert(__getfdslot(3)==3 && retains==1 && lib.refs[3]==2);
     reset();lib.owner[3]=2;lib.refs[3]=1;
-    assert(__getfdslot(3)==-1 && errno==EBUSY && !runtime.array[3]);
+    assert(__getfdslot(3)==3 && !retains && lib.owner[3]==2 && lib.refs[3]==1);
+    assert(runtime.array[3]==FD_RESERVED_LOCAL);
+    /* Another task of the program is opening the number. */
+    assert(__getfdslot(3)==-1 && errno==EBUSY && !retains && lib.refs[3]==1);
+    runtime.array[3]=FD_RESERVED;
+    assert(__getfdslot(3)==-1 && errno==EBUSY);
     reset();runtime.array[1]=NULL;
     assert(__getfdslot(__FD_FIRSTFREE)==1 && !lib.refs[1]);
     reset();runtime.registry=NULL;
@@ -112,7 +123,7 @@ int main(void) {
     reset();assert(__getfreefdslot(INT_MAX)==-1 && errno==EMFILE);
     assert(__getfreefdslot(-1)==-1 && errno==EINVAL);
     reset();free(runtime.array);
-    puts("PASS first-free registry race, exact retention, local stdio, rollback");
+    puts("PASS first-free registry race, exact retention, local number, local stdio, rollback");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

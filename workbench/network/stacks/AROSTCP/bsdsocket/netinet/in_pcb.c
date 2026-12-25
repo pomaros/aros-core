@@ -370,11 +370,6 @@ inpcb_rehash(struct inpcb *inp)
  * with the fewest wins, and without INPLOOKUP_WILDCARD only one with none
  * will do. A PCB of another family is considered when it stands for every
  * family (inpcb_anyfamily()). Must be called at splnet.
- *
- * Between two that are equal in this, a packet goes to the one bound to the
- * interface it came in by (SO_BINDTODEVICE) and not to the one that hears
- * them all: a DHCP client has both on its port, and expects the answers on
- * the first.
  */
 static struct inpcb *
 inpcb_walklist(struct inpcbhead *head, const struct inetfamily *inf,
@@ -383,7 +378,7 @@ inpcb_walklist(struct inpcbhead *head, const struct inetfamily *inf,
                const struct ifnet *rcvif, int flags)
 {
     register struct inpcb *inp, *match = NULL;
-    int matchrank = 6, rank, wildcard;
+    int best = 6, wildcard, rank;   /* at most two address wildcards and one interface */
     u_short fport = fport_arg, lport = lport_arg;
     u_int alen = inf->inf_addrlen;
     int fany, lany;
@@ -418,13 +413,18 @@ inpcb_walklist(struct inpcbhead *head, const struct inetfamily *inf,
         }
         if(wildcard && (flags & INPLOOKUP_WILDCARD) == 0)
             continue;
+        /*
+         * An address match takes precedence. For equal addresses prefer
+         * a socket bound to the receiving interface over an unbound one.
+         * Otherwise dhclient's fallback socket can take a unicast ACK
+         * meant for the interface socket. INPCB_DEAF excluded other links.
+         */
         rank = 2 * wildcard + (rcvif != NULL && inp->inp_boundif == NULL);
-        if(rank < matchrank) {
+        if(rank < best) {
             match = inp;
-            matchrank = rank;
-            if(matchrank == 0) {
+            best = rank;
+            if(best == 0)
                 break;
-            }
         }
     }
     return (match);

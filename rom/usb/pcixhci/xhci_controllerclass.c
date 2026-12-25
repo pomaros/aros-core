@@ -150,7 +150,7 @@ BOOL xhciPrepareController(struct PCIController *hc)
 
     while(xhciECPOff >= 0x40) {
         volatile ULONG *capreg = (volatile ULONG *)((IPTR)xhciregs + xhciECPOff);
-        ULONG caphdr = XHCI_RD32(*capreg);
+        ULONG caphdr = AROS_LE2LONG(xhciMMIORead32(capreg));
         ULONG nextcap = (caphdr >> XHCIS_EXT_CAP_NEXT) & XHCI_EXT_CAP_NEXT_MASK;
         UBYTE capid = caphdr & 0xFF;
 
@@ -170,19 +170,19 @@ takeownership:
                 /*
                  * Change the ownership flag and read back to ensure it is written
                  */
-                XHCI_WR32(*capreg, ownershipval);
-                (void)XHCI_RD32(*capreg);
+                xhciMMIOWrite32(capreg, AROS_LONG2LE(ownershipval));
+                (void)xhciMMIORead32(capreg);
 
                 /*
                  * Wait for ownership change to take place.
                  * XHCI specification doesn't say how long it can take...
                  */
-                while((XHCI_RD32(*capreg) & XHCIF_USBLEGSUP_BIOSOWNED) && (--cnt > 0)) {
+                while((AROS_LE2LONG(xhciMMIORead32(capreg)) & XHCIF_USBLEGSUP_BIOSOWNED) && (--cnt > 0)) {
                     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Waiting for ownership to change..." DEBUGCOLOR_RESET" \n");
                     uhwDelayMS(10, timerreq);
                 }
                 if((ownershipval != XHCIF_USBLEGSUP_OSOWNED) &&
-                        (XHCI_RD32(*capreg) & XHCIF_USBLEGSUP_BIOSOWNED)) {
+                        (AROS_LE2LONG(xhciMMIORead32(capreg)) & XHCIF_USBLEGSUP_BIOSOWNED)) {
                     pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Ownership of xHCI still with BIOS" DEBUGCOLOR_RESET" \n");
 
                     /* Try to force ownership */
@@ -194,21 +194,21 @@ takeownership:
             } else {
                 pciusbXHCIDebug("xHCI", DEBUGCOLOR_SET "Forcing ownership of xHCI from (unknown)" DEBUGCOLOR_RESET" \n");
                 /* Try to force ownership */
-                XHCI_WR32(*capreg, XHCIF_USBLEGSUP_OSOWNED);
-                (void)XHCI_RD32(*capreg);
+                xhciMMIOWrite32(capreg, AROS_LONG2LE(XHCIF_USBLEGSUP_OSOWNED));
+                (void)xhciMMIORead32(capreg);
             }
 
             /* disable the SMI sources, acknowledge latched events (RW1C bits 29-31) */
             volatile ULONG *smictl = (volatile ULONG *)((IPTR)capreg + 4);
-            ULONG smival = XHCI_RD32(*smictl);
+            ULONG smival = AROS_LE2LONG(xhciMMIORead32(smictl));
             smival &= ((0x7 << 1) | (0xff << 5) | (0x7 << 17));
             smival |= (0x7UL << 29);
-            XHCI_WR32(*smictl, smival);
-            (void)XHCI_RD32(*smictl);
+            xhciMMIOWrite32(smictl, AROS_LONG2LE(smival));
+            (void)xhciMMIORead32(smictl);
         } else if(capid == XHCI_EXT_CAP_ID_SUPPORTED_PROTOCOL) {
-            ULONG caprev   = XHCI_RD32(capreg[0]);  /* DWORD0: revision */
-            ULONG capname  = XHCI_RD32(capreg[1]);  /* DWORD1: name string */
-            ULONG capports = XHCI_RD32(capreg[2]);  /* DWORD2: ports */
+            ULONG caprev   = AROS_LE2LONG(xhciMMIORead32(capreg + 0));  /* DWORD0: revision */
+            ULONG capname  = AROS_LE2LONG(xhciMMIORead32(capreg + 1));  /* DWORD1: name string */
+            ULONG capports = AROS_LE2LONG(xhciMMIORead32(capreg + 2));  /* DWORD2: ports */
 
             UBYTE major = (caprev >> XHCIS_XCP_REV_MAJOR) & XHCI_XCP_REV_MAJOR_MASK;
             UBYTE minor_bcd = (caprev >> XHCIS_XCP_REV_MINOR) & XHCI_XCP_REV_MINOR_MASK;

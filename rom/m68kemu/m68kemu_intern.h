@@ -187,6 +187,16 @@ struct M68KGuestSeg
 
 /* A pen the program obtained and has not released, see pen_obtained() */
 #define M68KEMU_MAX_PENS 256
+struct M68KMenuEntry
+{
+    ULONG m68k;
+    ULONG owner;  /* Original CreateMenusA result, zero for manual copies */
+    APTR native;
+    struct MenuFont *font;
+    UBYTE is_menu;
+    UBYTE images;  /* Untranslated IM_ITEM or IM_SUB, keep original links */
+};
+
 struct M68KPen
 {
     struct ColorMap *cm;
@@ -207,6 +217,14 @@ struct M68KHoldWaiter
 {
     struct M68KHoldWaiter *next;
     struct Task *task;
+};
+
+struct M68KReadArgs
+{
+    struct RDArgs *rd;
+    ULONG key;      /* supplied address or handle returned by ReadArgs */
+    ULONG addr, size;
+    BOOL temporary; /* native copy of a structure built by the program */
 };
 
 struct M68KEmuContext
@@ -277,6 +295,7 @@ struct M68KEmuContext
     #define M68KEMU_MAX_GADGETS 256
     struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; STRPTR msi_buffer, msi_undo; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
     ULONG   num_gadmap;
+    struct GTLabels *gt_labels; /* attached listview copies in gfx_owned */
     UWORD   num_requesters;     /* classic Requester twins in the shadow map */
     UWORD   num_ended_requesters;   /* of those, ended ones kept for queued messages */
 
@@ -284,9 +303,10 @@ struct M68KEmuContext
     #define M68KEMU_MAX_MENUITEMS  512
     #define M68KEMU_MAX_MENUSTRIPS 32
     #define M68KEMU_MAX_GTMENUS    32
-    struct { ULONG m68k; APTR native; UBYTE is_menu; } menumap[M68KEMU_MAX_MENUITEMS];
+    struct M68KMenuEntry menumap[M68KEMU_MAX_MENUITEMS];
     ULONG   num_menumap;
     struct { APTR window; APTR strip; BOOL owned; } menustrips[M68KEMU_MAX_MENUSTRIPS];
+    ULONG   menustrip_windows[M68KEMU_MAX_MENUSTRIPS];  /* program address for each live slot */
     struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];   /* GadTools-built strips: native owned by gadtools */
 
     /* m68k IORequest <-> native twin (m68kemu_devices.c) */
@@ -307,6 +327,7 @@ struct M68KEmuContext
         /* A close has deferred this binding; a peer cannot submit on it. */
         BOOL close_deferred;
         BOOL lost_process_port; /* DOS can reclaim the reply destination */
+        BOOL retry_reply_port;  /* OpenDevice saw a nonzero port outside program memory */
         struct Task *submitter;
         struct Task *departed;  /* exiting child that left this slot outstanding */
         struct MsgPort *ownport;
@@ -456,7 +477,7 @@ struct M68KEmuContext
 
     /* Containment copies of ReadArgs() results, freed by FreeArgs() */
     #define M68KEMU_MAX_RDARGS 16
-    struct { struct RDArgs *rd; ULONG addr; ULONG size; } rdargs_blocks[M68KEMU_MAX_RDARGS];
+    struct M68KReadArgs rdargs_blocks[M68KEMU_MAX_RDARGS];
     /* 68k copies made by NewFontContents(), freed only by DisposeFontContents() */
     #define M68KEMU_MAX_FONTCONTENTS 64
     ULONG   font_contents[M68KEMU_MAX_FONTCONTENTS];
@@ -616,6 +637,7 @@ void  m68k_planar_touch(struct M68KEmuContext *ctx, ULONG addr, ULONG nbytes);
 void  m68k_screen_bitmap_flush(struct M68KEmuContext *ctx);
 void  m68k_window_flags_in(struct M68KEmuContext *ctx);
 ULONG m68k_wait_sigs(struct M68KEmuContext *ctx, ULONG sigs);        /* m68kemu_tasks.c */
+BOOL  m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m);
 BOOL  m68k_task_removed(struct M68KEmuContext *ctx);
 const BOOL *m68k_task_stop_flag(struct M68KEmuContext *ctx);
 void  m68k_exec_detach(struct M68KEmuContext *ctx, struct Task *task);
@@ -698,6 +720,7 @@ BOOL  m68k_eng_wait_idle(struct M68KEmuContext *ctx);
 BOOL  m68k_eng_wake_waiters(struct M68KEmuContext *ctx);
 BOOL  m68k_port_is_68k(struct M68KEmuContext *ctx, ULONG mport);
 ULONG m68k_port_getmsg(struct M68KEmuContext *ctx, ULONG mport);
+BOOL  m68k_input_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg);
 ULONG m68k_port_wait(struct M68KEmuContext *ctx, ULONG mport);
 void  m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE type);
 struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *own);
@@ -908,6 +931,9 @@ ULONG  M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
                              const char *name, UWORD num_vectors,
                              const struct M68KThunkEntry *thunks, ULONG num_thunks,
                              const struct M68KThunkEntry *gen_thunks, ULONG num_gen_thunks);
+ULONG  M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                     UWORD num_vectors, const struct M68KThunkEntry *thunks,
+                                     ULONG num_thunks);
 
 /* Lookup fake base by library name (used by OpenLibrary thunk) */
 ULONG  M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *name);

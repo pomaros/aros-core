@@ -50,8 +50,10 @@
         stat64(), fstat64(), readlink()
 
     INTERNALS
-        The handler's locate packet preserves the final link. For a link
-        or an exclusively locked entry, examine its parent directory.
+        dos.library's Lock() resolves soft links, so the path is first
+        probed with ReadLink(). Only a soft link is then looked up as an
+        entry of its parent directory by __stat64_from_path(); any other
+        object is described through its lock, exactly as stat64() does.
         Consult stat() documentation for details.
 
 ******************************************************************************/
@@ -59,6 +61,8 @@
     POSIXC_CWD_SCOPE_OR_RETURN(-1);
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
+    int res;
+    BPTR lock;
 
     /* check for empty path before potential conversion from "." to "" */
     if (PosixCBase->doupath && path && *path == '\0')
@@ -71,5 +75,45 @@
     if (path == NULL)
         return -1;
 
-    return __posixc_lstat_path(path, sb, TRUE);
+    /* A root or a trailing separator leaves no final component to preserve */
+    if (*FilePart((CONST_STRPTR)path) != '\0' && __path_is_softlink(path))
+    {
+        /* Lock() would follow a soft link to its target: examine the
+           entry in its parent directory instead. Keep that answer only
+           for a link; an ordinary object reached through a linked
+           directory is described through its lock, as stat() does. */
+        if (__stat64_from_path(path, sb) == 0 && S_ISLNK(sb->st_mode))
+            return 0;
+    }
+
+    lock = Lock(path, SHARED_LOCK);
+    if (!lock)
+    {
+        if (   IoErr() == ERROR_IS_SOFT_LINK
+            || IoErr() == ERROR_OBJECT_IN_USE)
+        {
+            /* either the file is already locked exclusively
+               or it is a soft link, in both cases only way
+               to get info about it is to find it in the
+               parent directory with the ExNext() function
+            */
+
+            SetIoErr(0);
+            return __stat64_from_path(path, sb);
+        }
+
+        /* SFS answers ERROR_OBJECT_WRONG_TYPE when a component of the
+           path is a file, as open() handles it */
+        if (IoErr() == ERROR_OBJECT_WRONG_TYPE)
+            errno = ENOTDIR;
+        else
+            errno = __stdc_ioerr2errno(IoErr());
+        return -1;
+    }
+
+    res = __stat64(lock, sb, FALSE);
+
+    UnLock(lock);
+
+    return res;
 }

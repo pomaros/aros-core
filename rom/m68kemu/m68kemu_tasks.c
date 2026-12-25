@@ -225,6 +225,78 @@ BOOL m68k_task_removed(struct M68KEmuContext *ctx)
     return stop && __atomic_load_n(stop, __ATOMIC_RELAXED);
 }
 
+/* One sleep with the waiter linked across the entire unlocked interval. */
+static ULONG wait_cycle(struct M68KEmuContext *ctx, struct M68KTaskState *ts,
+                        ULONG sigs, ULONG us)
+{
+    struct M68KChipsetWaiter waiter;
+    BOOL timed = us != 0xFFFFFFFFu && cia_wait_req(ts);
+
+    if (timed)
+    {
+        /* Even a pending IRQ goes through Wait so a reasserting source
+           cannot spin with the program lock or starve a requested signal. */
+        if (us == 0) us = 1;
+        if (us > 2000000) us = 2000000;
+        ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
+        ts->cia_req->tr_time.tv_secs = us / 1000000;
+        ts->cia_req->tr_time.tv_micro = us % 1000000;
+        SendIO(&ts->cia_req->tr_node);
+    }
+    chipset_wait_begin(ctx, &waiter);
+    m68k_gil_release_wait(ctx);
+    ULONG r = Wait(sigs | SIGF_M68KEMU);
+    if (timed)
+        timer_reap(&ts->cia_req->tr_node, TRUE);
+    SetSignal(0, SIGF_M68KEMU);
+    m68k_gil_obtain(ctx);
+    BOOL changed = chipset_wait_end(ctx, &waiter);
+    if (!ctx->faulted && !m68k_task_removed(ctx) && (timed || changed))
+        M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
+    return r;
+}
+
+/* The device owns this request. Only the private deadline goes to timer_reap().
+   Return FALSE to leave native collection and stopped waits to the device bridge. */
+BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    struct M68KTaskState *ts = m68k_ts(ctx);
+    struct IORequest *io = m->native;
+    ULONG addr = m->m68k;
+    struct MsgPort *port = io->io_Message.mn_ReplyPort;
+    ULONG consumed = 0;
+
+    if (!port || !ts->cur_cpu || ctx->gil.depth > 1 || ctx->faulted ||
+        m68k_task_removed(ctx) || CheckIO(io) || !cia_wait_req(ts))
+        return FALSE;
+
+    ULONG vbr = M68KEmu_GetVBR(ts->cur_cpu);
+    unsigned ipl = (M68KEmu_GetSR(ts->cur_cpu) >> 8) & 7;
+    while (!ctx->faulted && !m68k_task_removed(ctx) && !CheckIO(io))
+    {
+        ULONG sigs = 0;
+        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
+
+        if ((port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == ts->task &&
+            port->mp_SigBit < 32)
+            sigs = 1UL << port->mp_SigBit;
+        /* Even a signalling twin can be disarmed during the lock drop. */
+        if (us > 20000)
+            us = 20000;
+        consumed |= wait_cycle(ctx, ts, sigs, us) & sigs & ~SIGF_M68KEMU;
+        /* DOS can reclaim an embedded Process port during the sleep. */
+        if (m->native != io || m->m68k != addr || m->lost_process_port)
+            return FALSE;
+    }
+    BOOL done = CheckIO(io) != NULL && !m68k_task_removed(ctx);
+    if (done)
+        WaitIO(io);
+    if (consumed && !IsListEmpty(&port->mp_MsgList) &&
+        (port->mp_Flags & PF_ACTION) == PA_SIGNAL && port->mp_SigTask == ts->task)
+        SetSignal(consumed, consumed);
+    return done;
+}
+
 /* Wait() for sigs, or until the request completes, serving the timers */
 static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest *until)
 {
@@ -242,40 +314,14 @@ static ULONG wait_core(struct M68KEmuContext *ctx, ULONG sigs, struct IORequest 
     sigs &= ~SIGF_M68KEMU;
     for (;;)
     {
-        struct M68KChipsetWaiter waiter;
-        ULONG us;
-        BOOL timed, changed;
-
         if (until && CheckIO(until))
         {
             timer_reap(until, FALSE);
             SetSignal(0, SIGF_M68KEMU);
             return 0;
         }
-        us = m68k_chipset_wait_us(ctx, vbr, ipl);
-        timed = us != 0xFFFFFFFFu && cia_wait_req(ts);
-
-        if (timed)
-        {
-            /* Even a pending IRQ goes through Wait so a reasserting source
-               cannot spin with the guest lock or starve a requested signal. */
-            if (us == 0) us = 1;
-            if (us > 2000000) us = 2000000;
-            ts->cia_req->tr_node.io_Command = TR_ADDREQUEST;
-            ts->cia_req->tr_time.tv_secs = us / 1000000;
-            ts->cia_req->tr_time.tv_micro = us % 1000000;
-            SendIO(&ts->cia_req->tr_node);
-        }
-        chipset_wait_begin(ctx, &waiter);
-        m68k_gil_release_wait(ctx);
-        ULONG r = Wait(sigs | SIGF_M68KEMU);
-        if (timed)
-            timer_reap(&ts->cia_req->tr_node, TRUE);
-        SetSignal(0, SIGF_M68KEMU);
-        m68k_gil_obtain(ctx);
-        changed = chipset_wait_end(ctx, &waiter);
-        if (!ctx->faulted && !m68k_task_removed(ctx) && (timed || changed))
-            M68KEmu_ServiceWaitIRQs(ctx, ts->cur_cpu);
+        ULONG us = m68k_chipset_wait_us(ctx, vbr, ipl);
+        ULONG r = wait_cycle(ctx, ts, sigs, us);
         if (ctx->faulted || m68k_task_removed(ctx))
         {
             if (until)
@@ -1299,6 +1345,20 @@ static BOOL deliver_wbstartup(struct M68KEmuContext *ctx, struct MsgPort *port, 
     return TRUE;
 }
 
+static BOOL deliver_carrier(struct MsgPort *port, ULONG mmsg, UBYTE type, ULONG flags)
+{
+    struct M68KCarrier *c = AllocVec(sizeof(*c), MEMF_PUBLIC | MEMF_CLEAR | flags);
+
+    if (!c)
+        return FALSE;
+    c->msg.mn_Node.ln_Name = (STRPTR)carrier_name;
+    c->msg.mn_Length = sizeof(*c);
+    c->mmsg = mmsg;
+    c->type = type;
+    PutMsg(port, &c->msg);
+    return TRUE;
+}
+
 void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE type)
 {
     struct MsgPort *port;
@@ -1308,18 +1368,8 @@ void m68k_deliver(struct M68KEmuContext *ctx, ULONG mport, ULONG mmsg, UBYTE typ
     ctx->mem[mmsg + LN_TYPE] = type;
     if ((port = (struct MsgPort *)shadow_lookup(ctx, mport)))
     {
-        struct M68KCarrier *c;
-
-        if (type == NT_MESSAGE && deliver_wbstartup(ctx, port, mmsg))
-            return;
-        c = AllocVec(sizeof(*c), MEMF_PUBLIC | MEMF_CLEAR);
-        if (!c)
-            return;
-        c->msg.mn_Node.ln_Name = (STRPTR)carrier_name;
-        c->msg.mn_Length = sizeof(*c);
-        c->mmsg = mmsg;
-        c->type = type;
-        PutMsg(port, &c->msg);
+        if (type != NT_MESSAGE || !deliver_wbstartup(ctx, port, mmsg))
+            deliver_carrier(port, mmsg, type, 0);
         return;
     }
     if (!m68k_in_mem(ctx, mport, 34))
@@ -1506,6 +1556,46 @@ static BOOL sendpkt_port_owned(struct M68KEmuContext *ctx, ULONG port, struct Ms
         if (ctx->owned_ports[i] == native)
             return TRUE;
     return FALSE;
+}
+
+/* Match Signal's task and private-bit restrictions before touching a queue. */
+static BOOL input_port_signal(struct M68KEmuContext *ctx, struct Task *task, UBYTE bit)
+{
+    return bit < 32 && bit != SIGB_M68KEMU && task && m68k_ts_find(ctx, task);
+}
+
+BOOL m68k_input_putmsg(struct M68KEmuContext *ctx, ULONG port, ULONG msg)
+{
+    if (!sendpkt_span_valid(ctx, msg, M68K_SIZEOF_MESSAGE) || shadow_lookup(ctx, msg) ||
+        !sendpkt_span_valid(ctx, port, M68K_SIZEOF_MSGPORT) || m68k_fh_port(ctx, port) ||
+        sendpkt_overlap(msg, M68K_SIZEOF_MESSAGE, port, M68K_SIZEOF_MSGPORT))
+        return FALSE;
+
+    struct MsgPort *native = shadow_lookup(ctx, port);
+    if (native)
+    {
+        if (!sendpkt_port_owned(ctx, port, native) || (native->mp_Flags & PF_ACTION) != PA_SIGNAL ||
+            !input_port_signal(ctx, native->mp_SigTask, native->mp_SigBit) ||
+            !deliver_carrier(native, msg, NT_MESSAGE, MEMF_NO_EXPUNGE))
+            return FALSE;
+        ctx->mem[msg + LN_TYPE] = NT_MESSAGE;
+        return TRUE;
+    }
+
+    struct Task *task = shadow_lookup(ctx, m68k_read32(ctx, port + MP_SIGTASK));
+    UBYTE bit = ctx->mem[port + MP_SIGBIT];
+    ULONG list = port + MP_LIST, pred = m68k_read32(ctx, list + 8);
+
+    if ((ctx->mem[port + MP_FLAGS] & PF_ACTION) != PA_SIGNAL ||
+        !input_port_signal(ctx, task, bit) || !sendpkt_span_valid(ctx, pred, 4) ||
+        sendpkt_overlap(pred, 4, msg, M68K_SIZEOF_MESSAGE) ||
+        (pred != list && sendpkt_overlap(pred, 4, port, M68K_SIZEOF_MSGPORT)) ||
+        m68k_read32(ctx, pred) != list + 4)
+        return FALSE;
+    ctx->mem[msg + LN_TYPE] = NT_MESSAGE;
+    list_addtail(ctx, list, msg);
+    Signal(task, 1UL << bit);
+    return TRUE;
 }
 
 /* SendPkt() of a packet in program memory. Everything read from the

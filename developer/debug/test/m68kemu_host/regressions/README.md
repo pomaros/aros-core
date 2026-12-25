@@ -270,6 +270,17 @@ the program's memory and above 4 GB become handles that lead back to them;
 the same pointer gives the same handle. No pointer is dereferenced. The
 check does not run a thunk or a 68k program.
 
+## ReadArgs and FreeArgs
+
+Run `make -C developer/debug/test/m68kemu_host test-readargs` or
+`test-readargs-sanitize` from the repository root. The runner extracts
+the DOS argument and object thunks, shadow and handle operations, and
+memory accessors. A recording native parser checks the supplied source,
+help and work buffer. The fixture checks result copies, cursor and flag
+updates, error cleanup, both release orders for a `DOS_RDARGS` shadow,
+and a program-built structure alongside the D3-zero handle. It does
+not run the native parser or a 68k program.
+
 ## Process streams
 
 Run from the repository root:
@@ -751,6 +762,15 @@ under `arch/m68k-all/mathffp`. The vectors include a zero divisor, reversed
 operands, an equal comparison and a double comparison whose inputs differ
 only in the low word. This is a function-level host test.
 
+## Native return flags and SetFunction
+
+`make test-setfunction` and `make test-setfunction-sanitize` run 68k calls
+through Moira's A-line dispatcher and RTE. The caller uses `MOVEA.L D0,A0`
+before returning. The fixture checks D0 and SR for manual and generated
+thunks, including the `SPDiv` override. A replacement installed by
+`SetFunction()` branches on the original native entry's flags and returns
+its own flags to the program.
+
 ## 68k library loading bounds
 
 Run from the repository root:
@@ -977,7 +997,7 @@ that the manual thunk is
 the one registered for LVO -918 and, in the dispatcher's source, that
 manual thunks are tried before generated ones. It reads the shadow and
 handle limits, the Screen bitmap offset and the BitMap shadow layout from
-the same source tree, and the memory/bitmap flags and two DOS object types from
+the same source tree, and the memory/bitmap flags and DOS object types from
 its public headers. The recording C fixture supplies the native allocation
 and release of bitmaps and of DOS objects, the guest heap and the layout
 lookup over a 32 MiB guest arena; guest `ULONG` is 32-bit and native
@@ -987,7 +1007,7 @@ with another size, as bad. The native side hands out the one configured
 bitmap or, for the lifecycle group, bitmaps of a pool, and counts each
 one's releases.
 
-The fixture defines 205 checks in four groups. The 105 contract checks call the
+The bitmap contract checks call the
 thunk with a friend bitmap given as NULL, as a registered shadow, as a
 Screen's bitmap, as a handle and as a guest planar structure, each with
 three distinct, valid native bitmap objects. These replace the old synthetic
@@ -1058,23 +1078,22 @@ rasters back, with what the program drew copied into them, and its
 ownership record is released. The existing datatype
 fixture continues to exercise the same helper with read-only snapshots.
 
-The runner accepts the pre-projection source with `--source-root` too:
-absent plane helpers are omitted and context cleanup is a fixture no-op,
-so the added metadata, plane, coherence and rollback checks fail as test
-assertions rather than failing to extract a newly introduced function.
-This supports a before/after run without changing this fixture.
+The source tree must register the manual `VideoControl` thunk at -708.
+The runner extracts it with the tag converter, tag walker and the ColorMap,
+ViewPort and ViewPortExtra layouts. A native stub answers queries so the
+fixture can read the signed `DisplayClip` bounds through the program's item
+and replay the SET without changing the list. It also checks a mode ID,
+control tags and chained lists, a partial reply on error, a display handle
+and the zero data left on projection failure.
 
 The fixture prints a `FAIL:` line for a failed check, the `contract`,
 `failures`, `lifecycle` and `projection` group lines and a final
-`bitmap result: 205 checks, <n> failed` line. Its exit status is 1 when
+`bitmap result: <total> checks, <n> failed` line. Its exit status is 1 when
 any check failed, which make reports as an error. The contract and
 failures groups test the result projection and the rollback that the
-AllocBitMap change introduces: on a tree without that change the manual
-thunk is already registered, the runner prepares the same functions, and
-checks in both groups fail. The lifecycle group tests the paired
-`FreeBitMap`: on a tree whose LVO -924 is the generated thunk, which frees
-the native bitmap and keeps the guest BitMap registered, checks of that
-group fail and the other two groups pass. Sanitized runs disable leak
+AllocBitMap change introduces. The lifecycle group tests the paired
+`FreeBitMap` and catches a bitmap that stays registered after native free.
+Sanitized runs disable leak
 detection by default; `ASAN_OPTIONS` can override it.
 
 `--prepare-only --build-dir /tmp/bitmap-result` emits the actual production
@@ -1116,6 +1135,7 @@ The runner accepts `--source-root`, `--build-dir` and `--prepare-only`.
 `NewDTObjectA()`, including first-use initialization of its dispatcher
 and synchronization of the Gadget fields. It also checks filename
 validation, clipboard units, sources with no filename, and disposal.
+It checks that a truncated `GA_Previous` head is refused before native construction.
 The optional sanitizer
 target runs the same fixture with ASan and UBSan.
 
@@ -1382,6 +1402,25 @@ production includes without compiling or executing a test. These focused
 checks do not create a native process, take a real lock, execute the CPU or
 any guest code, or qualify a complete library or application.
 
+## GadTools menu strips
+
+```sh
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle
+make -C developer/debug/test/m68kemu_host test-menu-strip-lifecycle-sanitize
+```
+
+The fixture exercises the menu thunks with native GadTools and Intuition
+stubs. It links separately created titles, items and sub-items in program
+memory and checks the native order, `Window.MenuStrip`, `ItemAddress` and
+`IDCMP_MENUPICK` writeback of `CHECKED` and `NextSelect`. It also covers
+replacing links and freeing pieces while attached or after `ClearMenuStrip`.
+The shadow stub supplies the message code. The fixture does not draw menus.
+
+The layout stub places titles and rows in chain order. The fixture compares
+native and program positions before attachment and checks layout tags, font
+lifetime across partial layout, image-only handles, link rollback and a
+pending toggle delivered after Clear and Reset.
+
 ## String gadget extension flags
 
 Run from the repository root.
@@ -1546,11 +1585,29 @@ superclasses while keeping them for 68k dispatchers. Sanitized runs disable
 leak detection by default; `ASAN_OPTIONS` can override it. These focused
 checks do not run native `intuition.library` or any 68k code.
 
+The fake native string gadget receives the tags around `STRINGA_EditHook`
+without the hook on `NewObjectA`, `SetAttrsA`, `SetGadgetAttrsA`, `OM_SET`
+and `OM_UPDATE`. A 68k class sees the original list before forwarding
+`OM_NEW` to that gadget. The fixture also checks the IDCMP and backfill
+hooks in `tags_in`.
+
 The constructor case calls `SetAttrsA()`, `GetAttr()` and `DisposeObject()`
 from `OM_NEW` on an object that has yet to enter the guest registry. It checks
 guest dispatch and rejects an object of a different class, an odd address
 and calls on the unregistered object after construction has ended.
+For `GA_Previous`, the native class double reads and writes a native pointer.
+The fixture checks the big-endian list head and adjacent canary on success
+and failure, the old successor in both layouts, a mapped predecessor, invalid
+heads and a fresh `OM_NEW` message sent to a superclass.
 Use `--prepare-only` to extract the source without running the compiler.
+
+The class hook fixture also passes native image and gadget methods to a
+stand-in for the program's dispatcher. It checks the 68k offsets, state,
+frame dimensions, draw information and distinct render and `GadgetInfo`
+ports. A nested draw borrows the outer port. The extracted `SetAPen` thunk
+and `resolve_rp()` must reach the original native port and layer before
+the hook releases the temporary mapping. Native graphics and the generic
+structure shadow operations are stubs.
 
 ## BOOPSI guest-memory list methods (OM_ADDTAIL and OM_REMOVE)
 
@@ -2111,6 +2168,8 @@ guest and verifies that a failed open leaves the caller's key alone.
 Run `make test-device-base-version` in the same directory, or add `-sanitize`
 to the target. It checks version and revision on new and reused bases, and
 opens with a full library table or a NULL native `io_Device`.
+It also checks that only the library calls `OpenLibrary` when building
+library, device and CIA resource bases. Both CIA resources report 0.0.
 
 Run `make test-opendevice-fail-clear` there, or add `-sanitize` to the target.
 It checks request fields on success and failure, refusal of invalid requests,
@@ -2205,11 +2264,13 @@ Run `make test-audio-native-waitcycle` or `make test-audio-native-waitcycle-sani
 for running the same fixture against a separate baseline tree.
 
 The real audio worker dispatch runs against a recording Exec list and
-signal fixture. It checks active, idle and invalid cycle waits, an
-active abort, and reset's flush of active, cached, incoming, queued and
-cycle-wait requests, including the private acknowledgement for a flushed
-incoming WRITE. A break remains pending after a control acknowledgement.
+signal fixture with timer and AHI doubles.
+It checks active, idle and invalid cycle waits, active and queued aborts,
+and reset's flush of active, queued and cycle-wait requests. A write and
+reset already in the inbox exercise the write's private acknowledgement
+and FIFO cancellation. A break remains pending after a control acknowledgement.
 The fixture uses no AHI device or 68k program bridge.
+
 
 ## Native audio.device cycle-controls regression
 
@@ -2217,7 +2278,9 @@ Run `make -C developer/debug/test/m68kemu_host test-audio-native-cycle-controls`
 or add `-sanitize` to the target. The fixture checks FINISH, synchronized
 period and volume, and locks across multiple channels. It also checks
 private WRITE, CLEAR and UPDATE acknowledgements and synchronous reply
-callbacks that submit another command. Use
+callbacks that submit another command, including a queued WRITE flushed
+by RESET, FLUSH or FREE before its submission is acknowledged. A FLUSH reply
+callback waits for the cancelled WRITE's submitter-side reply. Use
 `--fixture cycle-controls` when calling the runner directly or
 `--fixture waitcycle` for the earlier cycle-wait tests. Pass
 `--source-root /path/to/aros` through `AUDIO_NATIVE_CYCLE_CONTROLS_ARGS`
@@ -2227,31 +2290,37 @@ to select a source tree with the same worker layout.
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-native-stop-start`
 or add `-sanitize` to the target. The fixture checks pause and resume
-with the active write, queued writes and AHI playback position. A direct
+with the active write, queued writes and the logical sample position. A direct
 runner invocation selects the stop-start checks by default. Pass
 `--source-root /path/to/aros` through `AUDIO_NATIVE_STOP_START_ARGS`
 to run the same fixture on the parent source tree. The write-start
 fixture also checks the guest CMD_READ result before, during and after
 a pause.
 
-## Native audio.device segmented cycles regression
+## Native audio.device mixer regression
 
 Run `make -C developer/debug/test/m68kemu_host test-audio-native-pervol`
 or add `-sanitize` to the target. Pass `--source-root /path/to/aros`
 through `AUDIO_NATIVE_PERVOL_ARGS` to select a tree with the same worker
-layout. The fixture records every AHI write the real audio worker sends.
+layout. The fixture records the real worker's linked writes to AHI unit 0
+and reads their 32-bit stereo samples when the model releases them.
+It checks the V6 open, sample type, volume, center position and unclipped
+sums of two full-volume channels on the same side at both sample extremes.
 
-A cycle longer than a segment, about 25 ms of sound, is sent as linked
-writes of that length, at most two in flight, each linked to the one
-before it. A cycle shorter than a segment stays a single write, and the
-next cycle of the same write waits linked behind it. The checks cover an
-immediate period and volume change reaching the next segment queued, a
-synchronized change starting with the next cycle, FINISH with and
-without SYNCCYCLE, an abort ending both writes in flight, and a pause
-and resume inside a segment. An ADCMD_PERVOL already waiting on the
-worker port when a cycle starts is applied to its first segment, while a
-different command waiting first keeps the order. Write and cycle-wait
-replies and the cycle count stay as they were. No AHI device runs.
+The checks cover the primer and two-slot stream, immediate and synchronized
+period and volume, phase and deadlines across boundary period changes
+including an immediate PERVOL at a write boundary,
+finite cycles and loops, FINISH, stamped STOP and abort,
+FIFO commands at a boundary, and paused sample position. They cover buffer
+reuse after a logical reply, refills at a block edge, CMD_READ invalidating
+a join, full-mask allocation retries and cancellation of a zero-mask
+allocation. Separate timer and AHI doubles exercise future clock-rate
+correction, late refills joining across the ring limit, and held-slot
+recovery after silence or sustained writes. They also cover ordered output faults,
+timer cancellation and bounded close with held AHI writes. The AHI double
+completes requests in FIFO order and records their samples. Its deadlines
+model slot releases. Native AHI voice handovers and audible timing require
+a target.
 
 ## Allocating OpenDevice with a locked audio channel
 
@@ -2269,7 +2338,8 @@ owner closes. A failed
 open with the existing allocation key must leave the owner's channels
 and worker intact and return failure to the generated device wrapper.
 The fixture also checks cleanup when a first open fails and preserves
-Ctrl-C during startup and close, including when no signal is free. The Exec double models
+Ctrl-C during startup and close, including when no signal is free. A failed
+timer open exercises the worker's resource unwind. The Exec double models
 the public count update and overlaps open and close at that boundary.
 It models expunge during startup and shutdown. A PID lookup misses the live
 worker after acknowledgement. Both failed startup and last close by a
@@ -2533,6 +2603,18 @@ The fixture includes observations derived from master at `9a0c82c1` and
 regressions for later chipset changes. The sequence covers custom and CIA byte
 and word accesses, beam rollover, IRQ priority and cadence, CIA masks and
 timer deadlines, Paula DMA requests and isolation between contexts.
+The scripted E clock checks late VBlank polls, coalescing after a gap,
+low-word rollover and the remaining wait at 1 MHz and 709379 Hz.
+Forced PORTS, EXTER and AUD0 requests exercise server priority, masking,
+Z flag claims and vector precedence. For each of AUD0-AUD3, the wait path
+checks that a program's request is due immediately and dispatched once
+without a private audio allocation.
+Startup reads match the running PAL A1200 for INTENAR, DMACONR, ADKCONR
+and POTGOR. The program checks VERTB before adding a server, masks and
+resumes frame delivery, removes the server, reads INTENAR and adds it
+again, and checks SOFTINT before calling the real `Cause`
+thunk. A recording callback distinguishes that call from the separate
+acknowledgement of an explicit SOFTINT request.
 The runner uses the chipset module when present. For master it extracts the
 equivalent clock, CIA and Paula code from their original files. Both paths
 use the selected tree's CPU callbacks and interrupt polling code with a
@@ -2560,6 +2642,10 @@ The checks cover the initial write, later writes and changes to period
 and volume while DMA is active. A quick period or volume update must
 skip WaitIO. The delayed flush exercises the shared control path after
 the device clears IOF_QUICK and checks reply signalling and GIL restoration.
+After a private write fails, the fixture checks that the channel bit clears
+without an audio request or automatic retry. Setting the bit again, with or
+without a prior clear, must submit one write and latch the request on success.
+The stub distinguishes a plain abort from losing the channel to another program.
 At `cbfa7f45`, the device sees zero flags on writes and only IOF_QUICK on
 controls. No Moira checkout or native audio device is required.
 
@@ -2635,6 +2721,12 @@ clock and timer replace the native timer device. The runner reports each
 case and exits 1 if any case fails. All three are expected to fail on
 `a5e0f148`.
 
+The timer `WaitIO()` and `DoIO()` cases run with all user signals allocated.
+They check `DoIO()` submission through `BeginIO()` and quick return,
+VBlank deadlines inside the call, outer registers, quick and completed
+requests, stale and shared signals, ignored and foreign ports, reuse from a server
+and `AbortIO()`.
+
 ## Chipset sources armed during Wait
 
 ```sh
@@ -2656,7 +2748,7 @@ return mask. All four are expected to fail on `a946d89f`.
 ## input.device handlers
 
 `make test-input-handlers` runs the host fixture against the actual handler
-bridge, the Exec Signal thunk and the program lock's queue, with doubles for
+bridge, the Exec memory, Signal and PutMsg paths and the program lock's queue, with doubles for
 the input device, the guest tasks' side of the lock and guest invocation. It checks signed native priority, duplicate and failed
 registration, DoIO/SendIO/BeginIO completion, chain removal, modification and
 insertion, tablet payloads, malformed results, GIL contention, faulted and
@@ -2671,8 +2763,17 @@ Unrelated null events reach the handler on a yield or with a free lock.
 After the actual drop and reuse step, a handler installed by the task at
 the reused address consumes a fresh raw-key event. Native process creation
 and 68k handler invocation use stand-ins here.
+It uses the callback thunk selector and console conversion thunk to check that
+`RawKeyConvert()` returns a character and preserves the chain for the next
+handler and that a later `BeginIO()` ends that invocation, with
+`test_moira_exec` checking D0, the stack on return and the reason for refusal.
+The handler allocates with `AllocMem()` and posts with `PutMsg()` to a
+program port. The receiving task frees the message with `FreeMem()`.
+The fixture also checks a handler freeing memory itself, including
+`AllocVec()` and `FreeVec()`, and a refused port passing the chain through.
 `test_moira_exec` also exercises the callback CPU with 68k instructions for
-Signal, a returned chain head, the instruction limit and a refused Wait.
+Signal and its Z flag, a returned chain head, the instruction limit, a refused Wait,
+and allocation, posting, freeing and context teardown with a live allocation.
 
 `make test-input-handlers-sanitize` runs the focused fixture with AddressSanitizer
 and UndefinedBehaviorSanitizer. Use `run_input_handlers.py --source-root PATH`
@@ -2920,6 +3021,22 @@ coexistence with an ordinary screen without tracing that screen as a
 bitmap request, and release of the older copy when a second custom
 screen takes over.
 
+## Backfill tags and Window input
+
+```sh
+make -C developer/debug/test/m68kemu_host test-backfill
+make -C developer/debug/test/m68kemu_host test-backfill-sanitize
+```
+
+`run_backfill.py` extracts the window and screen open thunks, Window setup,
+port synchronization and the `ModifyIDCMP` thunk. Native calls are doubles.
+The fixture checks backfill tags and screen clearing. It opens a window with
+`OpenWindowTagList`, saves `IDCMPFlags` from the program's copy, narrows input
+and restores the saved mask, checking the port and signal bit throughout.
+On reused storage it checks native scalar fields, initially clear `UserData`
+and a zero opening mask, then enables and disables input and checks that
+the port appears and disappears while the program's `UserData` survives.
+
 ## OpenScreen() / OpenScreenTagList() font and mode requests
 
 ```sh
@@ -3036,6 +3153,11 @@ relocated Line-F vector that held the fault stub. The checks cover isolation bet
 `M68KEmu_RunTask` CPUs, `M68KEmu_Call68k` inheritance of the caller's
 `tc_TrapCode`, and rejection on the input callback CPU (`ts == nullptr`).
 
+Vector 10 bypasses `tc_TrapCode`. The separate `test_moira_exec` fixture
+steps an unclaimed A-line word between library calls with a counting
+handler at the original or relocated vector. It checks the stacked PC,
+the return after the word and bounded fault delivery without a handler.
+
 A handler that uses stack and chains without restoring SP can still push
 the stub's Line-A frame below the floor.
 
@@ -3086,6 +3208,9 @@ request creates no shadow, a stale launcher entry cannot claim the reserved
 root slot, and missing layout, OOM,
 low-memory guard and out-of-bounds shadow refusals fail safely without touching
 native Exec.
+The ExecBase refresh also checks that a native sync preserves `AttnFlags`.
+`test_engine.cpp` checks the word and the 68k startup test of `AFF_68881`
+after root CPU selection.
 
 ## Device requests at task exit
 
@@ -3107,6 +3232,8 @@ exit; a unitless request skipping `AbortIO()` and closing if it completes
 within the bound or deferring otherwise; a departing Process exiting during
 the close drain lock drop without calling `WaitIO()` on the lost port; and
 a peer collecting a request before Process exit sets `lost_process_port`).
+A nested timer `WaitIO()` cannot take the outer waiter's slot. A peer
+`GetMsg()` during collection leaves no reply for a second removal.
 A stopped timer `DoIO()` clears its waiting mark without copying out the result.
 `test-input-handlers` covers `CloseDevice()` on `input.device`, including
 handler removal and linked handler replies. Cleanup leaves the binding and
@@ -3130,7 +3257,7 @@ defers if it needs a private queue and allocation fails.
 The completion poll is bounded per request. Native Paula, abort,
 synchronous I/O, close, input handler removal and program lock
 reacquisition can outlast it. Synchronous audio `DoIO()` can block
-when its existing port cannot wake the caller. `WaitIO()` retains
+when its existing port cannot wake the caller. Audio `WaitIO()` retains
 its native waiting behavior. An eligible non-quick refusal writes
 `IOERR_UNITBUSY` and posts no reply. The program must serialize
 collection through `WaitIO()` and `GetMsg()`.

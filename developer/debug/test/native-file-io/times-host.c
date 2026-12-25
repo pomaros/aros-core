@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#define stricmp(a, b) strcasecmp((const char *)(a), (const char *)(b))
 #include <sys/time.h>
 #include <time.h>
 
@@ -34,7 +36,11 @@ typedef void *BPTR;
 #define _FCB_ISDIR 1U
 struct DateStamp { LONG ds_Days, ds_Minute, ds_Tick; };
 
-typedef struct { int handle_is_lock; void *handle; unsigned privflags; int locked; } fcb;
+#define _FCB_PIDFD (1U << 7)
+#define O_WRONLY 1
+#define O_RDWR 2
+typedef struct { int handle_is_lock; void *handle; unsigned privflags; int locked;
+    int flags; struct DateStamp *closedate; int holds; } fcb;
 typedef struct { fcb *fcb; } fdesc;
 
 static int ioerror, gmtoffset, allocs, frees, locks, unlocks, fcb_depth;
@@ -103,6 +109,17 @@ static BOOL SetFileDate(CONST_STRPTR name, struct DateStamp *ds)
 static fdesc *__getfdesc(int fd) { return fd == 3 ? &descriptors[0] : fd == 4 ? &descriptors[1] : NULL; }
 static void __fcb_lock(fcb *f) { assert(f); fcb_depth++; }
 static void __fcb_unlock(fcb *f) { assert(f); fcb_depth--; }
+static int hold_calls;
+static int __getfdslots(void) { return 6; }
+static fcb *__fcb_hold(int fd, int *error)
+{
+    fdesc *desc = __getfdesc(fd);
+    *error = 0;
+    if (!desc) return NULL;
+    desc->fcb->holds++; hold_calls++;
+    return desc->fcb;
+}
+static void __fcb_put(fcb *f) { assert(f->holds > 0 && !fcb_depth); f->holds--; }
 static int __at_isabsolute(const char *path) { return strchr(path, ':') != NULL || path[0] == '/'; }
 static int __at_enter(int dirfd, BPTR *oldcd, BPTR *dirlock)
 {
@@ -240,6 +257,19 @@ int main(void)
     reset(); tv[1].tv_usec = 1000000;
     assert(aros_test_utimes("WORK:f", tv) == -1 && errno == EINVAL && sets == 0);
     reset(); assert(aros_test_utimes(NULL, NULL) == -1 && errno == EFAULT);
+
+    /* A file this program has open for writing gets the date at its close
+       too; one open for reading, or under another name, does not. */
+    tv[1].tv_usec = 640000;
+    assert(!file_fcb.closedate && !dir_fcb.closedate && hold_calls > 0);
+    reset(); file_fcb.flags = O_RDWR; dir_fcb.flags = O_RDWR;
+    assert(aros_test_utimes("WORK:f", tv) == 0 && file_fcb.closedate && !dir_fcb.closedate);
+    assert(!memcmp(file_fcb.closedate, &last_date, sizeof(last_date)));
+    /* The date is with the open file when it cannot be set now. */
+    reset(); set_fails = 1; set_error = ERROR_WRITE_PROTECTED;
+    assert(aros_test_utimes("WORK:f", tv) == 0);
+    assert(!file_fcb.holds && !dir_fcb.holds && !fcb_depth);
+    FreeVec(file_fcb.closedate); file_fcb.closedate = NULL;
 
     assert(locks == unlocks);
     assert(allocs == frees);

@@ -290,9 +290,14 @@ static void m68k_paula_free(struct M68KEmuContext *ctx)
 }
 static ULONG m68k_bptr_out(struct M68KEmuContext *ctx, BPTR b) { (void)ctx; return (ULONG)(b ? 0x20000000u : 0); }
 static ULONG M68KEmu_FindLibBase(struct M68KEmuContext *ctx, const char *n) { (void)ctx; (void)n; return 0x400; }
-static ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, ULONG id, const char *n, ULONG max,
-                                  const void *t, ULONG tc, const void *g, ULONG gc)
-{ (void)ctx; (void)id; (void)n; (void)max; (void)t; (void)tc; (void)g; (void)gc; return 0x400; }
+static ULONG M68KEmu_SetupDeviceOrResource(struct M68KEmuContext *ctx, const char *name,
+                                           UWORD vectors, const struct M68KThunkEntry *tab,
+                                           ULONG count)
+{
+    (void)ctx; (void)name;
+    (void)vectors; (void)tab; (void)count;
+    return 0x400;
+}
 
 static struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task)
 {
@@ -565,7 +570,10 @@ static void BeginIO(struct IORequest *io)
         g_child_hold_cleared_mask[1] = 0;
         return;
     }
+    BOOL synchronous = io->io_Device == &g_dev_timer && (io->io_Flags & IOF_QUICK);
     SendIO(io);
+    if (synchronous)
+        complete_req(req_state(io), 0);
 }
 
 static BYTE DoIO(struct IORequest *io)
@@ -755,6 +763,13 @@ static BOOL runner_removed;
 static void stop_during_io(void)
 {
     runner_removed = TRUE;
+}
+
+static BOOL m68k_wait_timer(struct M68KEmuContext *ctx, const struct M68KIoMap *m)
+{
+    (void)ctx;
+    (void)m;
+    return FALSE;  /* No running CPU in this fixture. */
 }
 
 static BOOL m68k_task_removed(struct M68KEmuContext *ctx)
@@ -1660,6 +1675,38 @@ static void test_close_in_flight(void)
     g_m1_slot = NULL;
     g_m1_state = NULL;
     g_delay_hook = NULL;
+}
+
+static void test_late_reply_port(ULONG stale)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    g_next_open_null_unit = TRUE;
+    ULONG result = open_dev(&ctx, addr, stale, "timer.device");
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    CHECK(result == 0 && m && m->ownport && m->native->io_Message.mn_ReplyPort == m->ownport &&
+          !shadow_lookup(&ctx, stale) && m68k_read32(&ctx, addr + IO_REPLYPORT) == stale,
+          "OpenDevice uses a private queue without following or changing a stale port");
+    if (!m)
+        return;
+
+    struct MsgPort *temporary = m->ownport;
+    ULONG port = make_68k_port(&ctx, 0x1000, 17);
+    m68k_write32(&ctx, addr + IO_REPLYPORT, port);
+    send_io(&ctx, addr);
+    DevReqState *state = req_state(m->native);
+    struct MsgPort *twin = shadow_lookup(&ctx, port);
+    if (state && state->in_flight)
+        complete_req(state, 0);
+    CHECK(is_freed(temporary) && !m->ownport && twin &&
+          twin->mp_MsgList.lh_Head == &m->native->io_Message.mn_Node &&
+          wait_io(&ctx, addr) == 0 && list_is_empty(&twin->mp_MsgList) && !m->pending,
+          "SendIO releases the temporary queue and WaitIO collects from the new port");
+    close_dev(&ctx, addr);
 }
 
 static void test_waitio_keeps_waiting(void)
@@ -2841,6 +2888,39 @@ static void run_all_scenarios(void)
 #endif
 }
 
+static void test_timer_collector(void)
+{
+    struct M68KEmuContext ctx;
+    struct Process owner, peer;
+    const ULONG addr = 0x2000;
+
+    setup_ctx(&ctx, &owner, &peer);
+    g_cur_task = &owner.pr_Task;
+    if (open_dev(&ctx, addr, make_68k_port(&ctx, 0x1000, 17), "timer.device"))
+        abort();
+    send_io(&ctx, addr);
+    struct M68KIoMap *m = io_find(&ctx, addr);
+    DevReqState *state = req_state(m->native);
+    m->waiting = TRUE;
+    CHECK(wait_io(&ctx, addr) == IOERR_NOCMD && m->waiting && m->queued && !state->waits,
+          "nested timer WaitIO leaves the collector and request in place");
+    m->waiting = FALSE;
+
+    g_race_ctx = &ctx;
+    g_peer_getmsg_req = state;
+    g_peer_getmsg_port = m->native->io_Message.mn_ReplyPort;
+    g_peer_getmsg_got = 0;
+    g_gil_release_hook = race_peer_getmsg_during_delay;
+    CHECK(wait_io(&ctx, addr) == IOERR_ABORTED && g_peer_getmsg_got == addr &&
+          !state->double_removes && !m->waiting && !m->queued && !m->pending,
+          "GetMsg during timer WaitIO removes the reply only once");
+    g_peer_getmsg_req = NULL;
+    g_peer_getmsg_port = NULL;
+    g_race_ctx = NULL;
+    close_dev(&ctx, addr);
+    g_cur_task = NULL;
+}
+
 static void test_stopped_doio(void)
 {
     struct M68KEmuContext ctx;
@@ -2864,6 +2944,7 @@ static void test_stopped_doio(void)
 
 int main(void)
 {
+    test_timer_collector();
     test_stopped_doio();
     test_input_reply_cleanup(INPUT_REPLY_LINKED, FALSE);
     test_input_reply_cleanup(INPUT_REPLY_LINKED, TRUE);
@@ -2873,6 +2954,8 @@ int main(void)
     test_input_reply_cleanup(INPUT_REPLY_DEQUEUED, TRUE);
     test_audio_start_only();
     test_waitio_keeps_waiting();
+    test_late_reply_port(sizeof(g_arena) + 1);
+    test_late_reply_port(sizeof(g_arena) - 16);
     test_close_in_flight();
     run_all_scenarios();
     printf("device_ioreqs_cleanup: %d checks, %d failures\n", g_checks, g_fails);

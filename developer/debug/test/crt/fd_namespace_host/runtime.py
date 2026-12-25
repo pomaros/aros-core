@@ -35,6 +35,7 @@ parts={
  'SPACE':block(source,'static struct __fd_namespace *__fd_space('),
  'CURRENT_SPACE':block(source,'struct __fd_namespace *__fd_namespace_current('),
  'REGISTRY':block(source,'static int __fdlib_available('),
+ 'RESERVED':source[source.index('static fdesc __fd_reserved;'):source.index('/* TODO: Add locking')],
  'TABLE_LOCK':block(source,'void __fdesc_lock('),
  'TABLE_UNLOCK':block(source,'void __fdesc_unlock('),
  'OWNER':block(locks,'static struct __fd_namespace *owner_namespace('),

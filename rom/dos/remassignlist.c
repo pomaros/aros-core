@@ -1,6 +1,5 @@
 /*
-    Copyright (C) 2026 John KNIPPER <code@jkn.me>.
-    Copyright (C) 1995-2013, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: RemAssignList() - Remove an entry from a multi-dir assign.
 */
@@ -24,124 +23,119 @@
         struct DosLibrary *, DOSBase, 106, Dos)
 
 /*  FUNCTION
-        Remove an entry from a multi-dir assign. The entry removed will be
-        the first one that the SameLock() function called on the 'lock'
-        parameter returns that they belong to the same object.
-
-        The entry for this lock will be removed from the lock, and the
-        lock for the entry in the list will be unlocked.
+        Remove the first target of an assign that SameLock() identifies as
+        the same object as lock. The stored lock is released. If the primary
+        target is removed, the next target, if present, becomes primary and
+        its filesystem handler is used. If no target remains, the assign is
+        removed.
 
     INPUTS
-        name    - Name of the device to remove lock from. This should
-                  not contain the trailing ':'.
-        lock    - Lock on the object to remove from the list.
+        name - NUL-terminated assign name without a trailing colon.
+        lock - Lock identifying the target to remove. The caller retains
+               ownership of this lock.
 
     RESULT
-        success - Have we actually succeeded
+        Nonzero if a matching target was removed, zero otherwise.
 
     NOTES
-
-    EXAMPLE
-
-    BUGS
-        If this is the first lock in a list, this will not set
-        dol_Device/dol_Unit correctly.
+        An unresolved deferred or non-binding assign has no primary lock
+        to remove.
 
     SEE ALSO
-
-    INTERNALS
+        AssignAdd(), AssignAddToList(), AssignLock(), SameLock()
 
 *****************************************************************************/
 {
     AROS_LIBFUNC_INIT
-    ULONG index = 0, retries = 0;
-    struct assign_generation expected = {0, 0};
-    BOOL have_generation = FALSE;
 
-    if (!name || !*name || !lock) {
-        SetIoErr(ERROR_BAD_NUMBER);
+    struct DosList *dl = NULL;
+    BOOL res = DOSFALSE;
+
+    D(bug("RemAssignList: name = \"%s\", lock = $%lx\n", name, lock));
+    if (lock == BNULL)
         return DOSFALSE;
-    }
-    for (;;) {
-        struct assign_generation generation, current;
-        struct DosList *dl;
-        struct AssignList *member = NULL, **link = NULL;
-        SIPTR error = 0;
-        LONG kind = -1;
-        BPTR snapshot, detached = BNULL;
-        BOOL same, removed_entry = FALSE;
-        snapshot = dup_assign_member(name, index, &generation, NULL,
-            &kind, &error, DOSBase);
-        if (!snapshot) {
-            if (error == ERROR_NO_MORE_ENTRIES && have_generation &&
-                    (expected.low != generation.low || expected.high != generation.high)) {
-                index = 0; have_generation = FALSE;
-                if (++retries == 64) break;
-                continue;
+
+    dl = LockDosList(LDF_ASSIGNS | LDF_WRITE);
+
+    while (!res && (dl = FindDosEntry(dl, name, LDF_ASSIGNS)))
+    {
+        struct AssignList *al, *lastal = NULL;
+
+        if (dl->dol_Type != DLT_DIRECTORY && dl->dol_Type != DLT_LATE)
+            continue;
+
+        al = dl->dol_misc.dol_assign.dol_List;
+
+        /*
+            We have a matching element, lets find the correct
+            member to remove. Initially check the inline lock.
+        */
+
+        if (dl->dol_Lock != BNULL && SameLock(dl->dol_Lock, lock) == LOCK_SAME)
+        {
+            /*
+                Promote the first secondary lock to the primary target.
+            */
+
+            if (al != NULL && al->al_Lock == BNULL)
+            {
+                SetIoErr(ERROR_OBJECT_WRONG_TYPE);
+                break;
             }
-            if (error == ERROR_NO_MORE_ENTRIES) error = ERROR_OBJECT_NOT_FOUND;
-            else if (!error) error = ERROR_OBJECT_WRONG_TYPE;
-            SetIoErr(error);
-            return DOSFALSE;
-        }
-        /* A previous non-match is only meaningful for this generation. */
-        if (have_generation && (expected.low != generation.low ||
-                expected.high != generation.high)) {
-            UnLock(snapshot);
-            index = 0; have_generation = FALSE;
-            if (++retries == 64) break;
-            continue;
-        }
-        same = SameLock(snapshot, lock) == LOCK_SAME;
-        UnLock(snapshot); /* no DOS list guard during any handler wait */
-        dl = LockDosList(LDF_ALL | LDF_WRITE);
-        dl = FindDosEntry(dl, name, LDF_ASSIGNS);
-        current = assign_generation_current(DOSBase);
-        if (!dl || dl->dol_Type != DLT_DIRECTORY ||
-                generation.low != current.low || generation.high != current.high) {
-            UnLockDosList(LDF_ALL | LDF_WRITE);
-            index = 0; have_generation = FALSE;
-            if (++retries == 64) break;
-            continue;
-        }
-        if (!same) {
-            expected = generation; have_generation = TRUE; ++index;
-            UnLockDosList(LDF_ALL | LDF_WRITE);
-            continue;
-        }
-        if (index == 0) {
-            detached = dl->dol_Lock;
-            member = dl->dol_misc.dol_assign.dol_List;
-            if (member) {
-                dl->dol_Lock = member->al_Lock;
+
+            UnLock(dl->dol_Lock);
+
+            if (al)
+            {
+                dl->dol_misc.dol_assign.dol_List = al->al_Next;
+                dl->dol_Lock = al->al_Lock;
                 dl->dol_Task = ((struct FileLock *)BADDR(dl->dol_Lock))->fl_Task;
-                dl->dol_misc.dol_assign.dol_List = member->al_Next;
-            } else {
-                RemDosEntry(dl);
-                removed_entry = TRUE;
+                FreeVec(al);
             }
-        } else {
-            ULONG ordinal;
-            link = &dl->dol_misc.dol_assign.dol_List;
-            for (ordinal = 1; ordinal < index; ++ordinal)
-                link = &(*link)->al_Next;
-            member = *link;
-            detached = member->al_Lock;
-            *link = member->al_Next;
+            else
+            {
+                RemDosEntry(dl);
+                FreeVec(dl->dol_misc.dol_assign.dol_AssignName);
+                FreeDosEntry(dl);
+            }
+            
+            res = DOSTRUE;
         }
-        assign_generation_changed(DOSBase);
-        UnLockDosList(LDF_ALL | LDF_WRITE);
-        UnLock(detached);
-        FreeVec(member);
-        if (removed_entry) {
-            FreeVec(dl->dol_misc.dol_assign.dol_AssignName);
-            FreeDosEntry(dl);
-        }
-        SetIoErr(0);
-        return DOSTRUE;
-    }
-    SetIoErr(ERROR_OBJECT_IN_USE);
-    return DOSFALSE;
+        else
+        {
+            while (al)
+            {
+                if (al->al_Lock != BNULL && SameLock(al->al_Lock, lock) == LOCK_SAME)
+                {
+                    /* Remove this element. Singly linked list */
+                    if (lastal == NULL)
+                    {
+                        /* First element of list... */
+                        dl->dol_misc.dol_assign.dol_List = al->al_Next;
+                    }
+                    else
+                    {
+                        lastal->al_Next = al->al_Next;
+                    }
+
+                    UnLock(al->al_Lock);
+                    FreeVec(al);
+                    al = NULL;
+                    res = DOSTRUE;
+                }
+                else
+                {
+                    lastal = al;
+                    al = al->al_Next;
+                }
+            }
+        } /* in the assignlist */
+
+    } /* the assign exists */
+
+    UnLockDosList(LDF_ASSIGNS | LDF_WRITE);
+
+    return res;
 
     AROS_LIBFUNC_EXIT
 } /* RemAssignList */

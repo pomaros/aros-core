@@ -428,7 +428,7 @@ LONG __WaitSelect(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exeptfd
     w->sb = 0;
     ObtainSyscallSemaphore(libPtr);
     error = selscan(libPtr, w, readfds, writefds, exeptfds,
-                obits, nfds, &retval, &selitemcount);
+                    obits, nfds, &retval, &selitemcount);
     ReleaseSyscallSemaphore(libPtr);
 
     /*
@@ -478,7 +478,7 @@ LONG __WaitSelect(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exeptfd
 
                 ObtainSyscallSemaphore(libPtr);
                 error = selscan(libPtr, w, readfds, writefds, exeptfds,
-                            obits, nfds, &retval, &selitemcount);
+                                obits, nfds, &retval, &selitemcount);
                 ReleaseSyscallSemaphore(libPtr);
                 if(error || retval) {
                     ObtainSemaphore(&select_semaphore);
@@ -525,9 +525,7 @@ LONG __WaitSelect(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exeptfd
                          * changed; it is now accepted to call it even after the timeout
                          * has expired.
                          */
-                        if(error == ERESTART)
-                            error = 0;
-                        else if(error == EWOULDBLOCK)
+                        if(error == ERESTART || error == EWOULDBLOCK)
                             error = 0;
 
                         break;		/* do not scan now */
@@ -541,7 +539,7 @@ LONG __WaitSelect(ULONG nfds, fd_set *readfds, fd_set *writefds, fd_set *exeptfd
                 w->sb = 0;
                 ReobtainSyscallSemaphore(libPtr);
                 error = selscan(libPtr, w, readfds, writefds, exeptfds,
-                            obits, nfds, &retval, &selitemcount);
+                                obits, nfds, &retval, &selitemcount);
                 ReleaseSyscallSemaphore(libPtr);
                 if(error || retval)
                     break;
@@ -751,12 +749,8 @@ unselect(register struct newselbuf *sb)
         register struct newselitem *si = &sb->s_item[i];
 
         /*
-         *	We remove this item from its device chain, and the next
-         *	item's back pointer then leads to our predecessor: without
-         *	that, removing the next item later wrote through a pointer
-         *	into this one, which may be freed by then. If selwakeup
-         *	already got to it (si_prev leads to its own si_next, which
-         *	is NULL), then this is a nop.
+         *	We remove this item from its device chain.
+         *	If selwakeup already got to it, then this is a nop.
          */
 
         if((*si->si_prev = si->si_next) != NULL)
@@ -775,12 +769,11 @@ void selwakeup(struct newselitem **hdr)
 
     ObtainSemaphore(&select_semaphore);
 
-    for(si = *hdr; si != 0; si = next) {
+    for(si = *hdr; si != NULL; si = next) {
         register struct newselbuf *sb;
         int old_state;
 
-        /* for when unselect tries to dequeue this item: it is off the
-           chain, so it leads nowhere and unselect writes only into it */
+        /* off the chain: unselect then has nothing to unlink */
         next = si->si_next;
         si->si_next = NULL;
         si->si_prev = &si->si_next;
@@ -987,21 +980,26 @@ LONG closeSocketLocked(LONG fd, struct SocketBase *libPtr)
     register int error;
     struct socket *so;
 
-    /* Validate before indexing either the pointer table or its bitmap. */
     if((ULONG)fd >= (ULONG)libPtr->dTableSize || libPtr->dTable == NULL) {
         error = EBADF;
         goto Return;
     }
-    if(!FD_ISSET(fd, (fd_set *)(libPtr->dTable + libPtr->dTableSize))) {
+
+    /*
+     * Check from used sockets bitmask if this socket is in use
+     */
+    if(! FD_ISSET(fd, (fd_set *)(libPtr->dTable + libPtr->dTableSize))) {
         error = EBADF;
         goto Return;
     }
 
-    /* A refused callback leaves the descriptor and socket untouched. */
+    /*
+     * If the link library cannot free the fd, then we cannot do it either.
+     */
     if(libPtr->fdCallback)
-        if((error = AROS_UFC2(int, libPtr->fdCallback,
+        if(error = AROS_UFC2(int, libPtr->fdCallback,
                              AROS_UFCA(int, fd, D0),
-                             AROS_UFCA(int, FDCB_FREE, D1))) != 0)
+                             AROS_UFCA(int, FDCB_FREE, D1)))
             goto Return;
 
     FD_CLR(fd, (fd_set *)(libPtr->dTable + libPtr->dTableSize));
