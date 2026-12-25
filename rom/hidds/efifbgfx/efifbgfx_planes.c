@@ -43,11 +43,13 @@ static struct FBPlanes *planes_get(struct EFIFBGfx_staticdata *xsd)
 
     if (fp)
         return fp;
-    /* The key needs 32 bits with some to spare for the alpha */
-    if ((hw->bytesperpixel != 4) || hw->present || !~(hw->redmask | hw->greenmask | hw->bluemask))
+    if ((hw->bytesperpixel != 4) || hw->present)
         return NULL;
     fp = OpenResource(FBPLANES_NAME);
     if (!fp || (fp->fp_Version != FBPLANES_VERSION) || !fp->fp_Ready(fp))
+        return NULL;
+    /* Without an alpha plane the pixels need bits to spare for it */
+    if (!fp->fp_Alpha && !~(hw->redmask | hw->greenmask | hw->bluemask))
         return NULL;
     xsd->planes = fp;
     return fp;
@@ -76,6 +78,8 @@ static void planes_key(struct EFIFBGfx_staticdata *xsd, BOOL on)
     hw->keycolor = key_bits((HIDD_DISPLAY_DEFAULT_COLORKEY >> 16) & 0xff, hw->redmask)
                  | key_bits((HIDD_DISPLAY_DEFAULT_COLORKEY >>  8) & 0xff, hw->greenmask)
                  | key_bits( HIDD_DISPLAY_DEFAULT_COLORKEY        & 0xff, hw->bluemask);
+    hw->alpha      = xsd->planes->fp_Alpha;
+    hw->alphapitch = xsd->planes->fp_AlphaPitch;
     hw->keyed    = on;
     visible = xsd->visible;
     UNLOCK_FRAMEBUFFER(xsd);

@@ -11,11 +11,12 @@
     AddResource(), at any time, and the driver then offers its display's
     clients one overlay plane for video.
 
-    The plane lies below the framebuffer, which is blended over it by the
-    alpha the driver writes to the bits of a pixel its colour masks leave
-    free: all of them set where the screen is opaque, none where it has the
-    display's colour key. So the pointer, menus and other windows cover a
-    video without anything to clip, whatever the hardware can do.
+    The plane lies below the framebuffer, which is blended over it by an
+    alpha the driver writes: opaque, except where the screen has the display's
+    colour key. So the pointer, menus and other windows cover a video without
+    anything to clip, whatever the hardware can do. The alpha is a plane of
+    its own, fp_Alpha, or without one the bits of a pixel the framebuffer's
+    colour masks leave free, all of them set where it is opaque.
 */
 
 #include <exec/nodes.h>
@@ -23,7 +24,7 @@
 #include <graphics/gfx.h>
 
 #define FBPLANES_NAME       "framebuffer.planes"
-#define FBPLANES_VERSION    2
+#define FBPLANES_VERSION    3
 
 /* One video buffer in memory both the CPU and the plane reach */
 struct FBPlaneBuffer
@@ -64,6 +65,10 @@ struct FBPlanes
     ULONG       fp_MaxWidth, fp_MaxHeight;      /* of a buffer               */
     ULONG       fp_ScaleMin, fp_ScaleMax;       /* 16.16                     */
     APTR        fp_Data;            /* the module's own                      */
+    /* Valid once fp_Ready() said TRUE: a byte per pixel of the framebuffer, 255
+     * opaque and 0 transparent, taken over by the display as it is written. */
+    UBYTE      *fp_Alpha;
+    ULONG       fp_AlphaPitch;
 
     /* Is the plane there? May start the hardware. */
     BOOL      (*fp_Ready)(struct FBPlanes *fp);

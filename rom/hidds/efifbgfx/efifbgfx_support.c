@@ -130,10 +130,21 @@ BOOL initEFIFBGfxHW(struct HWData *data)
 #endif
 
 /* A row with its alpha: transparent where the colour is the key's. */
-static void CopyKeyed(const struct HWData *hwdata, const ULONG *src, ULONG *dst, ULONG count)
+static void CopyKeyed(const struct HWData *hwdata, const ULONG *src, ULONG *dst, UBYTE *alpha, ULONG count)
 {
     ULONG mask = hwdata->keymask, key = hwdata->keycolor;
 
+    if (alpha)
+    {
+        while (count--)
+        {
+            ULONG pixel = *src++ & mask;
+
+            *alpha++ = (pixel == key) ? 0 : 255;
+            *dst++   = (pixel == key) ? 0 : pixel;
+        }
+        return;
+    }
     while (count--)
     {
         ULONG pixel = *src++ & mask;
@@ -184,11 +195,17 @@ void efifbDoRefreshArea(struct HWData *hwdata, struct EFIFBGfxBitMapData *data,
 
     if (hwdata->keyed)
     {
+        UBYTE *alpha = hwdata->alpha;
+
+        if (alpha)
+            alpha += y1 * hwdata->alphapitch + x1;
         for (y = 0; y < h; y++)
         {
-            CopyKeyed(hwdata, (const ULONG *)src, (ULONG *)dst, w / 4);
+            CopyKeyed(hwdata, (const ULONG *)src, (ULONG *)dst, alpha, w / 4);
             src += srcmod;
             dst += dstmod;
+            if (alpha)
+                alpha += hwdata->alphapitch;
         }
     }
     else if ((srcmod != dstmod) || (srcmod != (ULONG)w))

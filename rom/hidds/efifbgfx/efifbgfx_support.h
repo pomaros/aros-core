@@ -43,6 +43,8 @@ struct HWData
     BOOL     keyed;      /* a plane below shows where the screen has keycolor */
     ULONG    keymask;    /* the bits with colour; the others are the alpha */
     ULONG    keycolor;
+    UBYTE    *alpha;     /* or here, a byte per pixel, if not NULL */
+    ULONG    alphapitch;
 };
 
 struct EFIFBGfx_staticdata;
