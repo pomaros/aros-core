@@ -100,10 +100,7 @@
     if (displayed)
         internal_QueueDBufInfo(db, GfxBase);
     else
-    {
-        ReplyMsg(&db->dbi_SafeMessage);
-        ReplyMsg(&db->dbi_DispMessage);
-    }
+        internal_ReplyDBufInfo(db, GfxBase);
 
     AROS_LIBFUNC_EXIT
 } /* ChangeVPBitMap */

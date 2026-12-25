@@ -31,6 +31,10 @@
 #include <hidd/gfx.h>
 #include <exec/memory.h>
 #include <proto/exec.h>
+#if defined(__AROSEXEC_SMP__)
+#include <proto/execlock.h>
+#include <utility/hooks.h>
+#endif
 #include <graphics/scale.h>
 
 #include LC_LIBDEFS_FILE
@@ -296,6 +300,21 @@ struct GfxBase_intern {
      */
     struct MinList              alphapixtabs;
     struct SignalSemaphore      alphapixtabs_sema;
+#if defined(__AROSEXEC_SMP__)
+    struct ExecLockBase          *tof_ExecLockBase;
+    spinlock_t                   tof_lock;
+    /* Wait records that are on no queue (struct TOFWait) */
+    struct MinList               tof_free;
+    /*
+     * Tasks the VBlank server has taken off TOF_WaitQ, counted under
+     * tof_lock, and those of them it has signalled, counted by the server
+     * after its signals and read without the lock (see gfx_SettleTOF()).
+     */
+    ULONG                        tof_taken;
+    ULONG                        tof_signalled;
+    /* Called by task.resource before a task is removed (TOF_TaskRemoved()) */
+    struct Hook                  tof_taskhook;
+#endif
 };
 
 struct AlphaPixTabNode
@@ -313,11 +332,106 @@ struct LayerSurfaceNode
 };
 
 void internal_QueueDBufInfo(struct DBufInfo *db, struct GfxBase *GfxBase);
+void internal_ReplyDBufInfo(struct DBufInfo *db, struct GfxBase *GfxBase);
 
 
 /* Macros */
 
 #define PrivGBase(x)   	    	((struct GfxBase_intern *)x)
+/*
+ * tof_lock keeps the other CPUs away from GfxBase->TOF_WaitQ and the wait
+ * records, from the dbuf_pending list and the link fields of the DBufInfos
+ * on it, and from tof_free and tof_taken; VBCounter advances under it.
+ * Whoever takes it has the interrupts of its own CPU off: a task by
+ * Disable(), the VBlank server by being an interrupt. It is released before
+ * any call that can wait for, or wake, a task. With one CPU the disabled
+ * interrupts are the whole protection, and the two functions below do
+ * nothing.
+ */
+static inline void gfx_LockTOF(struct GfxBase *base)
+{
+#if defined(__AROSEXEC_SMP__)
+    struct ExecLockBase *ExecLockBase = PrivGBase(base)->tof_ExecLockBase;
+    ObtainLock(&PrivGBase(base)->tof_lock, SPINLOCK_MODE_WRITE, 0);
+#endif
+}
+
+static inline void gfx_UnlockTOF(struct GfxBase *base)
+{
+#if defined(__AROSEXEC_SMP__)
+    struct ExecLockBase *ExecLockBase = PrivGBase(base)->tof_ExecLockBase;
+    ReleaseLock(&PrivGBase(base)->tof_lock, 0);
+#endif
+}
+
+#if defined(__AROSEXEC_SMP__)
+/*
+ * What a task in WaitTOF() has on GfxBase->TOF_WaitQ.
+ *
+ * The record is not in the task's stack: the VBlank server and
+ * TOF_TaskRemoved() follow the queue on other CPUs, and a stack is freed
+ * with its task. Records are allocated when none is unused and are never
+ * freed, so that a pointer to one can always be followed. Whoever takes a
+ * record off the queue counts that in tw_Uses and gives the record to the
+ * next task that needs one; the task that queued it remembers the count and
+ * sees from it whether the record is still its own.
+ *
+ * tw_Pooled is clear for the one exception: the record of a task that found
+ * no memory for one, which is in its stack (see WaitTOF()).
+ */
+struct TOFWait
+{
+    struct MinNode  tw_Node;
+    struct Task    *tw_Task;
+    ULONG           tw_Frame;   /* VBCounter when the record was queued */
+    ULONG           tw_Uses;    /* times the record was taken off the queue */
+    BOOL            tw_Pooled;
+};
+
+/*
+ * Takes a record off TOF_WaitQ, for the holder of tof_lock. A record in a
+ * stack is not looked at again after this.
+ */
+static inline void gfx_TakeTOFWait(struct GfxBase *base, struct TOFWait *rec)
+{
+    REMOVE(rec);
+    rec->tw_Uses++;
+    if (rec->tw_Pooled)
+        ADDHEAD(&PrivGBase(base)->tof_free, rec);
+}
+
+/*
+ * For a task with interrupts disabled that does not hold tof_lock; "taken"
+ * is tof_taken as the task read it under the lock.
+ *
+ * The VBlank server takes the waiting tasks off TOF_WaitQ under the lock and
+ * signals them after it has released it. In between it holds pointers to
+ * tasks that have no record on the queue any more. Such a task must neither
+ * leave WaitTOF() nor be removed before the server has signalled it, or the
+ * signal reaches a task that does not expect it, or one that is gone. This
+ * returns when every task that had been taken when the caller looked has
+ * been signalled.
+ *
+ * It ends: the server has its interrupts off and waits for no task. The
+ * lock is not touched here, the server needs it for its next tasks. The
+ * interrupts of this CPU are let in between two looks, because a Signal()
+ * of the server may be waiting for this CPU to answer a call; a caller that
+ * came with interrupts disabled keeps them off for that time, which is at
+ * most what the server needs to signal the tasks it holds. On the CPU that
+ * runs the server a task never has to wait here.
+ */
+static inline void gfx_SettleTOF(struct GfxBase *base, ULONG taken)
+{
+    struct ExecBase *SysBase = base->ExecBase;
+
+    while ((LONG)(__atomic_load_n(&PrivGBase(base)->tof_signalled, __ATOMIC_ACQUIRE) - taken) < 0)
+    {
+        Enable();
+        Disable();
+    }
+}
+#endif
+
 /* FIXME: Remove these #define xxxBase hacks
    Do not use this in new code !
 */
