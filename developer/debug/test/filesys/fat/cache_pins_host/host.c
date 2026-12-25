@@ -4,16 +4,18 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-typedef int32_t LONG;typedef uint32_t ULONG;typedef uint8_t UBYTE;typedef int BOOL;
+typedef uint16_t UWORD;typedef int32_t LONG;typedef uint32_t ULONG;typedef uint8_t UBYTE;typedef int BOOL;
 #define FALSE 0
 #define TRUE 1
 #define EXCLUSIVE_LOCK 1
 #define ATTR_READ_ONLY 1
+#define ATTR_DIRECTORY 16
 #define ATTR_ARCHIVE 32
 #define ERROR_OBJECT_IN_USE 11
 #define ERROR_WRITE_PROTECTED 12
 #define ERROR_DISK_FULL 13
 #define ERROR_UNKNOWN 14
+#define ERROR_OBJECT_WRONG_TYPE 15
 #define AROS_WORD2LE(x) (x)
 #define AROS_LONG2LE(x) (x)
 #define D(x)
@@ -24,7 +26,7 @@ struct IOHandle {struct FSSuper *sb;void *block;UBYTE *data;ULONG first_cluster;
 struct GlobalLock {ULONG size,attr,first_cluster,dir_cluster,dir_entry;LONG access;};
 struct ExtFileLock {struct IOHandle ioh;struct GlobalLock *gl;ULONG pos;BOOL do_notify;};
 struct Globals {int unused;};struct DirHandle {int open;};
-struct DirEntry {struct {struct {ULONG file_size,first_cluster_lo,first_cluster_hi,attr;} entry;} e;};
+struct DirEntry {struct {struct {ULONG file_size,first_cluster_lo,first_cluster_hi,attr,write_date,write_time;} entry;} e;};
 static unsigned error_after_pin,zero_after_pin,directory_error;
 static unsigned pinned(void) {unsigned n=0;for(unsigned i=0;i<4;++i)n+=blocks[i].refs;return n;}
 static LONG pin(struct IOHandle *h) {
@@ -45,6 +47,11 @@ static void InitDirHandle(struct FSSuper *sb,ULONG c,struct DirHandle *d,BOOL re
 static LONG GetDirEntry(struct DirHandle *d,ULONG index,struct DirEntry *e,struct Globals *g) {(void)d;(void)index;(void)g;CHECK(!pinned(),"data borrow released before directory metadata");memset(e,0,sizeof(*e));return directory_error?ERROR_UNKNOWN:0;}
 static LONG UpdateDirEntry(struct DirEntry *e,struct Globals *g) {(void)e;(void)g;return 0;}
 static LONG ReleaseDirHandle(struct DirHandle *d,struct Globals *g) {(void)g;d->open=0;return 0;}
+/* A handle that is reset lets go of what it borrowed */
+#define RESET_HANDLE(ioh) do {if((ioh)->block){Cache_FreeBlock((ioh)->sb->cache,(ioh)->block);(ioh)->block=NULL;(ioh)->data=NULL;}}while(0)
+static void CurrentWriteDate(UWORD *date,UWORD *time,struct Globals *g) {(void)g;*date=1;*time=1;}
+static void SetWriteDate(struct DirEntry *e,UWORD date,UWORD time) {e->e.entry.write_date=date;e->e.entry.write_time=time;}
+static void FreeClusterChain(struct FSSuper *sb,ULONG c) {(void)sb;(void)c;CHECK(0,"no chain allocated here");}
 /* ACTUAL_OPERATIONS */
 int main(void) {
     struct FSSuper sb={0};struct Globals g={0};struct ExtFileLock handles[32];struct GlobalLock owners[32];UBYTE byte=0;ULONG done;
