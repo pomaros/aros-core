@@ -33,11 +33,31 @@
  * between all AFS devices.
  */
 
+/*
+ * A disk change is only news for a running input system. Opening
+ * input.device while the system boots would load it from disk before the
+ * keyboard drivers exist.
+ */
+static BOOL InputIsRunning(struct AFSBase *afsbase)
+{
+    struct Node *node;
+
+    Forbid();
+    node = FindName(&SysBase->DeviceList, "input.device");
+    Permit();
+
+    return node != NULL;
+}
+
 // pushes an IECLASS event in the input stream.
 static void SendEvent(struct AFSBase *afsbase, LONG event) {
     struct IOStdReq *InputRequest;
     struct MsgPort *InputPort;
     struct InputEvent *ie;
+
+    if (!InputIsRunning(afsbase))
+        return;
+
     if ((InputPort = (struct MsgPort*)CreateMsgPort())) {
 
         if ((InputRequest = (struct IOStdReq*)CreateIORequest(InputPort, sizeof(struct IOStdReq)))) {

@@ -4901,11 +4901,30 @@ static LONG addblocks(UWORD blocks, BLCK newspace, NODE objectnode, BLCK *io_las
 
 
 
+/*
+ * A disk change is only news for a running input system. Opening
+ * input.device while the system boots would load it from disk before the
+ * keyboard drivers exist.
+ */
+static BOOL InputIsRunning(void)
+{
+    struct Node *node;
+
+    Forbid();
+    node = FindName(&SysBase->DeviceList, "input.device");
+    Permit();
+
+    return node != NULL;
+}
+
 static void diskchangenotify(ULONG class) {
     struct IOStdReq *inputreq;
     struct MsgPort *inputport;
     struct InputEvent ie;
     struct timeval tv;
+
+    if (!InputIsRunning())
+        return;
 
     if((inputport = CreateMsgPort()) != 0) {
         if((inputreq = (struct IOStdReq *)CreateIORequest(inputport, sizeof(struct IOStdReq))) != 0) {

@@ -779,11 +779,21 @@ void FreeUnusedResources(struct volumedata *volume, globaldata *g)
 ** generate a `disk inserted/removed' event, in order to get Workbench to
 ** rescan the DosList and update the list of volume icons.
 **
+** This is only news for a running input system. Opening input.device while the
+** system boots would load it from disk before the keyboard drivers exist.
+**
 ** function supplied by Nicola Salmoria
 */
 static VOID CreateInputEvent(BOOL inserted, globaldata *g)
 {
   struct MsgPort *port;
+  struct Node *node;
+
+	Forbid();
+	node = FindName(&SysBase->DeviceList, "input.device");
+	Permit();
+	if (!node)
+		return;
 
 	port = CreateMsgPort();
 	if (port)

@@ -31,6 +31,22 @@
 #define DEBUG DEBUG_MISC
 #include "exfat_debug.h"
 
+/*
+ * A disk change is only news for a running input system. Opening
+ * input.device while the system boots would load it from disk before the
+ * keyboard drivers exist.
+ */
+static BOOL InputIsRunning(struct Globals *glob)
+{
+    struct Node *node;
+
+    Forbid();
+    node = FindName(&SysBase->DeviceList, "input.device");
+    Permit();
+
+    return node != NULL;
+}
+
 void ExfatSendEvent(LONG event, struct Globals *glob)
 {
     struct MsgPort *port;
@@ -38,6 +54,9 @@ void ExfatSendEvent(LONG event, struct Globals *glob)
     struct InputEvent *ie;
 
     (void)glob;
+    if (!InputIsRunning(glob))
+        return;
+
     port = CreateMsgPort();
     if (port == NULL)
         return;

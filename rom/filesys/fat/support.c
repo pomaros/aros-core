@@ -28,11 +28,30 @@
 
 #include "fat_fs.h"
 
+/*
+ * A disk change is only news for a running input system. Opening
+ * input.device while the system boots would load it from disk before the
+ * keyboard drivers exist.
+ */
+static BOOL InputIsRunning(struct Globals *glob)
+{
+    struct Node *node;
+
+    Forbid();
+    node = FindName(&SysBase->DeviceList, "input.device");
+    Permit();
+
+    return node != NULL;
+}
+
 void SendEvent(LONG event, struct Globals *glob)
 {
     struct IOStdReq *InputRequest;
     struct MsgPort *InputPort;
     struct InputEvent *ie;
+
+    if (!InputIsRunning(glob))
+        return;
 
     if ((InputPort = (struct MsgPort *)CreateMsgPort()))
     {
