@@ -14,6 +14,7 @@
 #include <proto/dos.h>
 
 #include "__posixc_intbase.h"
+#include "__upath.h"
 
 #ifndef SYMLOOP_MAX
 #define SYMLOOP_MAX 40
@@ -280,6 +281,7 @@ __without_dots(const char *path, char *buf)
 static char *
 __realpath_ados(const char *path, char *resolved_path)
 {
+    const char *name;
     BPTR lock;
 
     if (path == NULL) {
@@ -291,6 +293,9 @@ __realpath_ados(const char *path, char *resolved_path)
         return NULL;
     }
 
+    path = __path_u2a(path);
+    if (path == NULL)
+        return NULL;
     lock = Lock(path, SHARED_LOCK);
     if (lock == BNULL && __without_dots(path, resolved_path))
         lock = Lock(resolved_path, SHARED_LOCK);
@@ -304,5 +309,15 @@ __realpath_ados(const char *path, char *resolved_path)
         return NULL;
     }
     UnLock(lock);
+    name = __path_a2u(resolved_path);
+    if (name == NULL)
+        return NULL;
+    if (name != resolved_path) {
+        if (strlen(name) >= PATH_MAX) {
+            errno = ENAMETOOLONG;
+            return NULL;
+        }
+        strcpy(resolved_path, name);
+    }
     return resolved_path;
 }

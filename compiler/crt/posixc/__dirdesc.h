@@ -69,6 +69,8 @@ struct __dirdesc
    BOOL                 pending;    /* the handler holds eac state */
    struct ExAllData     *buf;       /* __DIR_EXALL_BUFSIZE bytes, or NULL */
    struct ExAllData     *next;      /* next entry of buf to return */
+   UBYTE                utf8;       /* the program's names are in UTF-8 */
+   char                 name[2 * NAME_MAX + 1]; /* the entry's, converted */
 };
 
 void __posixc_dir_init(struct __dirdesc *dir);

@@ -21,6 +21,8 @@
 
 #include "__fdesc.h"
 #include "__dirdesc.h"
+#include "__cwd_runtime.h"
+#include "__names.h"
 
 /* ExAll() calls in a row that may promise more entries without giving one
    before the stream gives up on ExAll() */
@@ -43,6 +45,7 @@ void __posixc_dir_init(DIR *dir)
     dir->pos = 0;
     dir->key = lock ? ((struct FileLock *)BADDR(lock))->fl_Key : 0;
     dir->doupath = __cwd_runtime_base()->doupath;
+    dir->utf8 = __cwd_runtime_names_utf8();
     dir->ent.d_name[NAME_MAX] = '\0';
     dir->ent64.d_name[NAME_MAX] = '\0';
     dir->source = __DIR_START;
@@ -437,6 +440,11 @@ int __posixc_dir_read(DIR *dir, const char **name, unsigned char *type,
         *type = dir_type(sttype);
     }
     *ino = dir_ino(dir, *name);
+    if (dir->utf8 && !__names_ascii(*name))
+    {
+        __names_from_dos(*name, dir->name, sizeof(dir->name));
+        *name = dir->name;
+    }
     dir->pos++;
     return 1;
 }

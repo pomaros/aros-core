@@ -126,7 +126,7 @@ static ssize_t readlink_upath(struct DevProc *dvp, const char *path,
         return res;
     }
 
-    if (PosixCBase->doupath)
+    if (__cwd_runtime_names_utf8())
         res = readlink_upath(dvp, path, buf, bufsize);
     else
         res = ReadLink(dvp->dvp_Port, dvp->dvp_Lock, path, buf, bufsize);

@@ -13,6 +13,8 @@ POSIXC := \
     __cwd_context \
     __cwd_runtime __cwd_runtime_call \
     __mman \
+    __names \
+    __posixc_names_utf8 \
     __fd_namespace \
     __fdesc \
     __reclock \

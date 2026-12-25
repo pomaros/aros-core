@@ -42,7 +42,7 @@ names = ['static struct __cwd_binding *binding(', 'static void binding_release('
          'struct __cwd_context *__cwd_runtime_context(',
          'BOOL __cwd_runtime_context_push(', 'BOOL __cwd_runtime_context_pop(',
          'BOOL __cwd_runtime_snapshot(', 'BOOL __cwd_runtime_scope_enter(',
-         'void __cwd_runtime_scope_leave(', 'BOOL __cwd_runtime_conversion(']
+         'void __cwd_runtime_scope_leave(', 'static BOOL path_mode(', 'BOOL __cwd_runtime_conversion(']
 parts = dict(CONTEXT_HEADER=read('__cwd_context.h'),
              NAMESPACE_HEADER=read('__fd_namespace.h'),
              RUNTIME_HEADER=read('__cwd_runtime.h'),

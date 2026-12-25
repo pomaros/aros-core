@@ -41,7 +41,10 @@ static inline void __cwd_scope_end(struct __cwd_scope_guard *guard)
     if (!cwd_scope.entered) { errno = ENOMEM; return (result); }
 BOOL __cwd_runtime_set(struct __cwd_directory *directory);
 BOOL __cwd_runtime_conversion(void);
-void __cwd_runtime_conversion_set(BOOL mode);
+void __cwd_runtime_conversion_set(BOOL mode); /* POSIXC_PATHS_UNIX | ... */
+/* Whether the program's file names are in UTF-8 */
+BOOL __cwd_runtime_names_utf8(void);
+void __cwd_runtime_names_utf8_set(void);
 /* Captured before task creation. Context and descriptors are retained, with
  * no borrowed creator Process/base. Caller pins callback module until Enter
  * has opened the worker's own base, or Cancel has completed. */

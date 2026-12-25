@@ -16,6 +16,7 @@
 
 #include "__posixc_intbase.h"
 #include "__cwd_runtime.h"
+#include "__names.h"
 
 static const char *__path_devstuff_u2a(const char *path);
 static void  __path_normalstuff_u2a(const char *path, char *buf);
@@ -132,9 +133,23 @@ void __upath_free_others(struct PosixCIntBase *PosixCBase)
     /* Does the path really need to be converted?  */
     if (!__cwd_runtime_conversion())
     {
-        D(bug("__path_u2a: No conversion needed\n"));
+        char *newpath;
 
-        return upath;
+        if (!upath || __names_ascii(upath) || !__cwd_runtime_names_utf8())
+        {
+            D(bug("__path_u2a: No conversion needed\n"));
+
+            return upath;
+        }
+        newpath = __upath_buf(__cwd_runtime_base(), strlen(upath) + 1);
+        if (!newpath)
+        {
+            errno = ENOMEM;
+            return NULL;
+        }
+        strcpy(newpath, upath);
+        __names_to_dos(newpath);
+        return newpath;
     }
 
     return __path_u2a_always(upath);
@@ -185,6 +200,8 @@ const char *__path_u2a_always(const char *upath)
         }
 
         __path_normalstuff_u2a(upath, (char *)newpath);
+        if (!__names_ascii(newpath))
+            __names_to_dos((char *)newpath);
     }
 
     D(bug("__path_u2a: converted path \"%s\"\n", newpath));
@@ -230,9 +247,9 @@ const char *__path_u2a_always(const char *upath)
     struct PosixCIntBase *PosixCBase =
         __cwd_runtime_base();
     const char *old_apath = apath;
-    char ch, *upath, *old_upath;
+    char ch, *upath, *old_upath, *named = NULL;
     size_t size = 0;
-    int run;
+    int run, unix_paths;
     register enum
     {
         S_START0,
@@ -250,9 +267,34 @@ const char *__path_u2a_always(const char *upath)
         return NULL;
     }
 
-    if (!__cwd_runtime_conversion())
+    unix_paths = __cwd_runtime_conversion();
+    if (!__names_ascii(apath) && __cwd_runtime_names_utf8())
+    {
+        size_t length = __names_from_dos(apath, NULL, 0) + 1;
+
+        /* apath may be in the buffer the result goes to */
+        named = AllocVec(length, MEMF_ANY);
+        if (named == NULL)
+        {
+            errno = ENOMEM;
+            return NULL;
+        }
+        __names_from_dos(apath, named, length);
+        if (!unix_paths)
+        {
+            upath = __upath_buf(PosixCBase, length);
+            if (upath)
+                memcpy(upath, named, length);
+            else
+                errno = ENOMEM;
+            FreeVec(named);
+            return upath;
+        }
+        apath = old_apath = named;
+    }
+    if (!unix_paths)
         return apath;
-        
+
     while ((ch = *apath++))
     {
          if (ch == '/')
@@ -267,6 +309,7 @@ const char *__path_u2a_always(const char *upath)
     old_upath = __upath_buf(PosixCBase, 1 + size + 1);
     if (old_upath == NULL)
     {
+        FreeVec(named);
         errno = ENOMEM;
         return NULL;
     }
@@ -345,6 +388,7 @@ const char *__path_u2a_always(const char *upath)
     }
 
     upath[0] = '\0';
+    FreeVec(named);
     return old_upath;
 }
 

@@ -182,7 +182,7 @@ BOOL __cwd_runtime_set(struct __cwd_directory *directory)
     struct __cwd_binding *b = binding();
     return b && __cwd_context_set(b->context, directory);
 }
-BOOL __cwd_runtime_conversion(void)
+static BOOL path_mode(void)
 {
     struct __cwd_snapshot s;
     BOOL mode;
@@ -191,12 +191,25 @@ BOOL __cwd_runtime_conversion(void)
     __cwd_snapshot_release(&s);
     return mode;
 }
+BOOL __cwd_runtime_conversion(void)
+{
+    return path_mode() & POSIXC_PATHS_UNIX;
+}
+BOOL __cwd_runtime_names_utf8(void)
+{
+    return path_mode() != 0;
+}
+void __cwd_runtime_names_utf8_set(void)
+{
+    struct __cwd_binding *b = binding();
+    if (b) __cwd_context_conversion(b->context, path_mode() | POSIXC_NAMES_UTF8);
+}
 void __cwd_runtime_conversion_set(BOOL mode)
 {
     struct __cwd_binding *b = binding();
     if (b) {
         __cwd_context_conversion(b->context, mode);
-        b->base->doupath = mode;
+        b->base->doupath = mode & POSIXC_PATHS_UNIX;
     }
 }
 /* Native exclusive locks cannot be duplicated into an owned snapshot. A

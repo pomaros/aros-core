@@ -5,12 +5,17 @@
 #include <dos/dos.h>
 #include <exec/types.h>
 
+/* How a program writes paths. Unix paths are always in UTF-8; a program with
+ * DOS paths can ask for UTF-8 names (__posixc_names_utf8()). */
+#define POSIXC_PATHS_UNIX 1
+#define POSIXC_NAMES_UTF8 2
+
 struct __cwd_directory;
 struct __cwd_context;
 struct __cwd_snapshot {
     struct __cwd_directory *cwd;
     struct __cwd_directory *progdir;
-    BOOL unix_paths;
+    BOOL unix_paths; /* POSIXC_PATHS_UNIX, POSIXC_NAMES_UTF8 */
 };
 
 /* Capture duplicates the caller-owned DOS lock. No Process or library-base
