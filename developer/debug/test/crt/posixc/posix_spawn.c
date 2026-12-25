@@ -756,6 +756,19 @@ static void case_search(void)
         "spawn error %d, child code %d", t.error, t.code);
     shell_path_remove(node);
 
+    /* The user shell finds a command through PATH alone. */
+    setenv("PATH", "NoSuchVolume:bin;" SHELL_DIR, 1);
+    {
+        char *args[] = { "Shell", "-c", "spawnprobe_shell child-sleep 1 34", NULL };
+
+        status = -1;
+        error = posix_spawnp(&pid, "Shell", NULL, NULL, args, environ);
+        if (!error)
+            waitpid(pid, &status, 0);
+        result("user-shell-searches-PATH", !error && WIFEXITED(status) && WEXITSTATUS(status) == 34,
+            "error %d, status 0x%x", error, status);
+    }
+
     /* A PATH entry naming a volume, after one that does not exist */
     setenv("PATH", "NoSuchVolume:bin;" VOL_DIR, 1);
     code = spawnp_code("spawnprobe_vol", 32, NULL, &error);

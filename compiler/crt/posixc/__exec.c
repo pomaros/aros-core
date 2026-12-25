@@ -556,7 +556,8 @@ done:
    shell: it runs its arguments as one command line, as System() does, or
    without arguments the commands on standard input, and ends. As with a
    Unix shell, "Shell -c line" runs the command line given whole, which is
-   how programs run a command through $SHELL. */
+   how programs run a command through $SHELL. Also as there, it finds
+   commands in the directories of PATH: they come first in its path. */
 static BOOL is_user_shell(const char *name)
 {
     return strcasecmp(name, "Shell") == 0;
@@ -983,6 +984,89 @@ static void __exec_do_pretend_child(struct PosixCIntBase *PosixCBase)
     assert(0); /* Should not be reached */
 }
 
+/* Adds the directory to the end of a Shell path, unless it is in it or is
+   C:, which a Shell searches after its path anyway. Takes the lock. */
+static void shell_path_append(BPTR *path, BPTR dir)
+{
+    BPTR *tail = path, *node, commands;
+    BOOL known = FALSE;
+
+    if (!dir)
+        return;
+    commands = Lock("C:", SHARED_LOCK);
+    if (commands)
+    {
+        known = SameLock(dir, commands) == LOCK_SAME;
+        UnLock(commands);
+    }
+    for (; !known && *tail; tail = (BPTR *)BADDR(*tail))
+        known = SameLock(dir, ((BPTR *)BADDR(*tail))[1]) == LOCK_SAME;
+    node = known ? NULL : AllocVec(2 * sizeof(BPTR), MEMF_CLEAR);
+    if (!node)
+    {
+        UnLock(dir);
+        return;
+    }
+    node[1] = dir;
+    *tail = MKBADDR(node);
+}
+
+/* The path a user shell started by a program searches: the directories of
+   PATH, as in any shell that inherits it, then those of the Shell path it
+   would have had. Entries for the current directory are left out: a Shell
+   looks there first. BNULL without PATH. */
+static BPTR shell_path_from_environment(struct CommandLineInterface *cli,
+                                        BOOL unix_paths)
+{
+    const char *value = getenv("PATH");
+    struct FileInfoBlock *fib;
+    struct Process *me = (struct Process *)FindTask(NULL);
+    BPTR path = BNULL, *old;
+    char *copy, *rest, *entry;
+    APTR window;
+    BOOL unix_list;
+
+    if (!value || !*value)
+        return BNULL;
+    copy = AllocVec(strlen(value) + 1, MEMF_ANY);
+    fib = AllocDosObject(DOS_FIB, NULL);
+    if (!copy || !fib)
+        goto done;
+    strcpy(copy, value);
+    unix_list = path_list_unix(copy, unix_paths);
+
+    /* No requester for a volume that is not there. */
+    window = me->pr_WindowPtr;
+    me->pr_WindowPtr = (APTR)-1;
+    for (rest = copy; (entry = strsep(&rest, unix_list ? ":" : ";")); )
+    {
+        const char *name = entry;
+        BPTR dir;
+
+        if (!*entry || strcmp(entry, ".") == 0)
+            continue;
+        if (unix_list && !(name = __path_u2a_always(entry)))
+            continue;
+        dir = Lock((CONST_STRPTR)name, SHARED_LOCK);
+        if (dir && !(Examine(dir, fib) && fib->fib_DirEntryType > 0))
+        {
+            UnLock(dir);
+            dir = BNULL;
+        }
+        shell_path_append(&path, dir);
+    }
+    me->pr_WindowPtr = window;
+    if (path)
+        for (old = BADDR(cli->cli_CommandDir); old; old = BADDR(old[0]))
+            shell_path_append(&path, DupLock(old[1]));
+
+done:
+    FreeVec(copy);
+    if (fib)
+        FreeDosObject(DOS_FIB, fib);
+    return path;
+}
+
 static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
 {
     char *oldtaskname;
@@ -1093,7 +1177,17 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
            The Shell owns the script once it has started. */
         BPTR script = interactive ? Open("S:Shell-Startup", MODE_OLDFILE)
                                   : BNULL;
+        /* The Shell copies the path of this process, which may belong to
+           the Shell the program came from: it gets its own back. */
+        BPTR path = cli ? shell_path_from_environment(cli,
+                              __cwd_runtime_conversion()) : BNULL;
+        BPTR oldpath = BNULL;
 
+        if (path)
+        {
+            oldpath = cli->cli_CommandDir;
+            cli->cli_CommandDir = path;
+        }
         returncode = SystemTags(command ? PosixCBase->exec_args : NULL,
                                 SYS_Input, (IPTR)sis,
                                 SYS_Output, (IPTR)sos,
@@ -1104,6 +1198,11 @@ static void __exec_do_regular(struct PosixCIntBase *PosixCBase)
                                 SYS_CallingProcess, TRUE,
                                 NP_Name, (IPTR)"Shell",
                                 TAG_END);
+        if (path)
+        {
+            cli->cli_CommandDir = oldpath;
+            __exec_free_path(path);
+        }
         if (returncode == -1)
         {
             if (script)
