@@ -714,6 +714,10 @@ static VOID DrawPartialTitleBar(struct WindowData *wd, struct windecor_data *dat
     if ((textlen > 0) && hastitle)
     {
         SetAPen(rp, pens[(window->Flags & (WFLG_WINDOWACTIVE | WFLG_TOOLBOX)) ? FILLTEXTPEN : TEXTPEN]);
+        if (wd->truecolor && data->dc->TitlePlainColors)
+            SetRPAttrs(rp, RPTAG_PenMode, FALSE, RPTAG_FgColor,
+                (window->Flags & (WFLG_WINDOWACTIVE | WFLG_TOOLBOX)) ?
+                data->dc->TitlePlain_a : data->dc->TitlePlain_d, TAG_DONE);
         SetDrMd(rp, JAM1);
         UWORD   tx = textstart;
         UWORD   tymax = window->BorderTop - (dri->dri_Font->tf_YSize - dri->dri_Font->tf_Baseline) - 1;
@@ -1101,7 +1105,7 @@ static IPTR windecor_draw_winborder(Class *cl, Object *obj, struct wdpDrawWinBor
         int         overlap = 0;
 
         if (data->dc->WinFrameStyle > 0)
-            overlap = unit * 2;
+            overlap = unit * (data->dc->WinFrameStyle == 2 ? 1 : 2);
         
         if (data->dc->UseGradients)
         {
@@ -1140,8 +1144,15 @@ static IPTR windecor_draw_winborder(Class *cl, Object *obj, struct wdpDrawWinBor
                                             window->Width, window->BorderBottom);
         }
 
+        if (data->dc->WinFrameStyle == 2)
+        {
+            /* A single line around the window, in the base color as it is */
+            if (bl > 0) ShadeLine(dpen, tc, TRUE, rp, di, bc, 256, bt, 0, bt, 0, wh - unit, unit);
+            if (br > 0) ShadeLine(dpen, tc, TRUE, rp, di, bc, 256, bt, ww - unit, bt, ww - unit, wh - unit, unit);
+            if (bb > 0) ShadeLine(dpen, tc, TRUE, rp, di, bc, 256, wh - unit, 0, wh - unit, ww - unit, wh - unit, unit);
+        }
         /* Shading borders */
-        if (data->dc->WinFrameStyle > 0)
+        else if (data->dc->WinFrameStyle > 0)
         {
             int bbt = bt;
 

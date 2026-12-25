@@ -134,9 +134,10 @@ static IPTR menudecor_draw_prepared(Class *cl, Object *obj,
     if (!menu_typed_context(cl, obj, msg->context) || !msg->base.mdp_RPort || !image || !image->ok ||
         image->w != msg->base.mdp_Width || image->h != msg->base.mdp_Height)
         return FALSE;
-    /* Unlike DPutImageToRP, this helper does not consume the retained image. */
-    DDrawPartImageToRP(msg->base.mdp_RPort, image, msg->base.mdp_X,
-        msg->base.mdp_Y, 0, 0, image->w, image->h);
+    /* Unlike DPutImageToRP, this helper does not consume the retained image;
+     * it honours the transparent parts of the image. */
+    DDrawStatefulGadgetImageToRP(msg->base.mdp_RPort, image, IDS_NORMAL,
+        msg->base.mdp_X, msg->base.mdp_Y);
     return TRUE;
 }
 static IPTR menudecor_release_prepared(Class *cl, Object *obj,
@@ -258,6 +259,9 @@ static ULONG menu_sample_axis(ULONG at, ULONG extent, ULONG source,
     if (at >= extent - trailing) return source - (extent - at);
     return leading + (at - leading) % (source - leading - trailing);
 }
+/* Pixels are the bytes A, R, G, B in memory on every CPU: channel 0 is alpha. */
+#define MENU_CHANNEL(image, x, y, channel) \
+    (((UBYTE *)&(image)->data[(y) * (image)->w + (x)])[channel])
 static ULONG menu_blur_channel(const struct DecorImage *source, LONG x, LONG y,
     ULONG channel, LONG radius)
 {
@@ -273,7 +277,7 @@ static ULONG menu_blur_channel(const struct DecorImage *source, LONG x, LONG y,
         if (sy < 0) sy = 0;
         if (sx >= source->w) sx = source->w - 1;
         if (sy >= source->h) sy = source->h - 1;
-        sum += ((source->data[sy * source->w + sx] >> channel) & 255) * taps[i][2];
+        sum += MENU_CHANNEL(source, sx, sy, channel) * taps[i][2];
     }
     return sum / 14;
 }
@@ -285,7 +289,7 @@ static IPTR menudecor_init_scale(Class *cl, Object *obj, struct mdpInitScaleMenu
     struct ScreenData *sd = (struct ScreenData *)m->mdp_ScreenUserBuffer;
     struct DecorImage *captured;
     ULONG scale, factor, tw, th, left = 0, right = 0, top = 0, bottom = 0;
-    ULONG x, y, c, radius, tilew, tileh;
+    ULONG x, y, c, radius, tilew, tileh, opacity = data->dc->MenuOpacity;
     if (!menu_typed_context(cl, obj, msg->context) || !md || !sd || !sd->di ||
         !m->mdp_RPort || !m->mdp_Screen || m->mdp_Screen->Width <= 0 || m->mdp_Screen->Height <= 0 ||
         m->mdp_Width == 0 || m->mdp_Height <= 0 ||
@@ -332,30 +336,30 @@ static IPTR menudecor_init_scale(Class *cl, Object *obj, struct mdpInitScaleMenu
     for (y = 0; y < md->di->h; y++)
         for (x = 0; x < md->di->w; x++)
         {
-            ULONG pixel = 0xff000000UL, texture = 0;
+            ULONG sx = 0, sy = 0;
             if (md->scaled_menu)
             {
-                ULONG sx = data->dc->MenuIsTiled ? menu_sample_axis(
+                sx = data->dc->MenuIsTiled ? menu_sample_axis(
                     (UQUAD)x * tilew / md->di->w, tilew,
                     md->scaled_menu->w, left, right) : x % md->scaled_menu->w;
-                ULONG sy = data->dc->MenuIsTiled ? menu_sample_axis(
+                sy = data->dc->MenuIsTiled ? menu_sample_axis(
                     (UQUAD)y * tileh / md->di->h, tileh,
                     md->scaled_menu->h, top, bottom) : y % md->scaled_menu->h;
-                texture = md->scaled_menu->data[sy * md->scaled_menu->w + sx];
             }
-            for (c = 0; c <= 16; c += 8)
+            MENU_CHANNEL(md->di, x, y, 0) = 255;
+            for (c = 1; c <= 3; c++)
             {
                 ULONG v = menu_blur_channel(md->highlight, x, y, c, radius);
                 if (md->scaled_menu)
                 {
-                    ULONG alpha = texture >> 24;
-                    ULONG mix = ((((texture >> c) & 255) * 204) >> 8) + ((v * 51) >> 8);
+                    ULONG alpha = MENU_CHANNEL(md->scaled_menu, sx, sy, 0);
+                    ULONG mix = (MENU_CHANNEL(md->scaled_menu, sx, sy, c) * opacity +
+                        v * (100 - opacity)) / 100;
                     v = data->dc->MenuIsTiled ?
-                        ((mix * alpha) >> 8) + ((v * (255 - alpha)) >> 8) : mix;
+                        (mix * alpha + v * (255 - alpha)) / 255 : mix;
                 }
-                pixel |= v << c;
+                MENU_CHANNEL(md->di, x, y, c) = v;
             }
-            md->di->data[y * md->di->w + x] = pixel;
         }
     CopyMem(md->di->data, md->highlight->data, (ULONG)md->di->w * md->di->h * sizeof(ULONG));
     DSetImageTint(md->highlight, 255 - (data->dc->MenuHighlightTint >> 24),
@@ -434,7 +438,7 @@ static IPTR menudecor_initmenu(Class *cl, Object *obj, struct mdpInitMenu *msg)
         if (md->di)
         {
             md->di->ok = TRUE;
-            DRenderMenuBarBackground(md->di, md->img_menu, md->img_menu_ti, 20);
+            DRenderMenuBarBackground(md->di, md->img_menu, md->img_menu_ti, 100 - data->dc->MenuOpacity);
 
             /* Scale down if needed */
             if (height > msg->mdp_Height)
@@ -455,7 +459,7 @@ static IPTR menudecor_initmenu(Class *cl, Object *obj, struct mdpInitMenu *msg)
         if (md->di)
         {
             md->di->ok = TRUE;
-            DRenderMenuBackground(md->di, md->img_menu, md->img_menu_ti, 20);
+            DRenderMenuBackground(md->di, md->img_menu, md->img_menu_ti, 100 - data->dc->MenuOpacity);
         }
     }
 

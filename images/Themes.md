@@ -55,6 +55,21 @@ beside the theme, when the theme directory is not a theme by itself. The
 selected theme and style are stored as `THEMES:<theme>/<style>` and assigned
 to `THEME:` like any other theme.
 
+### Colours and frame
+
+These settings are optional. Without them a theme keeps the colours of the
+screen pens and a bevelled frame.
+
+| File            | Setting                                  | Meaning                                                          |
+|-----------------|------------------------------------------|------------------------------------------------------------------|
+| `System/Config` | `FrameStyle = 2`                         | a single line around the window in the two `BaseColors` (active, inactive), unshaded |
+| `System/Config` | `TitleTextColors = 0xRRGGBB 0xRRGGBB`    | window title colour, active and inactive, for a title without outline or shadow |
+| `Menu/Config`   | `Opacity = 0..100`                       | how much `MenuBack` covers the blurred screen behind it; 80 by default |
+| `Menu/Config`   | `HighlightTint = 0xAARRGGBB`             | colour laid over the selected item; `AA` is its transparency, `00` is a solid colour |
+
+The text of the selected item uses `FILLTEXTPEN`, so choose the tint and that
+pen together.
+
 ## Image sets
 
 Images are stored in size sets. The directory name is the font size the images

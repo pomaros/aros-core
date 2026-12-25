@@ -187,6 +187,12 @@ struct DecorConfig
     LONG    DecorVers;   /* version of the theme layout the theme is written for */
     LONG    DefaultSize;    /* image size the theme is meant to be used with */
     LONG    ImageSize;      /* image size this configuration was loaded for */
+
+    /* Colours and opacity a theme may set */
+    BOOL    TitlePlainColors;   /* TitlePlain_a and TitlePlain_d are set */
+    LONG    TitlePlain_a;       /* title without outline or shadow, active window */
+    LONG    TitlePlain_d;       /* the same, inactive window */
+    LONG    MenuOpacity;        /* share of MenuBack over the screen behind it, in percent */
 };
 
 /* Holds all images used for screen, window and menu decoration */

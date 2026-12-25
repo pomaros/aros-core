@@ -123,6 +123,7 @@ static void LoadMenuConfig(STRPTR path, CONST_STRPTR name, struct DecorConfig * 
     dc->MenuInnerRight = 0;
     dc->MenuInnerBottom = 0;
     dc->MenuHighlightTint = 0x770044dd;
+    dc->MenuOpacity = 80;
     }
 
     lock = Lock(path, ACCESS_READ);
@@ -178,6 +179,11 @@ static void LoadMenuConfig(STRPTR path, CONST_STRPTR name, struct DecorConfig * 
                 else if ((v = strstr(line, "HighlightTint ")) == line)
                 {
                     GetColors(v, &dc->MenuHighlightTint, NULL);
+                }
+                else if ((v = strstr(line, "Opacity ")) == line)
+                {
+                    LONG opacity = GetInt(v);
+                    if (opacity >= 0 && opacity <= 100) dc->MenuOpacity = opacity;
                 }
             }
         }
@@ -298,6 +304,7 @@ static void LoadSystemConfig(STRPTR path, CONST_STRPTR name, struct DecorConfig 
     dc->BaseColors_a = 0;
     dc->BaseColors_d = 0;
     dc->TitleColorText = 0x00CCCCCC;
+    dc->TitlePlainColors = FALSE;
     dc->TitleColorShadow = 0x00444444;
     dc->LeftBorder = 4;
     dc->RightBorder = 4;
@@ -460,6 +467,10 @@ static void LoadSystemConfig(STRPTR path, CONST_STRPTR name, struct DecorConfig 
                     GetColors(v, &dc->BaseColors_a, &dc->BaseColors_d);
                 } else  if ((v = strstr(line, "WindowTitleColors ")) == line) {
                     GetColors(v, &dc->TitleColorText, &dc->TitleColorShadow);
+                } else  if ((v = strstr(line, "TitleTextColors ")) == line) {
+                    dc->TitlePlain_a = dc->TitlePlain_d = 0;
+                    GetColors(v, &dc->TitlePlain_a, &dc->TitlePlain_d);
+                    dc->TitlePlainColors = TRUE;
                 } else if ((v = strstr(line, "LeftBorder ")) == line) {
                     dc->LeftBorder = GetInt(v);
                 } else  if ((v = strstr(line, "RightBorder ")) == line) {

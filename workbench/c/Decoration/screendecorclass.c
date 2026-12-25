@@ -300,7 +300,7 @@ static IPTR scrdecor_draw_screenbar(Class *cl, Object *obj, struct sdpDrawScreen
             {
                 DRenderElement(&screlems[DECOR_ELEM_ScrBarGadPre], rp, 0,
                     right + 1, 0,
-                    data->dc->SBarGadPre_o, scr->BarHeight + 1, 0);
+                    data->dc->SBarGadPre_s, scr->BarHeight + 1, 0);
             }
             if (data->dc->SBarGadFill_s > 0)
             {
