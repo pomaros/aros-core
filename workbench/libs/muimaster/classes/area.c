@@ -2294,9 +2294,10 @@ static void Area_Draw_handle_frame(Object *obj, struct MUI_AreaData *data,
 
     /* Title text drawing */
     SetDrMd(_rp(obj), JAM1);
-    SetAPen(_rp(obj), _pens(obj)[MPEN_SHADOW]);
+    SetAPen(_rp(obj), _pens(obj)[MPEN_TEXT]);
     if (muiGlobalInfo(obj)->mgi_Prefs->group_title_color ==
             GROUP_TITLE_COLOR_3D) {
+        SetAPen(_rp(obj), _pens(obj)[MPEN_SHADOW]);
         Move(_rp(obj), tx + 1, _top(obj) + _font(obj)->tf_Baseline + 1);
         Text(_rp(obj), data->mad_FrameTitle, nchars);
         SetAPen(_rp(obj), _pens(obj)[MPEN_SHINE]);

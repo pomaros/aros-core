@@ -1202,7 +1202,7 @@ static void frame_rounded_down_draw(struct dt_frame_image *fi,
                                     int width, int height)
 {
     frame_rounded_draw(fi, mri, gl, gt, gw, gh, left, top, width, height,
-                       MPEN_HALFSHADOW, MPEN_HALFSHADOW);
+                       MPEN_SHADOW, MPEN_SHADOW);
 }
 
 /**************************************************************************

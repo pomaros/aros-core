@@ -150,7 +150,7 @@ static void DrawItem(Class *cl, struct AslCycleData *data, struct DrawInfo *dri,
 
         if ((num == data->selected) || !nowhitefill)
         {
-            SetAPen(data->rp, dri->dri_Pens[(num == data->selected) ? SHADOWPEN : SHINEPEN]);
+            SetAPen(data->rp, dri->dri_Pens[(num == data->selected) ? FILLPEN : SHINEPEN]);
             RectFill(data->rp, x, y,
                      x + data->itemwidth - 1,
                      y + data->itemheight - 1);
@@ -159,7 +159,7 @@ static void DrawItem(Class *cl, struct AslCycleData *data, struct DrawInfo *dri,
         x = (x + x + data->itemwidth - item->pixellen) / 2;
         y += data->font->tf_Baseline + AslScaleValue(data->ld, 1);
 
-        SetAPen(data->rp, dri->dri_Pens[(num == data->selected) ? SHINEPEN : TEXTPEN]);
+        SetAPen(data->rp, dri->dri_Pens[(num == data->selected) ? FILLTEXTPEN : TEXTPEN]);
         Move(data->rp, x, y);
         Text(data->rp, item->string, item->charlen);
 

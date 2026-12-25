@@ -2100,8 +2100,14 @@ IPTR IconList__MUIM_IconList_DrawEntryLabel(struct IClass *CLASS, Object *obj, s
                     Move(data->icld_BufferRastPort, tx + stroke, ty + stroke);
                     Text(data->icld_BufferRastPort, curlabel_StrPtr, ie_LabelLength);
                     offset_y = stroke;
+                    /* fall through */
                 case ICON_TEXTMODE_PLAIN:
-                    SetAPen(data->icld_BufferRastPort, data->icld_LabelPen);
+                    /* Without a shadow the label is ordinary text on its
+                       background, so it takes the text pen. */
+                    SetAPen(data->icld_BufferRastPort,
+                        (data->icld__Option_LabelTextMode == ICON_TEXTMODE_PLAIN &&
+                         data->icld_LabelPen == _pens(obj)[MPEN_SHINE]) ?
+                        _pens(obj)[MPEN_TEXT] : data->icld_LabelPen);
                     Move(data->icld_BufferRastPort, tx, ty);
                     Text(data->icld_BufferRastPort, curlabel_StrPtr, ie_LabelLength);
                     break;

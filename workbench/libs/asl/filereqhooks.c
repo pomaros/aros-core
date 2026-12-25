@@ -114,7 +114,7 @@ AROS_UFH3(IPTR, ASLFRRenderHook,
             case ASLLV_FRNTYPE_DIRECTORY:
                 if (node->subtype > 0)
                 {
-                    textpen = SHINEPEN;
+                    textpen = HIGHLIGHTTEXTPEN;
                 }
                 break;
             case ASLLV_FRNTYPE_VOLUMES:
@@ -123,7 +123,7 @@ AROS_UFH3(IPTR, ASLFRRenderHook,
                     case DLT_DIRECTORY:
                     case DLT_LATE:
                     case DLT_NONBINDING:
-                        textpen = SHINEPEN;
+                        textpen = HIGHLIGHTTEXTPEN;
                         break;
                 }
                 break;
