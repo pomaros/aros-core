@@ -7,8 +7,10 @@
  *       and the desktop the kernel writes to the evidence channel only,
  *       and the screen stays black; this mirrors every character onto the
  *       framebuffer the loader retained, with its own 5x7 font, until the
- *       desktop is about to claim the screen. A ring of rows, no scrolling:
- *       the row below the cursor is cleared as the log wraps.
+ *       desktop is about to claim the screen. The text scrolls at a steady
+ *       pace: the timer interrupt moves it on by a few lines forty times a
+ *       second. Before the timer runs and after a halt each line is drawn
+ *       when it is written.
  */
 
 #include <aros/apple/bootinfo.h>
@@ -36,6 +38,16 @@ static uint32_t columns;
 static uint32_t rows;
 static uint32_t cursor_x;
 static uint32_t cursor_y;
+/* The text and what of it is on the panel; only the difference is drawn. The
+ * rows of the text are a ring that starts at text_top. */
+#define ROWS_MAX 128U
+#define COLUMNS_MAX 256U
+static char text[ROWS_MAX][COLUMNS_MAX];
+static char shown[ROWS_MAX][COLUMNS_MAX];
+static uint32_t text_top;
+static uint64_t text_tail;  /* how far the text has come in the log ring */
+static int text_paced;      /* the timer interrupt moves the text on */
+static int text_halted;     /* a halt report: nobody else draws any more */
 static uint32_t pixel_on;
 static uint32_t pixel_off;
 
@@ -171,6 +183,8 @@ static void stage_follow(int chr)
 
 static int screen_start(void)
 {
+    uint32_t row, column;
+
     if (screen_state != 0)
         return screen_state > 0;
     screen_state = -1;
@@ -183,20 +197,23 @@ static int screen_start(void)
         return 0;
     columns = (screen.width - 2U * MARGIN) / ADVANCE_X;
     rows = (screen.height - 2U * MARGIN) / ADVANCE_Y;
+    if (columns > COLUMNS_MAX)
+        columns = COLUMNS_MAX;
+    if (rows > ROWS_MAX)
+        rows = ROWS_MAX;
     if (columns < 16U || rows < 4U)
         return 0;
     pixel_on = pixel_value(screen.format, 220, 220, 220);
     pixel_off = pixel_value(screen.format, 0, 0, 0);
     cursor_x = 0;
     cursor_y = 0;
+    text_top = 0;
+    for (row = 0; row < rows; ++row)
+        for (column = 0; column < columns; ++column)
+            text[row][column] = shown[row][column] = ' ';
     fill(0, 0, screen.width, screen.height, pixel_off);
     screen_state = 1;
     return 1;
-}
-
-static void clear_row(uint32_t row)
-{
-    fill(0, MARGIN + row * ADVANCE_Y, screen.width, ADVANCE_Y, pixel_off);
 }
 
 static void draw_glyph(uint32_t column, uint32_t row, int chr)
@@ -204,20 +221,102 @@ static void draw_glyph(uint32_t column, uint32_t row, int chr)
     const uint8_t *bits = font[chr - 0x20];
     uint32_t x = MARGIN + column * ADVANCE_X;
     uint32_t y = MARGIN + row * ADVANCE_Y;
-    uint32_t gy;
-    uint32_t gx;
+    uint32_t line, gx;
 
-    for (gy = 0; gy < GLYPH_H; ++gy)
-        for (gx = 0; gx < GLYPH_W; ++gx)
-            if ((bits[gy] >> (GLYPH_W - 1U - gx)) & 1U)
-                fill(x + gx * SCALE, y + gy * SCALE, SCALE, SCALE, pixel_on);
+    for (line = 0; line < GLYPH_H * SCALE; ++line) {
+        volatile uint32_t *pixel = (volatile uint32_t *)(uintptr_t)(
+            screen.physical_address + (uint64_t)(y + line) * screen.pitch) + x;
+
+        for (gx = 0; gx < GLYPH_W * SCALE; ++gx)
+            pixel[gx] = (bits[line / SCALE] >> (GLYPH_W - 1U - gx / SCALE)) & 1U ?
+                pixel_on : pixel_off;
+    }
 }
 
-static void newline(void)
+/* Brings the panel to the text. */
+static void text_paint(void)
 {
+    uint32_t row, column;
+
+    for (row = 0; row < rows; ++row) {
+        const char *line = text[(text_top + row) % rows];
+
+        for (column = 0; column < columns; ++column)
+            if (line[column] != shown[row][column]) {
+                draw_glyph(column, row, line[column]);
+                shown[row][column] = line[column];
+            }
+    }
+}
+
+static void text_newline(void)
+{
+    uint32_t column;
+
     cursor_x = 0;
-    cursor_y = (cursor_y + 1U) % rows;
-    clear_row(cursor_y);
+    if (cursor_y + 1U < rows)
+        ++cursor_y;
+    else
+        text_top = (text_top + 1U) % rows;
+    for (column = 0; column < columns; ++column)
+        text[(text_top + cursor_y) % rows][column] = ' ';
+}
+
+/* One character into the text. TRUE when it ended a line. */
+static int text_put(int chr)
+{
+    if (chr == '\n') {
+        text_newline();
+        return 1;
+    }
+    if (chr == '\r' || chr == 0x06)
+        return 0;
+    if (chr < 0x20 || chr > 0x7e)
+        chr = '?';
+    if (cursor_x >= columns)
+        text_newline();
+    text[(text_top + cursor_y) % rows][cursor_x++] = (char)chr;
+    return 0;
+}
+
+/* The log ring's characters from text_tail on, up to that many lines. */
+static void text_follow(uint32_t lines)
+{
+    const struct AROSAppleKernelLog *log =
+        (const struct AROSAppleKernelLog *)AROSAppleKernelLogRecord();
+    uint64_t end = __atomic_load_n(log->head, __ATOMIC_ACQUIRE);
+
+    if (end - text_tail > 65536U)
+        text_tail = end - 65536U;
+    while (text_tail < end && lines != 0)
+        if (text_put(log->ring[text_tail++ % log->capacity]))
+            --lines;
+}
+
+/* The timer interrupt: move the text on, faster the further it is behind. */
+static void text_tick(uint64_t now, uint64_t frequency)
+{
+    static uint32_t busy;
+    static uint64_t last;
+    const struct AROSAppleKernelLog *log;
+    uint64_t behind;
+
+    if (screen_state <= 0 || text_halted || now - last < frequency / 40U ||
+            __atomic_exchange_n(&busy, 1U, __ATOMIC_ACQUIRE) != 0)
+        return;
+    last = now;
+    log = (const struct AROSAppleKernelLog *)AROSAppleKernelLogRecord();
+    if (!text_paced) {
+        /* Up to here every character was drawn when it was written. */
+        text_tail = __atomic_load_n(log->head, __ATOMIC_ACQUIRE);
+        text_paced = 1;
+    }
+    behind = __atomic_load_n(log->head, __ATOMIC_ACQUIRE) - text_tail;
+    if (behind != 0) {
+        text_follow(1U + (uint32_t)(behind / 1024U));
+        text_paint();
+    }
+    __atomic_store_n(&busy, 0U, __ATOMIC_RELEASE);
 }
 
 /*
@@ -277,22 +376,6 @@ static void diag_follow(int chr)
         __atomic_store_n(&diag_progress, diag_progress + 1U, __ATOMIC_RELAXED);
 }
 
-/* One character on the panel, which the log has. */
-static void screen_put(int chr)
-{
-    if (chr == '\n') {
-        newline();
-        return;
-    }
-    if (chr == '\r')
-        return;
-    if (chr < 0x20 || chr > 0x7e)
-        chr = '?';
-    if (cursor_x >= columns)
-        newline();
-    draw_glyph(cursor_x++, cursor_y, chr);
-}
-
 /*
  * A key during a quiet boot (ACK in the log, from the keyboard's driver) asks
  * for the text: what the log holds so far, then every line that follows. It
@@ -303,26 +386,29 @@ static void screen_open(void)
 {
     static const char said[] = "\n[KI] boot log opened by a key\n";
     const struct AROSAppleKernelLog *log;
-    uint64_t at, end, floor;
+    uint64_t at, floor;
     uint32_t index, lines = 0;
 
     if (screen_state > 0 || !quiet_boot() ||
             __atomic_load_n(&diag_state, __ATOMIC_ACQUIRE) != DIAG_WATCHING)
         return;
     forced = 1;
+    text_halted = 1;    /* the timer interrupt waits until the text is ready */
     screen_state = 0;
     if (!screen_start())
         return;
     stage_state = -1;
     log = (const struct AROSAppleKernelLog *)AROSAppleKernelLogRecord();
-    at = end = __atomic_load_n(log->head, __ATOMIC_ACQUIRE);
-    floor = end > 65536U ? end - 65536U : 0;
+    at = __atomic_load_n(log->head, __ATOMIC_ACQUIRE);
+    floor = at > 65536U ? at - 65536U : 0;
     while (at > floor && lines < rows)
         if (log->ring[--at % log->capacity] == '\n')
             ++lines;
-    for (; at < end; ++at)
-        if (log->ring[at % log->capacity] != 0x06)
-            screen_put(log->ring[at % log->capacity]);
+    text_tail = at;
+    text_follow(rows);
+    text_paint();
+    text_paced = 1;
+    text_halted = 0;
     for (index = 0; index < sizeof(said) - 1U; ++index)
         AROSAppleKernelDebugPutDirect(said[index]);
 }
@@ -349,7 +435,10 @@ void AROSAppleKernelScreenLogPut(int chr)
     diag_follow(chr);
     if (screen_state < 0 || (screen_state == 0 && !screen_start()))
         return;
-    screen_put(chr);
+    if (text_paced)
+        return;
+    if (text_put(chr))
+        text_paint();
 }
 
 /* The desktop is about to own the screen: stop drawing for good. */
@@ -373,6 +462,10 @@ void AROSAppleKernelScreenLogResume(void)
     forced = 1;
     if (screen_state < 0)
         screen_state = 0;
+    else if (text_paced)
+        text_follow(~0U);
+    text_halted = 1;
+    text_paced = 0;
     AROSAppleKernelDebugWriteThrough();
 }
 
@@ -553,6 +646,11 @@ void AROSAppleKernelBootDiagTick(void)
     uint64_t now, frequency;
     uint32_t progress, update;
 
+    if (screen_state > 0) {
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+        text_tick(now, frequency);
+    }
     progress = __atomic_load_n(&diag_state, __ATOMIC_ACQUIRE);
     if (progress == DIAG_MOVING)
         diag_animate();
