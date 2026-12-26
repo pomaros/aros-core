@@ -81,8 +81,7 @@ They use the pens of the screen:
 | `SHADOWPEN`                       | the line, the scroll bar knob                    |
 | `BARBLOCKPEN`, `BARTRIMPEN`       | a button, and the same button held down          |
 | `BACKGROUNDPEN`                   | fields, lists, the track, the cover when disabled |
-| `HIGHLIGHTTEXTPEN`                | the scroll bar knob while it is dragged          |
-| `FILLPEN`                         | the dot of the selected mutual exclude button    |
+| `HIGHLIGHTTEXTPEN`                | the scroll bar knob while it is dragged, the dot of the selected mutual exclude button |
 
 Zune draws its own frames. Its scroll bars follow the theme when their type in
 the Zune preferences is the new look (`MUICFG_Scrollbar_Type` 1).

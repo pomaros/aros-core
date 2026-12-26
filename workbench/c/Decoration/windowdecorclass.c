@@ -2079,7 +2079,7 @@ static IPTR windecor_draw_frame(Class *cl, Object *obj, struct wdpDrawFrame *msg
                 dot = size / 2;
                 if ((size - dot) & 1) dot++;
                 DrawRoundRect(rp, dri, x + (size - dot) / 2, y + (size - dot) / 2,
-                    dot, dot, dot / 2, 1, BARBLOCKPEN, FILLPEN, FILLPEN, FALSE);
+                    dot, dot, dot / 2, 1, BARBLOCKPEN, HIGHLIGHTTEXTPEN, HIGHLIGHTTEXTPEN, FALSE);
             }
             return TRUE;
         }
