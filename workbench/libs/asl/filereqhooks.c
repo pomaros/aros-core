@@ -548,7 +548,7 @@ STATIC BOOL FRGadInit(struct LayoutData *ld, struct AslBase_intern *AslBase)
     Object *gad;
     STRPTR  butstr[NUMBUTS];
     LONG    error = ERROR_NO_FREE_STORE;
-    WORD    gadrows, x, y, w, h, i, y2 = 0;
+    WORD    gadrows, x, y, w, h, i, y2 = 0, symbolwidth;
 
     if (!ld->ld_Rebuilding) NEWLIST(&udata->ListviewList);
 
@@ -785,11 +785,15 @@ STATIC BOOL FRGadInit(struct LayoutData *ld, struct AslBase_intern *AslBase)
             li[i].text = GetString((IPTR)li[i].text, GetIR(ifreq)->ir_Catalog, AslBase);
         }
 
+        /* The nominal width of a proportional font can be a few pixels only */
+        symbolwidth = ld->ld_Font->tf_XSize * 2;
+        if (symbolwidth < udata->ButHeight / 2) symbolwidth = udata->ButHeight / 2;
+
         /* Drawer label is always there */
 
         w = TextLength(&ld->ld_DummyRP, li[1].text, strlen(li[1].text)) +
             AslScaleValue(ld, LABELSPACINGX) +
-            ld->ld_Font->tf_XSize * 2; /* Frame symbol showing directory scan activity */
+            symbolwidth; /* Frame symbol showing directory scan activity */
 
         i = 0;
         if (ifreq->ifr_Flags1 & FRF_DOPATTERNS)
@@ -848,7 +852,7 @@ STATIC BOOL FRGadInit(struct LayoutData *ld, struct AslBase_intern *AslBase)
         {
             {GA_Left      , x                         },
             {GA_RelBottom , y2 + 1                    },
-            {GA_Width     , ld->ld_Font->tf_XSize * 2 },
+            {GA_Width     , symbolwidth               },
             {GA_Height    , udata->ButHeight - 2      },
             {GA_Image     , 0                         }, /* means we want a frame */
             {GA_Previous  , (IPTR)gad                 },
