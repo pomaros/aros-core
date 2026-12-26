@@ -19,8 +19,6 @@
 
 #include "__fdesc.h"
 
-static int __utimes_defer(const char *path, const struct DateStamp *ds);
-
 /*****************************************************************************
 
     NAME */
@@ -97,64 +95,11 @@ static int __utimes_defer(const char *path, const struct DateStamp *ds);
     if (!file)
         return -1;
 
-    deferred = __utimes_defer(file, &ds);
+    deferred = __utimens_defer(file, &ds);
 
     /* __utimens_set() sets errno */
     if (__utimens_set(file, &ds, 1) == 0 || deferred > 0)
         return 0;
 
     return -1;
-}
-
-/* DOS gives a written file the date of its close. Where this program has
-   the file open for writing, leave the date with the open file for close()
-   to set again. Returns the number of open files found. */
-static int __utimes_defer(const char *path, const struct DateStamp *ds)
-{
-    const int namesize = 1024;
-    int fd, slots, found = 0;
-    char *name1, *name2;
-    BPTR lock;
-
-    lock = Lock(path, SHARED_LOCK);
-    if (lock == BNULL)
-        return 0;
-
-    name1 = AllocVec(2 * namesize, MEMF_ANY);
-    name2 = name1 + namesize;
-    if (name1 != NULL && NameFromLock(lock, name1, namesize))
-    {
-        slots = __getfdslots();
-        for (fd = 0; fd < slots; fd++)
-        {
-            /* Held: another thread may close the descriptor meanwhile */
-            int error;
-            fcb *file = __fcb_hold(fd, &error);
-
-            if (file == NULL)
-                continue;
-            if (!(file->privflags & (_FCB_ISDIR | _FCB_PIDFD))
-                && (file->flags & (O_WRONLY | O_RDWR)))
-            {
-                __fcb_lock(file);
-                if (NameFromFH(file->handle, name2, namesize)
-                    && stricmp(name1, name2) == 0)
-                {
-                    if (file->closedate == NULL)
-                        file->closedate = AllocVec(sizeof(struct DateStamp), MEMF_ANY);
-                    if (file->closedate != NULL)
-                    {
-                        *file->closedate = *ds;
-                        found++;
-                    }
-                }
-                __fcb_unlock(file);
-            }
-            __fcb_put(file);
-        }
-    }
-    FreeVec(name1);
-    UnLock(lock);
-
-    return found;
 }

@@ -61,7 +61,7 @@
     struct DateStamp ds;
     STRPTR name = NULL;
     ULONG size = 256;
-    int date, result;
+    int date, result, deferred;
 
     if (desc == NULL)
     {
@@ -100,7 +100,8 @@
     }
 
     /* The name is the object itself: no soft link to follow. */
+    deferred = __utimens_defer((const char *)name, &ds);
     result = __utimens_set((const char *)name, &ds, 0);
     FreeVec(name);
-    return result;
+    return (result == 0 || deferred > 0) ? 0 : -1;
 }

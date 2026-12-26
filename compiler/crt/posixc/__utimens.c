@@ -11,8 +11,12 @@
 #include <proto/exec.h>
 
 #include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
+#include "__fdesc.h"
 #include "__posixc_time.h"
 #include "__utimens.h"
 
@@ -119,4 +123,54 @@ out:
     if (resolved != NULL)
         FreeVec(resolved);
     return result;
+}
+
+int __utimens_defer(const char *path, const struct DateStamp *ds)
+{
+    const int namesize = 1024;
+    int fd, slots, found = 0;
+    char *name1, *name2;
+    BPTR lock;
+
+    lock = Lock(path, SHARED_LOCK);
+    if (lock == BNULL)
+        return 0;
+
+    name1 = AllocVec(2 * namesize, MEMF_ANY);
+    name2 = name1 + namesize;
+    if (name1 != NULL && NameFromLock(lock, name1, namesize))
+    {
+        slots = __getfdslots();
+        for (fd = 0; fd < slots; fd++)
+        {
+            /* Held: another thread may close the descriptor meanwhile */
+            int error;
+            fcb *file = __fcb_hold(fd, &error);
+
+            if (file == NULL)
+                continue;
+            if (!(file->privflags & (_FCB_ISDIR | _FCB_PIDFD))
+                && (file->flags & (O_WRONLY | O_RDWR)))
+            {
+                __fcb_lock(file);
+                if (NameFromFH(file->handle, name2, namesize)
+                    && stricmp(name1, name2) == 0)
+                {
+                    if (file->closedate == NULL)
+                        file->closedate = AllocVec(sizeof(struct DateStamp), MEMF_ANY);
+                    if (file->closedate != NULL)
+                    {
+                        *file->closedate = *ds;
+                        found++;
+                    }
+                }
+                __fcb_unlock(file);
+            }
+            __fcb_put(file);
+        }
+    }
+    FreeVec(name1);
+    UnLock(lock);
+
+    return found;
 }
