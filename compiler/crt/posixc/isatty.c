@@ -47,7 +47,9 @@
     LONG ioerr;
     int tty;
 
-    if (!desc || !IsInteractive(desc->fcb->handle))
+    /* A directory descriptor holds a lock, not a file handle */
+    if (!desc || (desc->fcb->privflags & _FCB_ISDIR)
+        || !IsInteractive(desc->fcb->handle))
         return 0;
 
     tty = 1;
