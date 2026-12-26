@@ -83,6 +83,12 @@ void GetDomGadgetBounds(struct Gadget *gad, struct Screen *scr, struct Window *w
 void EraseRelGadgetArea(struct Window *win, struct Rectangle *clipto,
     	    	    	BOOL onlydamagelist, struct IntuitionBase *IntuitionBase);
 			
+BOOL DecorDrawFrame(struct RastPort *rp, struct DrawInfo *dri, LONG x, LONG y,
+                    LONG width, LONG height, ULONG kind, ULONG state, ULONG flags,
+                    LONG stroke, struct IntuitionBase *IntuitionBase);
+void DrawButtonBorder(struct RastPort *rp, struct DrawInfo *dri, struct Border *border,
+                      LONG x, LONG y, LONG width, LONG height, BOOL selected,
+                      struct IntuitionBase *IntuitionBase);
 void RenderDisabledPattern(struct RastPort *rp, struct DrawInfo *dri, WORD x1, WORD y1,
                            WORD x2, WORD y2, struct IntuitionBase *IntuitionBase);
 

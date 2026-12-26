@@ -95,6 +95,12 @@ static void RenderPropBackground(struct Gadget *gad, struct Window *win, struct 
     {
         static CONST UWORD pattern[] = {0x5555,0xAAAA};
 
+        if ((pi->Flags & PROPNEWLOOK) &&
+            DecorDrawFrame(rp, dri, rect->MinX, rect->MinY,
+                           rect->MaxX - rect->MinX + 1, rect->MaxY - rect->MinY + 1,
+                           WDP_KIND_TRACK, IDS_NORMAL, 0, 1, IntuitionBase))
+            return;
+
         SetDrMd(rp, JAM2);
 
         if (pi->Flags & PROPNEWLOOK)
@@ -545,17 +551,7 @@ void RefreshPropGadget (struct Gadget * gadget, struct Window * window,
 
         } /* if ((rp = ObtainGIRPort(&gi))) */
 
-        if (rp && gadget->Flags & GFLG_DISABLED)
-        {
-            CalcBBox (window, req, gadget, &bbox);
-
-            RenderDisabledPattern(rp, (struct DrawInfo *)dri, bbox.Left,
-                                  bbox.Top,
-                                  bbox.Left + bbox.Width - 1,
-                                  bbox.Top + bbox.Height - 1,
-                                  IntuitionBase);
-        }
-
+        /* RefreshPropGadgetKnob() has covered a disabled gadget. */
         if (rp) ReleaseGIRPort(rp);
 
     } /* if ((dri = WindowDrawInfo(window->WScreen, window))) */
@@ -767,10 +763,15 @@ void RefreshPropGadgetKnob (struct Gadget * gadget, struct BBox * clear,
                 else
                 {
                     /* gadget not inside window border and without display (render) hook */
-                    BOOL stdlook = TRUE;
+                    BOOL stdlook = !((flags & PROPNEWLOOK) &&
+                        DecorDrawFrame(rp, dri, knob->Left, knob->Top,
+                                       knob->Width, knob->Height, WDP_KIND_KNOB,
+                                       hit ? IDS_SELECTED : IDS_NORMAL,
+                                       (flags & FREEVERT) ? WDF_DF_VERTICAL : 0, 1,
+                                       IntuitionBase));
 
                     #ifdef SKINS
-                    stdlook = RenderPropKnob(window,dri,rp,pi,knob,hit,IntuitionBase);
+                    if (stdlook) stdlook = RenderPropKnob(window,dri,rp,pi,knob,hit,IntuitionBase);
                     #endif
 
                     if (stdlook)

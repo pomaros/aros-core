@@ -321,6 +321,15 @@ static IPTR draw_frameiclass(Class *cl, struct Image *im, struct impDraw *msg, W
 
         DEBUG_IFRAME(dprintf("draw_frameiclass: type %ld height %ld\n",fid->fid_FrameType));
 
+        if (DecorDrawFrame(rp, msg->imp_DrInfo, left, top, width, height,
+                           fid->fid_FrameType, msg->imp_State,
+                           (fid->fid_Recessed ? WDF_DF_RECESSED : 0) |
+                           (fid->fid_EdgesOnly ? WDF_DF_EDGESONLY : 0), 1, IntuitionBase))
+        {
+            SetABPenDrMd(rp, oldapen, oldbpen, olddrmd);
+            return 1UL;
+        }
+
         switch(fid->fid_FrameType)
         {
             case FRAME_DEFAULT:

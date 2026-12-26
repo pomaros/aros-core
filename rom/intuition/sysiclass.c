@@ -571,6 +571,10 @@ IPTR SysIClass__IM_DRAW(Class *cl, Object *obj, struct impDraw *msg)
                 selected = TRUE;
             }
 
+            if (DecorDrawFrame(rport, data->dri, left, top, width, height,
+                               WDP_KIND_RADIO, msg->imp_State, 0, 1, IntuitionBase))
+                break;
+
             SetAPen(rport, data->dri->dri_Pens[BACKGROUNDPEN]);
             RectFill(rport, left, top, right, bottom);
 

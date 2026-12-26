@@ -7,6 +7,8 @@
 #include <proto/graphics.h>
 #include <proto/utility.h>
 #include <intuition/imageclass.h>
+#include <intuition/screens.h>
+#include <intuition/windecorclass.h>
 #include "asl_intern.h"
 #include "layout.h"
 
@@ -72,6 +74,19 @@ static IPTR PaintFrame(Class *cl, struct Image *im, struct impDraw *m, LONG w, L
     UWORD shine, shadow;
     BOOL selected = m->imp_State == IDS_SELECTED || m->imp_State == IDS_INACTIVESELECTED;
     if (!di || w < 2 * stroke || h < 2 * stroke) return FALSE;
+    if (di->dri_Screen)
+    {
+        IPTR decorator = 0;
+        struct wdpDrawFrame f = {WDM_DRAW_FRAME, GetBitMapAttr(rp->BitMap, BMA_DEPTH) > 8, di, rp,
+            x, y, w, h, d->type, m->imp_State,
+            (d->recessed ? WDF_DF_RECESSED : 0) | (d->edges ? WDF_DF_EDGESONLY : 0), stroke};
+        if (GetAttr(SA_WindowDecorator, (Object *)di->dri_Screen, &decorator) && decorator &&
+            DoMethodA((Object *)decorator, (Msg)&f))
+        {
+            SetABPenDrMd(rp, olda, oldb, oldmode);
+            return TRUE;
+        }
+    }
     shine = di->dri_Pens[SHINEPEN]; shadow = di->dri_Pens[SHADOWPEN];
     if (d->recessed != selected) { UWORD t = shine; shine = shadow; shadow = t; }
     inset = stroke * (d->type == FRAME_RIDGE ? 2 : 1);

@@ -366,8 +366,9 @@ static BOOL systemreq_paint(struct SystemRequesterOwner *owner,
             (i == owner->count ? "^" : "v");
         LONG width;
         if (!button->width || !button->height) continue;
-        DrawBorder(rp, (owner->gadgets[i]->Flags & GFLG_SELECTED) ?
-            button->selected : button->normal, button->x, button->y);
+        BOOL selected = (owner->gadgets[i]->Flags & GFLG_SELECTED) != 0;
+        DrawButtonBorder(rp, dri, selected ? button->selected : button->normal,
+            button->x, button->y, button->width, button->height, selected, IntuitionBase);
         width = systemreq_label_width(font, label, IntuitionBase);
         SetAPen(rp, dri->dri_Pens[TEXTPEN]);
         Move(rp, button->x+(button->width-width)/2,

@@ -915,6 +915,10 @@ IPTR ScreenClass__OM_GET(Class *cl, Object *o, struct opGet *msg)
             *msg->opg_Storage = screen->Screen.BarVBorder + screen->Screen.BarLayer->rp->TxBaseline;
             break;
 
+        case SA_WindowDecorator:
+            *msg->opg_Storage = (IPTR)screen->WinDecorObj;
+            break;
+
         case SA_ScreenbarTextPen:
             *msg->opg_Storage = screen->Pens[BARDETAILPEN];
             break;

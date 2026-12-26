@@ -256,6 +256,9 @@ struct ScreenRenderContext
  * for every attempt and is never retained. Zero initialization detects an
  * older implementation which does not report this tag. */
 #define SA_ScaleResult         (SA_Dummy + 165)
+/* [..G] Object *: the window decorator of the screen, for WDM_DRAW_FRAME.
+   Use it at once; it changes with the theme. */
+#define SA_WindowDecorator     (SA_Dummy + 166)
 #define SSR_UNREPORTED 0
 #define SSR_SUCCESS 1
 #define SSR_UNCHANGED 2

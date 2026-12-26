@@ -58,6 +58,7 @@
 #define WDM_RELEASESCALE_SYSIMAGE   (WDM_Dummy + 15)
 #define WDM_PREPARESCALEWINDOW      (WDM_Dummy + 16)
 #define WDM_LAYOUTSCALEBORDERGADGETS (WDM_Dummy + 17)
+#define WDM_DRAW_FRAME              (WDM_Dummy + 18)
 
 
 struct wdpGetDefSizeSysImage
@@ -144,6 +145,35 @@ struct wdpDrawBorderPropKnob
     STACKED ULONG	      wdp_Flags;
     STACKED IPTR         wdp_UserBuffer;
 };
+
+/* Draws a part of a gadget inside a window. The method returns TRUE when the
+ * decorator drew it; otherwise, and when a decorator does not know the method,
+ * the caller draws its standard imagery. */
+struct wdpDrawFrame
+{
+    STACKED ULONG	     MethodID;
+    STACKED BYTE        wdp_TrueColor;
+    STACKED struct DrawInfo *wdp_Dri;
+    STACKED struct RastPort *wdp_RPort;
+    STACKED LONG	     wdp_X;
+    STACKED LONG	     wdp_Y;
+    STACKED LONG	     wdp_Width;
+    STACKED LONG	     wdp_Height;
+    STACKED ULONG	     wdp_Kind;  	/* an IA_FrameType value or WDP_KIND_... */
+    STACKED ULONG	     wdp_State; 	/* IDS_... */
+    STACKED ULONG	     wdp_Flags; 	/* WDF_DF_... */
+    STACKED ULONG	     wdp_Stroke;	/* width of a line in pixels */
+};
+
+#define WDP_KIND_TRACK      0x100  /* scroll bar without its knob */
+#define WDP_KIND_KNOB       0x101  /* knob, over its part of the track */
+#define WDP_KIND_DISABLED   0x102  /* cover over a gadget that is disabled */
+#define WDP_KIND_RADIO      0x103  /* one button of a mutual exclude gadget */
+
+#define WDF_DF_RECESSED     (1L << 0)
+#define WDF_DF_EDGESONLY    (1L << 1)  /* leave the inside alone */
+#define WDF_DF_VERTICAL     (1L << 2)  /* knob moves up and down */
+#define WDF_DF_MENU         (1L << 3)  /* on a menu, not on a window */
 
 struct wdpInitWindow
 {

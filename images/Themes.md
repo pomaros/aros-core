@@ -70,6 +70,23 @@ screen pens and a bevelled frame.
 The text of the selected item uses `FILLTEXTPEN`, so choose the tint and that
 pen together.
 
+`FrameStyle = 2` also applies to the gadgets inside windows, on a screen with
+at least 15 bits per pixel. Buttons, fields and lists of Intuition, GadTools
+and Asl get a round single line, scroll bars a pill on a plain track, mutual
+exclude gadgets a circle, and anything disabled fades into its background.
+They use the pens of the screen:
+
+| Pen                               | Use                                              |
+|-----------------------------------|--------------------------------------------------|
+| `SHADOWPEN`                       | the line, the scroll bar knob                    |
+| `BARBLOCKPEN`, `BARTRIMPEN`       | a button, and the same button held down          |
+| `BACKGROUNDPEN`                   | fields, lists, the track, the cover when disabled |
+| `HIGHLIGHTTEXTPEN`                | the scroll bar knob while it is dragged          |
+| `FILLPEN`                         | the dot of the selected mutual exclude button    |
+
+Zune draws its own frames. Its scroll bars follow the theme when their type in
+the Zune preferences is the new look (`MUICFG_Scrollbar_Type` 1).
+
 ## Image sets
 
 Images are stored in size sets. The directory name is the font size the images

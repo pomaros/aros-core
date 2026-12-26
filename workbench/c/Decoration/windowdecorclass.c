@@ -11,7 +11,9 @@
 #include <intuition/windecorclass.h>
 #include <intuition/extensions.h>
 #include <intuition/gadgetclass.h>
+#include <intuition/imageclass.h>
 #include <graphics/rpattr.h>
+#include <cybergraphx/cybergraphics.h>
 #include <proto/arossupport.h>
 #include <proto/intuition.h>
 #include <proto/utility.h>
@@ -1911,6 +1913,202 @@ static IPTR windecor_draw_borderpropknob(Class *cl, Object *obj, struct wdpDrawB
 }
 
 /**************************************************************************************************/
+/* Colour of a pen as A, R, G, B bytes in memory. */
+static void PenBytes(struct DrawInfo *dri, UWORD pen, UBYTE *argb)
+{
+    ULONG rgb[3];
+
+    GetRGB32(dri->dri_Screen->ViewPort.ColorMap, dri->dri_Pens[pen], 1, rgb);
+    argb[0] = 255;
+    argb[1] = rgb[0] >> 24;
+    argb[2] = rgb[1] >> 24;
+    argb[3] = rgb[2] >> 24;
+}
+
+#define CORNER_MAX  16
+#define CORNER_SUB  4
+
+/* A rectangle with round corners and a line of its own colour. The corners are
+   mixed with the colour behind it, so drawing it again changes nothing. */
+static void DrawRoundRect(struct RastPort *rp, struct DrawInfo *dri, LONG x, LONG y,
+    LONG w, LONG h, LONG radius, LONG line, UWORD backpen, UWORD fillpen, UWORD linepen, BOOL edges)
+{
+    UBYTE back[4], fill[4], edge[4], corner[CORNER_MAX * CORNER_MAX * 4];
+    LONG r = radius, px, py, sx, sy, c, k;
+
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    if (r > CORNER_MAX) r = CORNER_MAX;
+
+    SetDrMd(rp, JAM1);
+    if (!edges && w > 2 * line)
+    {
+        SetAPen(rp, dri->dri_Pens[fillpen]);
+        if (h > 2 * r)
+            RectFill(rp, x + line, y + r, x + w - line - 1, y + h - r - 1);
+        if (r > line && w > 2 * r)
+        {
+            RectFill(rp, x + r, y + line, x + w - r - 1, y + r - 1);
+            RectFill(rp, x + r, y + h - r, x + w - r - 1, y + h - line - 1);
+        }
+    }
+    SetAPen(rp, dri->dri_Pens[linepen]);
+    if (w > 2 * r)
+    {
+        RectFill(rp, x + r, y, x + w - r - 1, y + line - 1);
+        RectFill(rp, x + r, y + h - line, x + w - r - 1, y + h - 1);
+    }
+    if (h > 2 * r)
+    {
+        RectFill(rp, x, y + r, x + line - 1, y + h - r - 1);
+        RectFill(rp, x + w - line, y + r, x + w - 1, y + h - r - 1);
+    }
+    if (r <= 0) return;
+
+    PenBytes(dri, backpen, back);
+    PenBytes(dri, edges ? backpen : fillpen, fill);
+    PenBytes(dri, linepen, edge);
+    for (k = 0; k < 4; k++)
+    {
+        for (py = 0; py < r; py++)
+            for (px = 0; px < r; px++)
+            {
+                /* distances in half sub-pixels from the centre of the arc */
+                LONG unit = 2 * CORNER_SUB, outer = 0, inner = 0;
+                LONG ro = r * unit, ri = (r - line) * unit;
+                UBYTE *d = &corner[(py * r + px) * 4];
+
+                for (sy = 0; sy < CORNER_SUB; sy++)
+                    for (sx = 0; sx < CORNER_SUB; sx++)
+                    {
+                        LONG ax = ((k & 1) ? px : r - 1 - px) * unit + 2 * sx + 1;
+                        LONG ay = ((k & 2) ? py : r - 1 - py) * unit + 2 * sy + 1;
+                        LONG dist = ax * ax + ay * ay;
+                        if (dist <= ro * ro) outer++;
+                        if (ri > 0 && dist <= ri * ri) inner++;
+                    }
+                d[0] = 255;
+                for (c = 1; c < 4; c++)
+                    d[c] = (back[c] * (CORNER_SUB * CORNER_SUB - outer) +
+                        edge[c] * (outer - inner) + fill[c] * inner) /
+                        (CORNER_SUB * CORNER_SUB);
+            }
+        WritePixelArray(corner, 0, 0, r * 4, rp, (k & 1) ? x + w - r : x,
+            (k & 2) ? y + h - r : y, r, r, RECTFMT_ARGB);
+    }
+}
+
+/* Gadgets inside a window, in the style of a frame that is a single line. */
+static IPTR windecor_draw_frame(Class *cl, Object *obj, struct wdpDrawFrame *msg)
+{
+    struct windecor_data *data = INST_DATA(cl, obj);
+    struct RastPort *rp = msg->wdp_RPort;
+    struct DrawInfo *dri = msg->wdp_Dri;
+    LONG x = msg->wdp_X, y = msg->wdp_Y, w = msg->wdp_Width, h = msg->wdp_Height;
+    LONG line = msg->wdp_Stroke ? msg->wdp_Stroke : 1;
+    BOOL selected = msg->wdp_State == IDS_SELECTED || msg->wdp_State == IDS_INACTIVESELECTED ||
+        msg->wdp_State == IDS_SELECTEDDISABLED;
+    UWORD fill;
+
+    if (!data->dc || data->dc->WinFrameStyle != 2 || !msg->wdp_TrueColor || !rp ||
+        !dri || !dri->dri_Screen || dri->dri_NumPens <= BARTRIMPEN)
+        return FALSE;
+    if (w <= 0 || h <= 0) return TRUE;
+
+    switch (msg->wdp_Kind)
+    {
+        case WDP_KIND_TRACK:
+            SetDrMd(rp, JAM1);
+            SetAPen(rp, dri->dri_Pens[BACKGROUNDPEN]);
+            RectFill(rp, x, y, x + w - 1, y + h - 1);
+            return TRUE;
+
+        case WDP_KIND_KNOB:
+        {
+            BOOL vertical = (msg->wdp_Flags & WDF_DF_VERTICAL) != 0;
+            LONG across = vertical ? w : h;
+            LONG thick = (across * 3 + 4) / 8;
+            LONG inset;
+
+            if (thick < 3) thick = across < 3 ? across : 3;
+            inset = (across - thick) / 2;
+            SetDrMd(rp, JAM1);
+            SetAPen(rp, dri->dri_Pens[BACKGROUNDPEN]);
+            RectFill(rp, x, y, x + w - 1, y + h - 1);
+            fill = selected ? HIGHLIGHTTEXTPEN : SHADOWPEN;
+            if (vertical)
+                DrawRoundRect(rp, dri, x + inset, y, thick, h, thick / 2, 1, BACKGROUNDPEN, fill, fill, FALSE);
+            else
+                DrawRoundRect(rp, dri, x, y + inset, w, thick, thick / 2, 1, BACKGROUNDPEN, fill, fill, FALSE);
+            return TRUE;
+        }
+
+        case WDP_KIND_DISABLED:
+        {
+            UBYTE veil[4];
+
+            PenBytes(dri, (msg->wdp_Flags & WDF_DF_MENU) ? BARBLOCKPEN : BACKGROUNDPEN, veil);
+            veil[0] = 140;      /* leaves the gadget at 45 % */
+            {
+                ULONG *row = AllocVec(w * sizeof(ULONG), MEMF_ANY);
+                LONG i;
+
+                if (!row) return FALSE;
+                for (i = 0; i < w; i++) CopyMem(veil, &row[i], 4);
+                /* a row stride of 0 repeats the row */
+                WritePixelArrayAlpha(row, 0, 0, 0, rp, x, y, w, h, 0xffffffff);
+                FreeVec(row);
+            }
+            return TRUE;
+        }
+
+        case WDP_KIND_RADIO:
+        {
+            LONG size = (w < h ? w : h) - 2 * line, dot;
+
+            SetDrMd(rp, JAM1);
+            SetAPen(rp, dri->dri_Pens[BACKGROUNDPEN]);
+            RectFill(rp, x, y, x + w - 1, y + h - 1);
+            if (size < 3) size = w < h ? w : h;
+            x += (w - size) / 2;
+            y += (h - size) / 2;
+            DrawRoundRect(rp, dri, x, y, size, size, size / 2, line,
+                BACKGROUNDPEN, BARBLOCKPEN, SHADOWPEN, FALSE);
+            if (selected)
+            {
+                dot = size / 2;
+                if ((size - dot) & 1) dot++;
+                DrawRoundRect(rp, dri, x + (size - dot) / 2, y + (size - dot) / 2,
+                    dot, dot, dot / 2, 1, BARBLOCKPEN, FILLPEN, FILLPEN, FALSE);
+            }
+            return TRUE;
+        }
+
+        case FRAME_BUTTON:
+            /* a recessed frame shows a value on the window background */
+            if (msg->wdp_Flags & WDF_DF_RECESSED) fill = BACKGROUNDPEN;
+            else fill = selected ? BARTRIMPEN : BARBLOCKPEN;
+            break;
+
+        default:
+            fill = selected ? BARTRIMPEN : BACKGROUNDPEN;
+            break;
+    }
+
+    DrawRoundRect(rp, dri, x, y, w, h, 4 * line, line, BACKGROUNDPEN, fill, SHADOWPEN,
+        (msg->wdp_Flags & WDF_DF_EDGESONLY) != 0);
+    if (msg->wdp_State == IDS_DISABLED || msg->wdp_State == IDS_INACTIVEDISABLED ||
+        msg->wdp_State == IDS_SELECTEDDISABLED)
+    {
+        struct wdpDrawFrame veil = *msg;
+
+        veil.wdp_Kind = WDP_KIND_DISABLED;
+        return windecor_draw_frame(cl, obj, &veil);
+    }
+    return TRUE;
+}
+
+/**************************************************************************************************/
 static IPTR windecor_getdefsizes(Class *cl, Object *obj, struct wdpGetDefSizeSysImage *msg)
 {
     struct windecor_data   *data = INST_DATA(cl, obj);
@@ -2964,6 +3162,10 @@ static IPTR windecor_dispatcher(struct IClass *cl, Object *obj, Msg msg)
 
         case WDM_DRAW_BORDERPROPKNOB:
             retval = windecor_draw_borderpropknob(cl, obj, (struct wdpDrawBorderPropKnob *)msg);
+            break;
+
+        case WDM_DRAW_FRAME:
+            retval = windecor_draw_frame(cl, obj, (struct wdpDrawFrame *)msg);
             break;
 
         case WDM_GETDEFSIZE_SYSIMAGE:

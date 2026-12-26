@@ -571,6 +571,65 @@ void EraseRelGadgetArea(struct Window *win, struct Rectangle *clipto,
 
 /**********************************************************************************************/
 
+/* Lets the window decorator of the screen draw a part of a gadget. FALSE means
+   that the caller has to draw it. */
+BOOL DecorDrawFrame(struct RastPort *rp, struct DrawInfo *dri, LONG x, LONG y,
+                    LONG width, LONG height, ULONG kind, ULONG state, ULONG flags,
+                    LONG stroke, struct IntuitionBase *IntuitionBase)
+{
+    struct wdpDrawFrame msg;
+
+    if (!dri || !dri->dri_Screen || !IS(dri->dri_Screen)->WinDecorObj)
+        return FALSE;
+
+    msg.MethodID      = WDM_DRAW_FRAME;
+    msg.wdp_TrueColor = (dri->dri_Flags & DRIF_DIRECTCOLOR) ? TRUE : FALSE;
+    msg.wdp_Dri       = dri;
+    msg.wdp_RPort     = rp;
+    msg.wdp_X         = x;
+    msg.wdp_Y         = y;
+    msg.wdp_Width     = width;
+    msg.wdp_Height    = height;
+    msg.wdp_Kind      = kind;
+    msg.wdp_State     = state;
+    msg.wdp_Flags     = flags;
+    msg.wdp_Stroke    = stroke;
+
+    return DoMethodA(IS(dri->dri_Screen)->WinDecorObj, (Msg)&msg) != 0;
+}
+
+/* Draws the border of a button. A border that is a plain bevel around the button
+   goes through the window decorator; any other border is imagery of its owner. */
+void DrawButtonBorder(struct RastPort *rp, struct DrawInfo *dri, struct Border *border,
+                      LONG x, LONG y, LONG width, LONG height, BOOL selected,
+                      struct IntuitionBase *IntuitionBase)
+{
+    const struct Border *b;
+    LONG count = 0;
+
+    for (b = border; b; b = b->NextBorder, count++)
+    {
+        LONG inset = count / 2, right = width - 1 - inset, bottom = height - 1 - inset;
+        const WORD *p = b->XY;
+
+        if (b->LeftEdge || b->TopEdge || b->Count != 3 || !p) break;
+        if (count & 1)
+        {
+            if (p[0] != right || p[1] != inset || p[2] != right || p[3] != bottom ||
+                p[4] != inset || p[5] != bottom) break;
+        }
+        else if (p[0] != inset || p[1] != bottom || p[2] != inset || p[3] != inset ||
+            p[4] != right || p[5] != inset) break;
+    }
+
+    if (!b && count >= 2 && !(count & 1) &&
+        DecorDrawFrame(rp, dri, x, y, width, height, FRAME_BUTTON,
+                       selected ? IDS_SELECTED : IDS_NORMAL, 0, count / 2, IntuitionBase))
+        return;
+
+    DrawBorder(rp, border, x, y);
+}
+
 void RenderDisabledPattern(struct RastPort *rp, struct DrawInfo *dri, WORD x1, WORD y1,
                            WORD x2, WORD y2, struct IntuitionBase *IntuitionBase)
 {
@@ -580,6 +639,10 @@ void RenderDisabledPattern(struct RastPort *rp, struct DrawInfo *dri, WORD x1, W
 
     DEBUG_RENDERDISABLEPATTERN(dprintf("RenderDisabledPattern: rp 0x%lx dri 0x%lx x1 %ld y1 %ld x2 %ld y2 %ld\n",
                                        rp,dri,x1,y1,x2,y2));
+
+    if (DecorDrawFrame(rp, dri, x1, y1, x2 - x1 + 1, y2 - y1 + 1,
+                       WDP_KIND_DISABLED, IDS_DISABLED, 0, 1, IntuitionBase))
+        return;
 
     if (dri)
     {

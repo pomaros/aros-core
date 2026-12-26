@@ -34,6 +34,7 @@
 
 #include "menus.h"
 #include "menutask.h"
+#include "gadgets.h"
 #include "menuscale.h"
 #include "rendercontextbinding.h"
 #include <cybergraphx/cybergraphics.h>
@@ -91,7 +92,7 @@ static void RenderCheckMark(struct MenuItem *item, WORD itemtype, struct MenuHan
                             struct IntuitionBase *IntuitionBase);
 static void RenderAmigaKey(struct MenuItem *item, WORD itemtype, struct MenuHandlerData *mhd,
                            struct IntuitionBase *IntuitionBase);
-static void RenderDisabledPattern(struct RastPort *rp, WORD x1, WORD y1, WORD x2, WORD y2,
+static void RenderMenuDisabledPattern(struct RastPort *rp, WORD x1, WORD y1, WORD x2, WORD y2,
                                   struct MenuHandlerData *mhd, struct IntuitionBase *IntuitionBase);
 static void RenderFrame(struct RastPort *rp, WORD x1, WORD y1, WORD x2, WORD y2, WORD state,
                         struct MenuHandlerData *mhd, struct IntuitionBase *IntuitionBase);
@@ -1328,7 +1329,7 @@ static void RenderMenuTitle(struct Menu *menu, struct MenuHandlerData *mhd,
                 x2 = x + TextLength(rp, " ", 1) - 1;
             }
 
-            RenderDisabledPattern(rp, x, y, x2, y2, mhd, IntuitionBase);
+            RenderMenuDisabledPattern(rp, x, y, x2, y2, mhd, IntuitionBase);
         }
     }
 }
@@ -1672,7 +1673,7 @@ static void RenderItem(struct MenuItem *item, WORD itemtype,  struct Rectangle *
 
     if (!enabled && !item_supports_disable)
     {
-        RenderDisabledPattern(rp, offx + item->LeftEdge,
+        RenderMenuDisabledPattern(rp, offx + item->LeftEdge,
                               offy + item->TopEdge,
                               offx + item->LeftEdge + item->Width - 1,
                               offy + item->TopEdge + item->Height - 1,
@@ -1852,11 +1853,15 @@ static void RenderAmigaKey(struct MenuItem *item, WORD itemtype, struct MenuHand
 
 /**************************************************************************************************/
 
-static void RenderDisabledPattern(struct RastPort *rp, WORD x1, WORD y1, WORD x2, WORD y2,
+static void RenderMenuDisabledPattern(struct RastPort *rp, WORD x1, WORD y1, WORD x2, WORD y2,
                                   struct MenuHandlerData *mhd, struct IntuitionBase *IntuitionBase)
 {
     struct GfxBase *GfxBase = GetPrivIBase(IntuitionBase)->GfxBase;
     static CONST UWORD pattern [] = {0x8888, 0x2222};
+
+    if (DecorDrawFrame(rp, mhd->dri, x1, y1, x2 - x1 + 1, y2 - y1 + 1, WDP_KIND_DISABLED,
+                       IDS_DISABLED, WDF_DF_MENU, 1, IntuitionBase))
+        return;
 
     SetDrMd(rp, JAM1);
     

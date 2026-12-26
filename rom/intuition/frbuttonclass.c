@@ -95,7 +95,9 @@ IPTR FrButtonClass__GM_RENDER(Class *cl, struct Gadget *g, struct gpRender *msg)
             border = (struct Border *)g->SelectRender;
 
         if (border != NULL)
-            DrawBorder(rp, border, container.Left, container.Top);
+            DrawButtonBorder(rp, msg->gpr_GInfo->gi_DrInfo, border,
+                             container.Left, container.Top, container.Width, container.Height,
+                             (g->Flags & GFLG_SELECTED) != 0, IntuitionBase);
     }
     else /* GFLG_GADGIMAGE set */
     {
@@ -139,18 +141,11 @@ IPTR FrButtonClass__GM_RENDER(Class *cl, struct Gadget *g, struct gpRender *msg)
 
     if ( g->Flags & GFLG_DISABLED )
     {
-        UWORD pattern[] = { 0x8888, 0x2222 };
-
-        SetDrMd( rp, JAM1 );
-        SetAPen( rp, pens[SHADOWPEN] );
-        SetAfPt( rp, pattern, 1);
-
-        /* render disable pattern */
-        RectFill(rp,
-                 container.Left,
-                 container.Top,
-                 container.Left + container.Width - 1,
-                 container.Top + container.Height - 1 );
+        RenderDisabledPattern(rp, msg->gpr_GInfo->gi_DrInfo,
+                              container.Left, container.Top,
+                              container.Left + container.Width - 1,
+                              container.Top + container.Height - 1,
+                              IntuitionBase);
     }
     /* } FIXME */
     
