@@ -219,7 +219,7 @@ static const char * _errstrings[__POSIXC_ELAST+2] =
     const char *msg;
     int n = errnum < 0 ? __POSIXC_ELAST + 1 : MIN(errnum, __POSIXC_ELAST + 1);
 
-    msg = _errstrings[n];
+    msg = n < 0 ? NULL : _errstrings[n];
 
     if (msg == NULL)
         msg = __stdc_strerror(errnum);
