@@ -246,7 +246,20 @@
 
             if (buffer != NULL)
             {
-                memset(buffer, 0xAA, width * sizeof(LONG));
+                /* the window background at 55 %, which leaves the object at 45 % */
+                ULONG rgb[3];
+                UBYTE *veil = (UBYTE *)buffer;
+                LONG i;
+
+                GetRGB32(muiRenderInfo(obj)->mri_Colormap,
+                    muiRenderInfo(obj)->mri_Pens[MPEN_BACKGROUND], 1, rgb);
+                for (i = 0; i < width; i++, veil += 4)
+                {
+                    veil[0] = 140;
+                    veil[1] = rgb[0] >> 24;
+                    veil[2] = rgb[1] >> 24;
+                    veil[3] = rgb[2] >> 24;
+                }
 
                 WritePixelArrayAlpha
                 (
